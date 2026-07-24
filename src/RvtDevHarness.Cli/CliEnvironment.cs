@@ -1,0 +1,208 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using RvtDevHarness.Protocol;
+
+namespace RvtDevHarness.Cli
+{
+    /// <summary>Enumerates running Revit processes. Injectable so tests never touch the real process table.</summary>
+    public interface IProcessLister
+    {
+        IReadOnlyList<int> GetRevitPids();
+    }
+
+    /// <summary>Production <see cref="IProcessLister"/>: enumerates real "Revit" processes by name.</summary>
+    public sealed class ProcessLister : IProcessLister
+    {
+        public IReadOnlyList<int> GetRevitPids()
+        {
+            var processes = Process.GetProcessesByName("Revit");
+            try
+            {
+                return processes.Select(p => p.Id).ToList();
+            }
+            finally
+            {
+                foreach (var p in processes)
+                {
+                    p.Dispose();
+                }
+            }
+        }
+    }
+
+    /// <summary>Probes whether a given Revit process's shim pipe exists. Injectable for tests.</summary>
+    public interface IPipeProber
+    {
+        bool ShimPipeExists(int pid);
+    }
+
+    /// <summary>Production <see cref="IPipeProber"/>: delegates to <see cref="PipeNaming.PipeExists(int)"/>.</summary>
+    public sealed class PipeProber : IPipeProber
+    {
+        public bool ShimPipeExists(int pid) => PipeNaming.PipeExists(pid);
+    }
+
+    /// <summary>Computes a file's content hash for staleness comparisons. Injectable for tests.</summary>
+    public interface IFileHasher
+    {
+        string? Sha256OfFile(string path);
+    }
+
+    /// <summary>Production <see cref="IFileHasher"/>: lowercase-hex SHA256, null if the file is missing.</summary>
+    public sealed class FileHasher : IFileHasher
+    {
+        public string? Sha256OfFile(string path)
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            using var sha256 = SHA256.Create();
+            using var stream = File.OpenRead(path);
+            var hash = sha256.ComputeHash(stream);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+    }
+
+    /// <summary>Runs an external process (e.g. <c>dotnet build</c>), streaming its output. Injectable for tests.</summary>
+    public interface IProcessRunner
+    {
+        /// <summary>Runs <paramref name="fileName"/> with <paramref name="arguments"/>, writing merged stdout+stderr to <paramref name="output"/>. Returns the process exit code.</summary>
+        int Run(string fileName, string arguments, string? workingDirectory, TextWriter output);
+    }
+
+    /// <summary>Production <see cref="IProcessRunner"/>: launches a real process and streams both output streams.</summary>
+    public sealed class ProcessRunner : IProcessRunner
+    {
+        public int Run(string fileName, string arguments, string? workingDirectory, TextWriter output)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments,
+                WorkingDirectory = workingDirectory ?? Environment.CurrentDirectory,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+
+            using var process = new Process { StartInfo = psi };
+            process.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
+            process.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
+
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+    }
+
+    /// <summary>Locates the deployed shim DLL for a given Revit version. Injectable for tests.</summary>
+    public interface IShimLocator
+    {
+        string? DeployedShimDllPath(string revitVersion);
+    }
+
+    /// <summary>
+    /// Production <see cref="IShimLocator"/>: looks under
+    /// <c>%LOCALAPPDATA%\RvtDevHarness\shim\&lt;revitVersion&gt;\RvtDevHarness.Shim.dll</c>.
+    /// </summary>
+    public sealed class ShimLocator : IShimLocator
+    {
+        public string? DeployedShimDllPath(string revitVersion)
+        {
+            var path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "RvtDevHarness",
+                "shim",
+                revitVersion,
+                "RvtDevHarness.Shim.dll");
+
+            return File.Exists(path) ? path : null;
+        }
+    }
+
+    /// <summary>Aggregates the CLI's injectable seams plus I/O streams and working directory.</summary>
+    public sealed class CliEnvironment
+    {
+        public IProcessLister ProcessLister { get; }
+        public IPipeProber PipeProber { get; }
+        public IFileHasher FileHasher { get; }
+        public IShimLocator ShimLocator { get; }
+
+        /// <summary>External-process runner for <c>build</c>/<c>reload-run</c>. Defaults to the real runner; tests override it.</summary>
+        public IProcessRunner ProcessRunner { get; set; } = new ProcessRunner();
+        public TextWriter Out { get; }
+        public TextWriter Error { get; }
+        public string WorkingDirectory { get; }
+
+        /// <summary>%APPDATA% root (Revit Addins live under here). Injectable so tests never touch real folders.</summary>
+        public string AppDataRoot { get; }
+
+        /// <summary>%LOCALAPPDATA% root (shim deploy lives under here). Injectable so tests never touch real folders.</summary>
+        public string LocalAppDataRoot { get; }
+
+        public CliEnvironment(
+            IProcessLister processLister,
+            IPipeProber pipeProber,
+            IFileHasher fileHasher,
+            IShimLocator shimLocator,
+            TextWriter @out,
+            TextWriter error,
+            string workingDirectory)
+            : this(
+                processLister,
+                pipeProber,
+                fileHasher,
+                shimLocator,
+                @out,
+                error,
+                workingDirectory,
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))
+        {
+        }
+
+        public CliEnvironment(
+            IProcessLister processLister,
+            IPipeProber pipeProber,
+            IFileHasher fileHasher,
+            IShimLocator shimLocator,
+            TextWriter @out,
+            TextWriter error,
+            string workingDirectory,
+            string appDataRoot,
+            string localAppDataRoot)
+        {
+            ProcessLister = processLister;
+            PipeProber = pipeProber;
+            FileHasher = fileHasher;
+            ShimLocator = shimLocator;
+            Out = @out;
+            Error = error;
+            WorkingDirectory = workingDirectory;
+            AppDataRoot = appDataRoot;
+            LocalAppDataRoot = localAppDataRoot;
+        }
+
+        /// <summary>Builds the production environment: real process table, pipes, file hashing, and console I/O.</summary>
+        public static CliEnvironment CreateDefault()
+        {
+            return new CliEnvironment(
+                new ProcessLister(),
+                new PipeProber(),
+                new FileHasher(),
+                new ShimLocator(),
+                Console.Out,
+                Console.Error,
+                Environment.CurrentDirectory);
+        }
+    }
+}

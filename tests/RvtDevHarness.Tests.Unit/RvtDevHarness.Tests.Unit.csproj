@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
+    <PackageReference Include="NUnit" Version="4.6.1" />
+    <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
+    <!-- Copies HotTarget.dll into the test bin as a hot-load target for LoaderAlcTests. The tests never
+         name its types (reflection only), so this reference never loads it into the default context. -->
+    <ProjectReference Include="..\RvtDevHarness.Tests.HotLoadTarget\RvtDevHarness.Tests.HotLoadTarget.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Link-compile the Revit-free net48 loader source (FamilyDiff pattern, design §13) so its
+         copy-set/exclusion logic and resolve-hook/env lifecycle are dogfooded Revit-free from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderNet48.cs">
+      <Link>Linked\LoaderNet48.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern: on net8 the SDK defines NET, so LoaderAlc's collectible-ALC body and
+         the ImplLoader facade are active and dogfooded Revit-free here. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderAlc.cs">
+      <Link>Linked\LoaderAlc.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ImplLoader.cs">
+      <Link>Linked\ImplLoader.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
+         CLEF-line builder is dogfooded Revit-free from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
+      <Link>Linked\ShimLog.cs</Link>
+    </Compile>
+  </ItemGroup>
+
+</Project>

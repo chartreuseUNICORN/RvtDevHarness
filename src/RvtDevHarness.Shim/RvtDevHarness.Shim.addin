@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Template manifest. install-shim reads this from the shim's bin output, replaces the
+     {SHIM_DLL_PATH} token with the absolute path of the deployed RvtDevHarness.Shim.dll, and
+     writes the result to %APPDATA%\Autodesk\Revit\Addins\<V>\RvtDevHarness.Shim.addin.
+     The AddInId is FIXED and machine-wide: one shim install per Revit version serves every repo. -->
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>RvtDevHarness Shim</Name>
+    <Assembly>{SHIM_DLL_PATH}</Assembly>
+    <FullClassName>RvtDevHarness.Shim.ShimApp</FullClassName>
+    <AddInId>09958eed-04f3-4ac0-b6fd-c938f818a1ba</AddInId>
+    <VendorId>RVTH</VendorId>
+    <VendorDescription>RvtDevHarness developer hot-reload harness</VendorDescription>
+  </AddIn>
+</RevitAddIns>

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "revitVersion": "2024",
+  "commands": {
+    "hello": {
+      "assemblyPath": "samples/RvtDevHarness.SampleAddin/bin/{configuration}/{tfm}/RvtDevHarness.SampleAddin.dll",
+      "fullClassName": "RvtDevHarness.SampleAddin.HelloCommand",
+      "project": "samples/RvtDevHarness.SampleAddin/RvtDevHarness.SampleAddin.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "throw": {
+      "assemblyPath": "samples/RvtDevHarness.SampleAddin/bin/{configuration}/{tfm}/RvtDevHarness.SampleAddin.dll",
+      "fullClassName": "RvtDevHarness.SampleAddin.ThrowCommand",
+      "project": "samples/RvtDevHarness.SampleAddin/RvtDevHarness.SampleAddin.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "static-state": {
+      "assemblyPath": "samples/RvtDevHarness.SampleAddin/bin/{configuration}/{tfm}/RvtDevHarness.SampleAddin.dll",
+      "fullClassName": "RvtDevHarness.SampleAddin.StaticStateCommand",
+      "project": "samples/RvtDevHarness.SampleAddin/RvtDevHarness.SampleAddin.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "ui-app": {
+      "assemblyPath": "samples/RvtDevHarness.SampleAddin/bin/{configuration}/{tfm}/RvtDevHarness.SampleAddin.dll",
+      "fullClassName": "RvtDevHarness.SampleAddin.UiAppCommand",
+      "project": "samples/RvtDevHarness.SampleAddin/RvtDevHarness.SampleAddin.csproj",
+      "configuration": "Debug R{rv}"
+    }
+  },
+  "lastRun": "hello",
+  "testRunner": "scripts/run-unit-tests.ps1"
+}

@@ -1,0 +1,19 @@
+{
+  "_comment": "Template for a consumer repo's hotreload.json (see revit-hot-reload-design.md §4). Copy this to <repo-root>\\hotreload.json and fill in real paths/class names. Unknown top-level fields (like this one) are ignored by HotReloadConfig's parser, so this guidance field is safe to leave in while editing.",
+  "version": 1,
+  "revitVersion": "2024",
+  "commands": {
+    "hello": {
+      "assemblyPath": "path/to/YourAddin/bin/{configuration}/{tfm}/YourAddin.dll",
+      "fullClassName": "YourAddin.HelloCommand",
+      "project": "path/to/YourAddin/YourAddin.csproj",
+      "configuration": "Debug R{rv}"
+    }
+  },
+  "lastRun": "hello",
+  "testRunner": "scripts/run-revit-tests.ps1",
+  "logs": {
+    "clef": "logs/dev/addin.clef",
+    "marker": "logs/dev/last-run-start.txt"
+  }
+}

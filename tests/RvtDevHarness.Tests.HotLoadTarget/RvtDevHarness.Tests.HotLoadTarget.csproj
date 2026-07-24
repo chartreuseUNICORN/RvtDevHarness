@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Minimal net8 classlib used only as a hot-load TARGET by LoaderAlcTests: zero package refs, no
+         Revit, no shared contracts. The unit tests reflect over it (never name its types) so it is never
+         loaded into the test's default context — only into a per-invocation collectible ALC. -->
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

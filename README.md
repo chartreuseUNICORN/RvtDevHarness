@@ -1,0 +1,180 @@
+# RvtDevHarness
+
+A hot-reload dev harness that lets an LLM agent (or a human) **edit → compile → hot-reload →
+execute** Revit add-in commands, and run tests, against a **live, human-owned** Revit session —
+with **no Revit restart** on impl-DLL rebuilds and **no security-dialog re-prompt**. It closes the
+two verbs the agentic Revit loop was missing: *reload* (any add-in change used to force a full Revit
+restart) and *execute* (running one `IExternalCommand` on demand and reading its result, outside the
+test path). The impl DLL is hot-loaded per invocation via a named pipe into a running Revit process;
+the only never-reloadable component — a tiny manifest-loaded shim — is kept as small and stable as
+possible.
+
+---
+
+## Architecture
+
+Three components plus consumer templates. The split isolates the one never-reloadable piece (the
+shim) from everything the agent iterates on (the impl DLL, hot-loaded per invocation).
+
+```
+  ┌─────────┐  invokes   ┌──────────────┐   JSONL over          ┌───────────────────────────┐
+  │  agent  │───────────▶│  rvtharness  │   named pipe          │      Shim (in Revit)      │
+  │  (LLM)  │            │  CLI (net8)  │══════════════════════▶│  PipeServer thread        │
+  └─────────┘            └──────────────┘  \\.\pipe\            │   claims 1 work-item slot │
+       ▲                        ▲          rvtharness.<pid>     │   ExternalEvent.Raise()   │
+       │  exit code +           │  result payload (JSONL:       │        │                  │
+       │  stdout JSON           │  ack, then result)            │        ▼ UI thread        │
+       └────────────────────────┴──────────────────────────────│  HarnessEventHandler:     │
+                                                                │   hot-load impl DLL       │
+                                                                │   build ExternalCommand-  │
+                                                                │   Data (reflection)       │
+                                                                │   invoke Execute          │
+                                                                └───────────────────────────┘
+```
+
+- **Shim** (`src\RvtDevHarness.Shim`) — a tiny manifest-loaded `IExternalApplication`, multi-targeted
+  net48 (Revit 2019–2024) / net8 (Revit 2025+). The **only** component loaded the old way (at Revit
+  startup via a `.addin` manifest) and the only one whose change forces a restart. At `OnStartup` it
+  creates one long-lived `ExternalEvent`, starts the pipe server, writes a session stamp, probes
+  whether it can construct an `ExternalCommandData`, and builds a one-button "Re-run last" ribbon.
+  Repo-agnostic: one machine-wide install per Revit version serves every consumer repo.
+- **CLI** (`src\RvtDevHarness.Cli`, `rvtharness`) — net8 console, **no Revit references**. The
+  LLM-facing interface: resolves `hotreload.json`, discovers sessions (process enumeration + a
+  pipe-exists probe + session stamps), drives the pipe, maps outcomes to exit codes.
+- **Protocol** (`src\RvtDevHarness.Protocol`) — netstandard2.0, **zero dependencies**. Message
+  records, a hand-rolled flat JSON codec (deliberately avoids the Revit-preloaded-JSON version
+  conflict class), pipe naming, session stamp, `hotreload.json` model, build-stamp canary,
+  `ExitCodes`, `RevitVersionMap` (the token scheme). Shared by shim and CLI.
+
+Per invocation, `reload-run hello` → CLI resolves `hello` from `hotreload.json` → connects to
+`\\.\pipe\rvtharness.<pid>` → the shim's pipe thread claims a single work-item slot, raises the
+`ExternalEvent`, acks, and awaits a `TaskCompletionSource` → the handler runs on the UI thread,
+hot-loads the impl (net48 temp-copy + `LoadFile`; net8 collectible ALC + `LoadFromStream`),
+reflection-constructs `ExternalCommandData`, invokes `Execute`, returns the payload → CLI prints it
+and maps to an exit code.
+
+---
+
+## CLI commands
+
+| Command | Flags | Behavior |
+|---|---|---|
+| `status` | `[--pid N] [--revit-version V] [--json]` | Discover Revit sessions with a shim pipe, report the selected session's freshness + `hotreload.json` validity. Read-only. |
+| `config` | `[--validate]` | Print the resolved `hotreload.json`, or `--validate` it (exit 0 = OK, else 7). |
+| `build` | `[name] [--revit-version V] [--json]` | `dotnet build -p:SkipAddinDeploy=true`; reports the freshness-canary sidecar stamp. |
+| `run` | `[name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | Hot-load + execute over the pipe **without** building. No name = re-run last. |
+| `reload-run` | `[name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | The core verb: build → run → gate on the canary (payload stamp vs disk sidecar). |
+| `test` | `[args...]` | **Delegates** to the repo's `testRunner` script from `hotreload.json`; passes its exit code through verbatim; forwards extra args. |
+| `logs` | `[--since-run] [--errors] [--file PATH] [--tail N]` | Render a CLEF log human-readably (source: `--file` > config `logs.clef` > shim's own CLEF). Default tail 50. |
+| `install-shim` | `--revit-version V [--source DIR]` | Deploy the shim to `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\` + write the `.addin` manifest to `%APPDATA%\…\Addins\<V>\`. Refuses to redeploy while Revit runs unless byte-identical. |
+
+### Exit codes (`RvtDevHarness.Protocol.ExitCodes`)
+
+| Code | Meaning |
+|---|---|
+| **0** | ok |
+| **1** | failure (build / test / command threw) |
+| **2** | no Revit running |
+| **3** | Revit running but no shim pipe (shim not loaded) |
+| **4** | shim stale (rebuilt/redeployed since Revit started → human restarts Revit) |
+| **5** | busy / `ExternalEvent` timeout (Revit likely on a modal dialog) |
+| **6** | stale impl load (freshness-canary mismatch) |
+| **7** | usage / config error, or ambiguous session (pass `--pid`) |
+
+---
+
+## Quickstart (dev loop against this repo's sample)
+
+Prerequisite: the shim is installed for your Revit version (`rvtharness install-shim
+--revit-version 2024`, with Revit closed) and the human has started Revit and approved the dialog
+once. This repo's own `hotreload.json` (at the root) drives the `RvtDevHarness.SampleAddin` commands:
+`hello`, `throw`, `static-state`, `ui-app`.
+
+```
+rvtharness status                  # confirm a session with a shim pipe (exit 0)
+rvtharness reload-run hello        # build sample -> hot-load -> Execute -> canary OK
+# ...edit HelloCommand.Execute's greeting in samples\RvtDevHarness.SampleAddin\...
+rvtharness reload-run hello        # new greeting returned from the SAME live session, no restart
+rvtharness run throw               # exit 1 with the full stack from inside Revit
+rvtharness logs --since-run        # what was logged during that run
+```
+
+For **adopting the harness in your own add-in repo**, see `templates\README.md`.
+
+---
+
+## Repo layout
+
+```
+RvtDevHarness\
+├── RvtDevHarness.sln, Directory.Build.props
+├── hotreload.json                       self-test / dogfood config (drives the sample commands)
+├── src\
+│   ├── RvtDevHarness.Protocol\          Messages, JsonCodec, PipeNaming, SessionStamp,
+│   │                                     HotReloadConfig, BuildStamp, ExitCodes, RevitVersionMap
+│   ├── RvtDevHarness.Shim\              ShimApp, PipeServer, HarnessEventHandler, loaders,
+│   │                                     ReRunLastCommand, ShimLog, .addin (net48 + net8)
+│   └── RvtDevHarness.Cli\               Program (hand-rolled args), RevitDiscovery, PipeClient,
+│                                         Commands\* (status/config/build/run/reload-run/test/
+│                                         logs/install-shim)
+├── samples\RvtDevHarness.SampleAddin\   HelloCommand, ThrowCommand, StaticStateCommand,
+│                                         UiAppCommand (duck-typed Execute(UIApplication) fallback)
+├── templates\                           hotreload.sample.json, HotReload.targets (canary),
+│                                         ensure-rvtharness-shim.ps1, README.md (adoption guide)
+├── tests\
+│   ├── RvtDevHarness.Tests.Unit\        net8 NUnit, Revit-free
+│   └── RvtDevHarness.Tests.Revit\       ricaun harness; link-compiles the loader sources
+└── scripts\                             run-unit-tests.ps1, run-revit-tests.ps1,
+                                          ensure-revittest-app.ps1
+```
+
+---
+
+## Testing
+
+### Unit tests (Revit-free, ~199 tests)
+
+```powershell
+scripts\run-unit-tests.ps1
+```
+
+Runs `tests\RvtDevHarness.Tests.Unit` (net8 NUnit) and writes TRX under
+`logs\dev\testresults\unit-latest.trx`. No Revit required.
+
+### In-Revit dogfood tests (5 tests, need a live Revit 2024 + listener)
+
+```powershell
+scripts\run-revit-tests.ps1
+```
+
+Runs `tests\RvtDevHarness.Tests.Revit` (5 tests: Hello / StaticState / Throw / Canary /
+ShimCoexistence) inside a **live Revit 2024** session via the ricaun.RevitTest harness. It preflights
+the test listener (`ensure-revittest-app.ps1`, shared-AddInId arbitration), builds the sample impl +
+test project with `SkipAddinDeploy`, cross-checks the TRX counters, and self-heals the listener
+afterward. With no Revit running it exits **2**; with Revit but no listener pipe, **3** — ask the
+human to start (or restart) Revit 2024 and approve the dialog. The tests dogfood the loader sources
+directly (link-compiled), never a blocking round-trip through the pipe from the UI thread (that would
+deadlock).
+
+---
+
+## Verified matrix (live, 2026-07-23)
+
+| Revit | Runtime | Status |
+|---|---|---|
+| **2024** | net48 | **Live-proven** — full `reload-run` loop, throw/static-state, timeout/abandon path, exit-4-by-design, in-Revit dogfood 5/5, shim⇄listener coexistence. |
+| **2025** | net8 | **Live-proven** — net8 shim loaded, `canConstructCommandData=True`, tokenized `Debug R25`/`net8.0-windows`, collectible-ALC fresh statics, steady `alcLeaks: 1`, dual-session routing with 2024. |
+| **2026** | net8 | **Builds clean, not live-tested** — the `Debug R26` configuration compiles; no live Revit 2026 session was exercised. |
+
+`ExternalCommandData` reflection-construct is **verified on 2024 and 2025**; a duck-typed
+`Execute(UIApplication)` fallback exists for versions where the probe reports false (design §9).
+
+---
+
+## Further reading
+
+- **Design doc** (authoritative architecture, threading model, session-ownership, exit-code
+  rationale, full live-verification logs, unverified-assumptions register):
+  `C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md`.
+- **Adoption guide** (wire the harness into your own add-in repo):
+  [`templates\README.md`](templates/README.md).

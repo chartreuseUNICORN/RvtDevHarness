@@ -1,0 +1,54 @@
+<Project>
+  <!--
+    Freshness-canary MSBuild targets (design doc: revit-hot-reload-design.md §3, §6).
+
+    Import from any impl csproj that participates in hot-reload:
+
+        <Import Project="..\..\templates\HotReload.targets" />
+
+    What it does, per build:
+      1. Computes ONE stamp (ticks + short guid) in a Target (RvtHarnessComputeBuildStamp) that runs
+         BeforeTargets="GetAssemblyAttributes" — i.e. at build-EXECUTION time, not project-evaluation
+         time, so it is fresh even across evaluations the IDE/CLI may cache.
+      2. Adds an <AssemblyMetadata> item consumed by the SDK's own GetAssemblyAttributes target
+         (Microsoft.NET.GenerateAssemblyInfo.targets), which turns it into a real
+         [assembly: AssemblyMetadata("RvtHarness.BuildStamp", "<stamp>")] attribute on the compiled
+         assembly (BuildStamp.MetadataKey in RvtDevHarness.Protocol).
+      3. AfterTargets="Build" writes the sidecar "$(TargetDir)$(TargetName).stamp.json" containing
+         {"stamp":"<same stamp>"} (BuildStamp.TryReadSidecar's sidecar convention) using the SAME
+         property, so attribute and sidecar can never disagree within one build.
+
+    Stamping outcome (verified by building twice and diffing S1/S2 — see samples\RvtDevHarness.SampleAddin):
+    because the stamp value changes on every build, it invalidates the SDK's own
+    CoreGenerateAssemblyInfo cache (its Inputs/Outputs hash the AssemblyMetadata item), which
+    regenerates the generated AssemblyInfo.cs, which invalidates CoreCompile's up-to-date check — so
+    this achieves "stamp only when the compile actually runs" AND forces that compile to actually run
+    on every invocation (the assembly is never a no-op incremental rebuild while this is imported).
+    That is a stronger guarantee than "always overwrite metadata on an otherwise-unchanged DLL", and
+    is the intended, accepted trade-off (a compile-loop project is expected to rebuild every time
+    anyway).
+  -->
+
+  <Target Name="RvtHarnessComputeBuildStamp" BeforeTargets="GetAssemblyAttributes">
+    <PropertyGroup>
+      <RvtHarnessBuildStamp>$([System.DateTime]::UtcNow.Ticks)-$([System.Guid]::NewGuid().ToString("N").Substring(0,8))</RvtHarnessBuildStamp>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <AssemblyMetadata Include="RvtHarness.BuildStamp" Value="$(RvtHarnessBuildStamp)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="RvtHarnessWriteStampSidecar" AfterTargets="Build">
+    <PropertyGroup>
+      <_RvtHarnessStampSidecarPath>$(TargetDir)$(TargetName).stamp.json</_RvtHarnessStampSidecarPath>
+    </PropertyGroup>
+
+    <WriteLinesToFile File="$(_RvtHarnessStampSidecarPath)" Lines='{&quot;stamp&quot;:&quot;$(RvtHarnessBuildStamp)&quot;}' Overwrite="True" />
+
+    <ItemGroup>
+      <FileWrites Include="$(_RvtHarnessStampSidecarPath)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

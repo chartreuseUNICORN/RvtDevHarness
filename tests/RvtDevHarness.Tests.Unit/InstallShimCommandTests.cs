@@ -1,0 +1,269 @@
+using System;
+using System.IO;
+using System.Xml;
+using NUnit.Framework;
+using RvtDevHarness.Cli;
+using RvtDevHarness.Cli.Commands;
+using RvtDevHarness.Protocol;
+
+namespace RvtDevHarness.Tests.Unit
+{
+    [TestFixture]
+    public class InstallShimCommandTests
+    {
+        private const string AddInId = "09958eed-04f3-4ac0-b6fd-c938f818a1ba";
+
+        private string _tempDir = string.Empty;
+        private string _sourceDir = string.Empty;
+        private string _appDataRoot = string.Empty;
+        private string _localAppDataRoot = string.Empty;
+        private FakeProcessLister _processLister = new FakeProcessLister();
+        private FakeFileHasher _fileHasher = new FakeFileHasher();
+        private StringWriter _out = new StringWriter();
+        private StringWriter _err = new StringWriter();
+        private CliEnvironment _env = null!;
+
+        [SetUp]
+        public void SetUp()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), "RvtDevHarnessTests", Guid.NewGuid().ToString("N"));
+            _sourceDir = Path.Combine(_tempDir, "source");
+            _appDataRoot = Path.Combine(_tempDir, "appdata");
+            _localAppDataRoot = Path.Combine(_tempDir, "localappdata");
+            Directory.CreateDirectory(_sourceDir);
+
+            _processLister = new FakeProcessLister();
+            _fileHasher = new FakeFileHasher();
+            _out = new StringWriter();
+            _err = new StringWriter();
+            _env = new CliEnvironment(
+                _processLister,
+                new FakePipeProber(),
+                _fileHasher,
+                new FakeShimLocator(),
+                _out,
+                _err,
+                _tempDir,
+                _appDataRoot,
+                _localAppDataRoot);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (Directory.Exists(_tempDir))
+            {
+                Directory.Delete(_tempDir, recursive: true);
+            }
+        }
+
+        /// <summary>Populates the source dir with a realistic bin payload + manifest template.</summary>
+        private void WriteSourcePayload()
+        {
+            File.WriteAllText(Path.Combine(_sourceDir, InstallShimCommand.ShimDllName), "shim-dll-bytes");
+            File.WriteAllText(Path.Combine(_sourceDir, "RvtDevHarness.Protocol.dll"), "protocol-dll-bytes");
+            File.WriteAllText(Path.Combine(_sourceDir, "Serilog.dll"), "serilog-dll-bytes");
+            File.WriteAllText(Path.Combine(_sourceDir, "Serilog.Sinks.File.dll"), "serilog-file-dll-bytes");
+            File.WriteAllText(Path.Combine(_sourceDir, "RvtDevHarness.Shim.pdb"), "shim-pdb-bytes");
+            File.WriteAllText(
+                Path.Combine(_sourceDir, InstallShimCommand.ManifestName),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                "<RevitAddIns>\n" +
+                "  <AddIn Type=\"Application\">\n" +
+                "    <Name>RvtDevHarness Shim</Name>\n" +
+                "    <Assembly>{SHIM_DLL_PATH}</Assembly>\n" +
+                "    <FullClassName>RvtDevHarness.Shim.ShimApp</FullClassName>\n" +
+                $"    <AddInId>{AddInId}</AddInId>\n" +
+                "    <VendorId>RVTH</VendorId>\n" +
+                "    <VendorDescription>RvtDevHarness developer hot-reload harness</VendorDescription>\n" +
+                "  </AddIn>\n" +
+                "</RevitAddIns>\n");
+        }
+
+        private string DeployedShimDir => Path.Combine(_localAppDataRoot, "RvtDevHarness", "shim", "2024");
+        private string DeployedShimDll => Path.Combine(DeployedShimDir, InstallShimCommand.ShimDllName);
+        private string AddinsDir => Path.Combine(_appDataRoot, "Autodesk", "Revit", "Addins", "2024");
+        private string DeployedManifest => Path.Combine(AddinsDir, InstallShimCommand.ManifestName);
+
+        [Test]
+        public void HappyPath_CopiesPayloadAndSubstitutesManifest()
+        {
+            WriteSourcePayload();
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+
+            // Payload copied (whole set: shim, protocol, serilog, pdb).
+            Assert.That(File.Exists(DeployedShimDll), Is.True);
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "RvtDevHarness.Protocol.dll")), Is.True);
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "Serilog.dll")), Is.True);
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "Serilog.Sinks.File.dll")), Is.True);
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "RvtDevHarness.Shim.pdb")), Is.True);
+
+            // Manifest written with the token replaced by the absolute deployed DLL path.
+            Assert.That(File.Exists(DeployedManifest), Is.True);
+            var doc = new XmlDocument();
+            doc.Load(DeployedManifest);
+            var assembly = doc.GetElementsByTagName("Assembly")[0]!.InnerText;
+            Assert.That(assembly, Is.EqualTo(DeployedShimDll));
+            Assert.That(assembly, Does.Not.Contain("{SHIM_DLL_PATH}"));
+            var id = doc.GetElementsByTagName("AddInId")[0]!.InnerText;
+            Assert.That(id, Is.EqualTo(AddInId));
+            var fullClass = doc.GetElementsByTagName("FullClassName")[0]!.InnerText;
+            Assert.That(fullClass, Is.EqualTo("RvtDevHarness.Shim.ShimApp"));
+        }
+
+        [Test]
+        public void RevitRunning_DeployedDiffersFromSource_RefusesWithFailure()
+        {
+            WriteSourcePayload();
+            _processLister.Pids.Add(4242);
+            // Source and deployed hashes differ (deployed absent => hasher returns null).
+            _fileHasher.HashesByPath[Path.Combine(_sourceDir, InstallShimCommand.ShimDllName)] = "aaaa";
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Failure));
+            Assert.That(_err.ToString(), Does.Contain("Revit is running"));
+            Assert.That(File.Exists(DeployedManifest), Is.False, "Manifest must not be written when refused.");
+        }
+
+        [Test]
+        public void RevitRunning_DeployedHashIdentical_NoOpSuccess()
+        {
+            WriteSourcePayload();
+            _processLister.Pids.Add(4242);
+            _fileHasher.HashesByPath[Path.Combine(_sourceDir, InstallShimCommand.ShimDllName)] = "same-hash";
+            _fileHasher.HashesByPath[DeployedShimDll] = "same-hash";
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+            Assert.That(_out.ToString(), Does.Contain("byte-identical"));
+        }
+
+        [Test]
+        public void MissingSourceDll_ReturnsUsageOrConfig()
+        {
+            // Source dir exists but has no shim DLL / template.
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
+            Assert.That(_err.ToString(), Does.Contain(InstallShimCommand.ShimDllName));
+        }
+
+        [Test]
+        public void AddInIdCollision_ReturnsFailureWithOffendingPath()
+        {
+            WriteSourcePayload();
+            Directory.CreateDirectory(AddinsDir);
+            var offending = Path.Combine(AddinsDir, "SomeoneElse.addin");
+            File.WriteAllText(
+                offending,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                "<RevitAddIns>\n" +
+                "  <AddIn Type=\"Application\">\n" +
+                "    <Name>Someone Else</Name>\n" +
+                "    <Assembly>Other.dll</Assembly>\n" +
+                "    <FullClassName>Other.App</FullClassName>\n" +
+                $"    <AddInId>{AddInId}</AddInId>\n" +
+                "    <VendorId>OTHR</VendorId>\n" +
+                "  </AddIn>\n" +
+                "</RevitAddIns>\n");
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Failure));
+            Assert.That(_err.ToString(), Does.Contain(offending));
+            Assert.That(File.Exists(DeployedManifest), Is.False);
+        }
+
+        [Test]
+        public void MissingRevitVersion_ReturnsUsageOrConfig()
+        {
+            var exitCode = new InstallShimCommand().Run(new[] { "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
+            Assert.That(_err.ToString(), Does.Contain("--revit-version"));
+        }
+
+        // ---- Version-aware source-dir selection (SelectVersionedSourceDir) ----
+
+        /// <summary>Creates &lt;binRoot&gt;/&lt;relative&gt;/RvtDevHarness.Shim.dll with a chosen write time.</summary>
+        private string MakeShimDir(string binRoot, string relative, DateTime writeUtc)
+        {
+            var dir = Path.Combine(binRoot, relative);
+            Directory.CreateDirectory(dir);
+            var dll = Path.Combine(dir, InstallShimCommand.ShimDllName);
+            File.WriteAllText(dll, "shim");
+            File.SetLastWriteTimeUtc(dll, writeUtc);
+            return dir;
+        }
+
+        [Test]
+        public void SelectSource_R24Only_2024_AcceptsLegacyDebugNet48()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            var legacy = MakeShimDir(binRoot, Path.Combine("Debug", "net48"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2024", out var detail);
+
+            Assert.That(result, Is.EqualTo(legacy), detail);
+        }
+
+        [Test]
+        public void SelectSource_MixedTree_2025_PicksR25Dir_DespiteBeingOlder()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            // Legacy net48 build is the NEWEST file, but it is the wrong TFM for 2025.
+            MakeShimDir(binRoot, Path.Combine("Debug", "net48"), DateTime.UtcNow);
+            var r25 = MakeShimDir(binRoot, Path.Combine("Debug R25", "net8.0-windows"), DateTime.UtcNow.AddHours(-5));
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2025", out var detail);
+
+            Assert.That(result, Is.EqualTo(r25), detail);
+        }
+
+        [Test]
+        public void SelectSource_2025_RejectsLegacyLayout_NoSurvivor_NamesBuildCommand()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            // Only a legacy Debug/net48 tree exists — never valid for Revit 2025.
+            MakeShimDir(binRoot, Path.Combine("Debug", "net48"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2025", out var detail);
+
+            Assert.That(result, Is.Null);
+            Assert.That(detail, Does.Contain("-c \"Debug R25\""));
+        }
+
+        [Test]
+        public void SelectSource_2024_AcceptsVersionedDebugR24()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            var r24 = MakeShimDir(binRoot, Path.Combine("Debug R24", "net48"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2024", out var detail);
+
+            Assert.That(result, Is.EqualTo(r24), detail);
+        }
+
+        [Test]
+        public void SelectSource_NonYearVersion_ReturnsNullWithHint()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            Directory.CreateDirectory(binRoot);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "nope", out var detail);
+
+            Assert.That(result, Is.Null);
+            Assert.That(detail, Does.Contain("supported Revit year"));
+        }
+    }
+}

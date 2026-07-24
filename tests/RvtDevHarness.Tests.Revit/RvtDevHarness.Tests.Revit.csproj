@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+
+    <!-- This project is driven ONLY by scripts\run-revit-tests.ps1 (it launches an in-Revit
+         session via the ricaun.RevitTest adapter). scripts\run-unit-tests.ps1 targets the
+         tests\RvtDevHarness.Tests.Unit directory explicitly, so it never picks this up. NEVER run
+         `dotnet test` on this project by hand — it would try to drive a live Revit. -->
+  </PropertyGroup>
+
+  <!-- Adapter + NUnit stack: EXACTLY the versions proven on this machine in FamilyDiff's
+       Tests\FDunitTest.csproj (ricaun.RevitTest.TestAdapter 1.11.1 / NUnit 3.13.3 /
+       NUnit3TestAdapter 4.5.0 / NUnit.Analyzers 3.9.0 / Microsoft.NET.Test.Sdk 17.8.0 /
+       coverlet.collector 6.0.0). The vendored listener DLL under vendor\ is pinned to the
+       TestAdapter version below (scripts\ensure-revittest-app.ps1 parses it and warns on mismatch). -->
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="NUnit" Version="3.13.3" />
+    <PackageReference Include="NUnit.Analyzers" Version="3.9.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
+    <PackageReference Include="ricaun.RevitTest.TestAdapter" Version="1.11.1" />
+    <!-- Revit 2024 API surface the link-compiled CommandInvoker/loader sources need. Pinned to
+         2024.0.* (the LOWEST 2024 point release) with ExcludeAssets=runtime, matching the sample
+         add-in and the shim — compiling against the oldest surface keeps it a subset of every
+         installed point release and avoids the "module RevitAPI ... conflicts with same preloaded
+         module" journal error. runtime is excluded because Revit supplies these at run time. -->
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Protocol ONLY (BuildStamp / ErrorCodes / PipeNaming / JsonCodec). The shim assembly is
+       NEVER referenced: instead its Revit-free sources are link-compiled below so the warm-reloading
+       test assembly always exercises the CURRENT shim source, never a stale session-loaded copy
+       (the FamilyDiff link-compile pattern; identical to tests\RvtDevHarness.Tests.Unit). -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
+  </ItemGroup>
+
+  <!-- Link-compile the exact shim sources the dogfood tests drive. On net48 the SDK does NOT define
+       NET, so LoaderAlc.cs compiles to an empty file and ImplLoader.cs selects the LoaderNet48 path —
+       the same loader the live Revit 2024 shim uses. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderNet48.cs" Link="Shim\LoaderNet48.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderAlc.cs" Link="Shim\LoaderAlc.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ImplLoader.cs" Link="Shim\ImplLoader.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\CommandInvoker.cs" Link="Shim\CommandInvoker.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs" Link="Shim\ShimLog.cs" />
+  </ItemGroup>
+
+</Project>

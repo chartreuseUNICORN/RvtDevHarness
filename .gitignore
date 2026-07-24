@@ -1,0 +1,19 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+*.user
+
+# Dev logs and test results (run-revit-tests / run-unit-tests write here)
+logs/
+
+# IDE
+.vs/
+.vscode/
+*.suo
+
+# NuGet
+*.nupkg
+packages/
+
+# The vendored ricaun listener DLL under tests/**/vendor/ is deliberately committed
+# (ensure-revittest-app.ps1 points the .addin manifest at it by absolute path).
