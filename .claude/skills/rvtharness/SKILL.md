@@ -31,6 +31,49 @@ The payoff: the agent can edit → `reload-run` all day with **no Revit restart 
   always explicit human-cooperation checkpoints: close Revit → install → reopen → approve once.
 - The agent may run `install-shim` itself ONLY after confirming no Revit process is running.
 
+## Add-in manifest stash — quiet Revit for the dev session
+
+At the START of every rvtharness dev session, stash unrelated add-in manifests so the dev Revit
+session loads only what the loop needs; RESTORE them when the work session completes.
+
+This is not only noise reduction. On net48 every add-in shares ONE AppDomain, and an assembly with
+no strong name is identified by **simple name alone** — version and path are ignored — so if another
+installed add-in ships a DLL with the same file name as one of yours, whichever loads first serves
+them all, for the whole session. Your add-in then silently runs someone else's build, and the failure
+surfaces later as a `MissingMethodException` at a call site rather than as a load error. Stashing is
+what makes the session deterministic.
+
+- **Check for shared-assembly conflicts first.** List the DLL names your repo deploys, then look for
+  the same names under the other `Addins\<V>\*\` folders:
+  `Get-ChildItem "$env:APPDATA\Autodesk\Revit\Addins\<V>\*\*.dll" | Group-Object Name | Where-Object Count -gt 1`.
+  Every add-in carrying a duplicate MUST be stashed, and it is worth reporting the versions found —
+  measured case: `RevitFamily.Model.dll` deployed at 0.3.0.0 under one add-in and 0.2.0.0 under
+  another. Freezing HIDES this rather than fixing it, so the add-in under test should still report
+  which copy it actually loaded (`typeof(T).Assembly.Location` + `GetName().Version`).
+- Folder: for each targeted version, `%APPDATA%\Autodesk\Revit\Addins\<V>\_inactive\` (create if
+  missing). Revit only scans the top level, so moving a `.addin` into the subfolder deactivates it.
+- **Move** every `.addin` in the top level into `_inactive\` EXCEPT: `RvtDevHarness.Shim.addin`,
+  the ricaun.RevitTest listener manifest (`*RevitTest*.addin`), and the current repo's own add-in
+  manifest(s) — stashing any of those breaks the harness or the work itself.
+- **Match FILES only, never a bare `*.addin` glob.** Add-in *binary folders* are conventionally named
+  after the add-in (`RevitFamily.Addin\`, `RfaTest.Addin\`), so `*.addin` matches those directories
+  too and a naive move relocates the deployed DLLs out of the folder the manifest points at. Measured:
+  `Get-ChildItem "$A\*.addin"` returned 9 items where 7 manifests existed, and moved two binary
+  directories. Use `Get-ChildItem "$A\*.addin" -File`, and verify the count matches the manifests you
+  intended before moving anything.
+- Timing: manifests are read only at Revit startup, so stash BEFORE asking the human to start
+  Revit (pointless after), and restore by moving everything back out of `_inactive\` at session
+  end — no Revit restart needed for the restore itself; the add-ins reappear on the human's next
+  normal launch.
+- Move, never delete/copy. If `_inactive\` already has manifests at session start, a prior session
+  didn't restore. They are only worth moving back first if any of them is in the keep-list — anything
+  else would just be stashed again, so leave it and say so. Write a short `_inactive\_stash-log.txt`
+  recording which manifests THIS session stashed versus which were already there; after the move the
+  two are otherwise indistinguishable and the restore becomes guesswork.
+- Scope: user addins only. `%PROGRAMDATA%\Autodesk\Revit\Addins\<V>` (machine-wide) is out of
+  scope — needs elevation; leave it alone.
+- Tell the human what was stashed (count + folder) at the start, and confirm the restore at the end.
+
 ## The loop
 
 ```
