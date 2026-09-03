@@ -57,6 +57,41 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void SaveAndTryLoad_RoundTripsHttpPort()
+        {
+            var stamp = new SessionStamp
+            {
+                Pid = 4321,
+                RevitVersion = "2024",
+                ShimVersion = "1.0.0",
+                ShimHash = "deadbeef",
+                StartedUtcTicks = 1,
+                CanConstructCommandData = true,
+                HttpPort = 51234,
+            };
+
+            stamp.Save();
+            var loaded = SessionStamp.TryLoad(4321);
+
+            Assert.That(loaded, Is.Not.Null);
+            Assert.That(loaded!.HttpPort, Is.EqualTo(51234));
+        }
+
+        [Test]
+        public void HttpPort_DefaultsToZero_WhenTheFieldIsMissing()
+        {
+            Directory.CreateDirectory(SessionStamp.SessionDir);
+            File.WriteAllText(
+                Path.Combine(SessionStamp.SessionDir, "8080.json"),
+                "{\"pid\":8080,\"revitVersion\":\"2024\",\"shimVersion\":\"1.0\",\"shimHash\":\"aaa\",\"startedUtcTicks\":1,\"canConstructCommandData\":false}");
+
+            var loaded = SessionStamp.TryLoad(8080);
+
+            Assert.That(loaded, Is.Not.Null);
+            Assert.That(loaded!.HttpPort, Is.EqualTo(0));
+        }
+
+        [Test]
         public void TryLoad_ReturnsNull_WhenMissing()
         {
             var loaded = SessionStamp.TryLoad(99999);

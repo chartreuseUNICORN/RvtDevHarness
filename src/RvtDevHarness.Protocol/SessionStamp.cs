@@ -18,6 +18,9 @@ namespace RvtDevHarness.Protocol
         public long StartedUtcTicks { get; set; }
         public bool CanConstructCommandData { get; set; }
 
+        /// <summary>The shim's loopback HTTP port, or 0 when the HTTP listener is disabled/unavailable.</summary>
+        public int HttpPort { get; set; }
+
         /// <summary>Test hook: overrides <see cref="SessionDir"/>'s base directory so tests never touch %LOCALAPPDATA%.</summary>
         internal static string? BaseDirOverride { get; set; }
 
@@ -39,6 +42,7 @@ namespace RvtDevHarness.Protocol
                 ["shimHash"] = ShimHash,
                 ["startedUtcTicks"] = StartedUtcTicks,
                 ["canConstructCommandData"] = CanConstructCommandData,
+                ["httpPort"] = (long)HttpPort,
             };
             File.WriteAllText(PathFor(Pid), JsonCodec.Serialize(obj));
         }
@@ -105,6 +109,7 @@ namespace RvtDevHarness.Protocol
                 ShimHash = PipeRequest.GetString(raw, "shimHash") ?? string.Empty,
                 StartedUtcTicks = PipeRequest.GetLong(raw, "startedUtcTicks", 0),
                 CanConstructCommandData = PipeRequest.GetBool(raw, "canConstructCommandData", false),
+                HttpPort = PipeRequest.GetInt(raw, "httpPort", 0),
             };
         }
     }

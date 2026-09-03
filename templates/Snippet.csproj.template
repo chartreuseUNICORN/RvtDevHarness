@@ -1,0 +1,82 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Scratch project for `rvtharness query` / `rvtharness eval` (design doc: revit-hot-reload-design.md §1).
+
+    This file is DOCUMENTATION ONLY. The CLI writes its own copy from an embedded constant in
+    src\RvtDevHarness.Cli\Snippets\DotnetBuildSnippetCompiler.cs so the tool stays self-contained
+    (the scratch project lives under %LOCALAPPDATA%\RvtDevHarness\eval\<revitVersion>\, far from this
+    repo). KEEP THE TWO IDENTICAL.
+
+    Shape mirrors samples\RvtDevHarness.SampleAddin\RvtDevHarness.SampleAddin.csproj: the Configuration
+    name selects the Revit version, which selects the TFM and the Nice3point API package version. Every
+    property the repo's Directory.Build.props would normally supply is set explicitly here, because the
+    scratch directory is outside the repo tree.
+  -->
+
+  <PropertyGroup>
+    <Configurations>Debug R24;Debug R25;Debug R26</Configurations>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R25'))">2025</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R26'))">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == ''">2024</RevitVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>RvtSnippet</AssemblyName>
+    <RootNamespace>RvtDevHarness.Eval</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <!-- Revit 2024 / net48. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+
+  <!-- Revit 2025 / net8. EnableDynamicLoading emits the .deps.json required to hot-load a net8 impl. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <!-- Revit 2026 / net8. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2026'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <!-- Pinned to <year>.0.* (the LOWEST point release of each Revit year), matching the sample addin:
+       compiling against the oldest surface of a Revit year keeps it a subset of every installed point
+       release, avoiding the "module RevitAPI of version X conflicts with preloaded version Y" journal
+       error. ExcludeAssets=runtime because Revit itself supplies the assemblies at run time. -->
+  <ItemGroup Condition="'$(RevitVersion)' == '2024'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitVersion)' == '2025'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitVersion)' == '2026'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Freshness canary: the same AssemblyMetadata + sidecar stamp.json every hot-loaded impl carries, so
+       a snippet run is canary-checked exactly like `reload-run`. Written beside this file by the CLI. -->
+  <Import Project="HotReload.targets" />
+
+</Project>

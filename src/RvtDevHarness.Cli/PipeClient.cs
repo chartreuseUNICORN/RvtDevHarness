@@ -133,7 +133,8 @@ namespace RvtDevHarness.Cli
             }
         }
 
-        private static int MapErrorExitCode(string code)
+        /// <summary>Maps a protocol error code onto a CLI exit code. Shared with <see cref="HttpTransport"/>.</summary>
+        internal static int MapErrorExitCode(string code)
         {
             switch (code)
             {
@@ -143,6 +144,8 @@ namespace RvtDevHarness.Cli
                     return ExitCodes.BusyOrTimeout;
                 case ErrorCodes.Version:
                     return ExitCodes.UsageOrConfig;
+                case ErrorCodes.GateClosed:
+                    return ExitCodes.GateClosed;
                 default: // load-failed, type-not-found, not-a-command, exception
                     return ExitCodes.Failure;
             }

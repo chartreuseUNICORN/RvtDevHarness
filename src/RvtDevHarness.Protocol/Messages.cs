@@ -14,6 +14,13 @@ namespace RvtDevHarness.Protocol
     {
         public const string Ping = "ping";
         public const string Run = "run";
+
+        /// <summary>Read-only model interrogation. Dispatched like <see cref="Run"/>; the gate decision is made
+        /// type-side in the shim (a [RvtDevHarness.HarnessQuery]-marked type), never from this op string.</summary>
+        public const string Query = "query";
+
+        /// <summary>Model-mutating snippet execution. Dispatched like <see cref="Run"/> and subject to the transaction gate.</summary>
+        public const string Eval = "eval";
     }
 
     /// <summary>Response type discriminators.</summary>
@@ -35,6 +42,9 @@ namespace RvtDevHarness.Protocol
         public const string NotACommand = "not-a-command";
         public const string Exception = "exception";
         public const string Version = "version";
+
+        /// <summary>The transaction gate is closed and the requested type is not marked read-only; a human must open it.</summary>
+        public const string GateClosed = "gate-closed";
     }
 
     /// <summary>
@@ -64,8 +74,10 @@ namespace RvtDevHarness.Protocol
         {
             var raw = ParseObject(json);
             var op = GetString(raw, "op") ?? Ops.Ping;
-            if (op == Ops.Run)
+            if (op == Ops.Run || op == Ops.Query || op == Ops.Eval)
             {
+                // All three carry the same payload; the op is preserved so the shim can log which
+                // verb was used. It is NOT a permission input - the gate decides on the loaded type.
                 return RunRequest.FromRaw(raw);
             }
 
@@ -150,6 +162,7 @@ namespace RvtDevHarness.Protocol
             return new RunRequest
             {
                 V = GetInt(raw, "v", ProtocolConstants.Version),
+                Op = GetString(raw, "op") ?? Ops.Run,
                 Id = GetString(raw, "id") ?? string.Empty,
                 AssemblyPath = GetString(raw, "assemblyPath") ?? string.Empty,
                 FullClassName = GetString(raw, "fullClassName") ?? string.Empty,
@@ -226,6 +239,10 @@ namespace RvtDevHarness.Protocol
     public class RunResultResponse : PipeResponse
     {
         public override string Type => ResponseTypes.Result;
+
+        /// <summary>The op this result answers ("run", "query" or "eval"); echoed on the wire as "op".</summary>
+        public string Op { get; set; } = Ops.Run;
+
         public bool Ok { get; set; }
         public string RevitResult { get; set; } = string.Empty;
         public string Message { get; set; } = string.Empty;
@@ -236,7 +253,7 @@ namespace RvtDevHarness.Protocol
 
         protected override void WriteFields(Dictionary<string, object?> obj)
         {
-            obj["op"] = Ops.Run;
+            obj["op"] = Op;
             obj["ok"] = Ok;
             obj["revitResult"] = RevitResult;
             obj["message"] = Message;
@@ -251,6 +268,7 @@ namespace RvtDevHarness.Protocol
             return new RunResultResponse
             {
                 Id = PipeRequest.GetString(raw, "id") ?? string.Empty,
+                Op = PipeRequest.GetString(raw, "op") ?? Ops.Run,
                 Ok = PipeRequest.GetBool(raw, "ok", false),
                 RevitResult = PipeRequest.GetString(raw, "revitResult") ?? string.Empty,
                 Message = PipeRequest.GetString(raw, "message") ?? string.Empty,
@@ -273,6 +291,15 @@ namespace RvtDevHarness.Protocol
         public string ShimHash { get; set; } = string.Empty;
         public bool CanConstructCommandData { get; set; }
 
+        /// <summary>Whether the shim's human-controlled transaction gate is currently open (read-only visibility).</summary>
+        public bool GateOpen { get; set; }
+
+        /// <summary>Whether the shim's Save/SaveAs/Sync-to-Central guard is armed (read-only visibility).</summary>
+        public bool SaveGuardActive { get; set; }
+
+        /// <summary>The shim's loopback HTTP port, or 0 when the HTTP listener is disabled/unavailable.</summary>
+        public long HttpPort { get; set; }
+
         protected override void WriteFields(Dictionary<string, object?> obj)
         {
             obj["op"] = Ops.Ping;
@@ -282,6 +309,9 @@ namespace RvtDevHarness.Protocol
             obj["shimVersion"] = ShimVersion;
             obj["shimHash"] = ShimHash;
             obj["canConstructCommandData"] = CanConstructCommandData;
+            obj["gateOpen"] = GateOpen;
+            obj["saveGuardActive"] = SaveGuardActive;
+            obj["httpPort"] = HttpPort;
         }
 
         internal static PingResultResponse FromRaw(Dictionary<string, object?> raw)
@@ -295,6 +325,9 @@ namespace RvtDevHarness.Protocol
                 ShimVersion = PipeRequest.GetString(raw, "shimVersion") ?? string.Empty,
                 ShimHash = PipeRequest.GetString(raw, "shimHash") ?? string.Empty,
                 CanConstructCommandData = PipeRequest.GetBool(raw, "canConstructCommandData", false),
+                GateOpen = PipeRequest.GetBool(raw, "gateOpen", false),
+                SaveGuardActive = PipeRequest.GetBool(raw, "saveGuardActive", false),
+                HttpPort = PipeRequest.GetLong(raw, "httpPort", 0),
             };
         }
     }

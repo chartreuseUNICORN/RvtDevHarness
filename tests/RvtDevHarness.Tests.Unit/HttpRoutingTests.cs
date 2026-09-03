@@ -1,0 +1,127 @@
+using NUnit.Framework;
+using RvtDevHarness.Protocol;
+using RvtDevHarness.Shim;
+
+namespace RvtDevHarness.Tests.Unit
+{
+    /// <summary>
+    /// The HTTP route table (design §4). These assertions are security-relevant twice over: the
+    /// prefix builder is the only thing keeping the shim's listener off every interface but loopback,
+    /// and <see cref="HttpRouting.OpForPost"/> is the authoritative source of a request's op — so an
+    /// unknown or near-miss path must resolve to null (404) rather than being guessed into a
+    /// dispatchable verb.
+    /// </summary>
+    [TestFixture]
+    public class HttpRoutingTests
+    {
+        [TestCase("/run", Ops.Run)]
+        [TestCase("/query", Ops.Query)]
+        [TestCase("/eval", Ops.Eval)]
+        public void OpForPost_MapsTheThreeDispatchRoutes(string path, string expected)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.EqualTo(expected));
+        }
+
+        [TestCase("/run/", Ops.Run)]
+        [TestCase("/query/", Ops.Query)]
+        [TestCase("/eval/", Ops.Eval)]
+        public void OpForPost_ToleratesOneTrailingSlash(string path, string expected)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.EqualTo(expected));
+        }
+
+        [TestCase("")]
+        [TestCase("/")]
+        [TestCase("//")]
+        [TestCase("/ping")]
+        [TestCase("/runs")]
+        [TestCase("/run/extra")]
+        [TestCase("/run//")]
+        [TestCase("/api/run")]
+        [TestCase("/RUN")]
+        [TestCase("/Run")]
+        [TestCase("/Eval")]
+        [TestCase("run")]
+        public void OpForPost_ReturnsNullForAnythingElse(string path)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.Null);
+        }
+
+        [Test]
+        public void OpForPost_ReturnsNullForNullPath()
+        {
+            Assert.That(HttpRouting.OpForPost(null!), Is.Null);
+        }
+
+        [TestCase("/ping")]
+        [TestCase("/ping/")]
+        public void IsPing_MatchesGetPing(string path)
+        {
+            Assert.That(HttpRouting.IsPing("GET", path), Is.True);
+        }
+
+        [TestCase("POST")]
+        [TestCase("PUT")]
+        [TestCase("DELETE")]
+        [TestCase("HEAD")]
+        [TestCase("get")]
+        [TestCase("")]
+        public void IsPing_RejectsOtherMethods(string method)
+        {
+            Assert.That(HttpRouting.IsPing(method, "/ping"), Is.False);
+        }
+
+        [TestCase("/")]
+        [TestCase("/pings")]
+        [TestCase("/ping/extra")]
+        [TestCase("/Ping")]
+        [TestCase("/run")]
+        [TestCase("")]
+        public void IsPing_RejectsOtherPaths(string path)
+        {
+            Assert.That(HttpRouting.IsPing("GET", path), Is.False);
+        }
+
+        [Test]
+        public void IsPing_ReturnsFalseForNullPath()
+        {
+            Assert.That(HttpRouting.IsPing("GET", null!), Is.False);
+        }
+
+        [Test]
+        public void PrefixFor_BindsLoopbackOnly()
+        {
+            Assert.That(HttpRouting.PrefixFor(51100), Is.EqualTo("http://127.0.0.1:51100/"));
+        }
+
+        /// <summary>
+        /// Guards the single most important property of the transport: the shim must never publish a
+        /// prefix that http.sys would accept from off-box. A wildcard host, 0.0.0.0, or the NAME
+        /// "localhost" would each widen it (the last one because it can be re-pointed in the hosts file).
+        /// </summary>
+        [TestCase(51100)]
+        [TestCase(51149)]
+        [TestCase(0)]
+        [TestCase(65535)]
+        public void PrefixFor_NeverBindsAWildcardOrHostname(int port)
+        {
+            var prefix = HttpRouting.PrefixFor(port);
+
+            Assert.That(prefix, Does.StartWith("http://127.0.0.1:"));
+            Assert.That(prefix, Does.EndWith("/"));
+            Assert.That(prefix, Does.Not.Contain("+"));
+            Assert.That(prefix, Does.Not.Contain("*"));
+            Assert.That(prefix, Does.Not.Contain("0.0.0.0"));
+            Assert.That(prefix, Does.Not.Contain("localhost"));
+            Assert.That(prefix, Does.Contain(":" + port + "/"));
+        }
+
+        [Test]
+        public void Constants_MatchTheDesignedRangeAndBodyCap()
+        {
+            Assert.That(HttpRouting.BasePort, Is.EqualTo(51100));
+            Assert.That(HttpRouting.PortAttempts, Is.EqualTo(50));
+            Assert.That(HttpRouting.MaxBodyBytes, Is.EqualTo(1048576L));
+        }
+    }
+}

@@ -64,9 +64,16 @@ and maps to an exit code.
 | `build` | `[name] [--revit-version V] [--json]` | `dotnet build -p:SkipAddinDeploy=true`; reports the freshness-canary sidecar stamp. |
 | `run` | `[name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | Hot-load + execute over the pipe **without** building. No name = re-run last. |
 | `reload-run` | `[name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | The core verb: build → run → gate on the canary (payload stamp vs disk sidecar). |
+| `query` | `"<expr\|stmts>" \| --file P` `[--using NS,...] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]` | Compile a **read-only** snippet to a scratch project and run it over HTTP; result is JSON-serialized. Exempt from the transaction gate. |
+| `eval` | `"<stmts>" \| --file P` `[--using NS,...] [--transaction "name"] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]` | Same pipeline, but **model-mutating**: the human-controlled transaction gate must be open (else exit 8). `--transaction` wraps the body in a started/committed `Transaction`. |
+| `skill` | `show\|install <file> [--path P]` | Print or replace the `rvtharness` Claude skill file (backs up the old one). Pure file I/O; no Revit session needed. |
 | `test` | `[args...]` | **Delegates** to the repo's `testRunner` script from `hotreload.json`; passes its exit code through verbatim; forwards extra args. |
 | `logs` | `[--since-run] [--errors] [--file PATH] [--tail N]` | Render a CLEF log human-readably (source: `--file` > config `logs.clef` > shim's own CLEF). Default tail 50. |
 | `install-shim` | `--revit-version V [--source DIR]` | Deploy the shim to `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\` + write the `.addin` manifest to `%APPDATA%\…\Addins\<V>\`. Refuses to redeploy while Revit runs unless byte-identical. |
+
+`run`, `reload-run` and the ribbon's **Re-run last** all dispatch through the same transaction gate as
+`eval`: a command type that does not carry `[RvtDevHarness.HarnessQuery]` now requires the gate to be
+open, and comes back as exit 8 otherwise.
 
 ### Exit codes (`RvtDevHarness.Protocol.ExitCodes`)
 
@@ -75,11 +82,12 @@ and maps to an exit code.
 | **0** | ok |
 | **1** | failure (build / test / command threw) |
 | **2** | no Revit running |
-| **3** | Revit running but no shim pipe (shim not loaded) |
+| **3** | Revit running but no shim pipe / no HTTP port for `query`-`eval` (shim not loaded, or its HTTP listener never bound) |
 | **4** | shim stale (rebuilt/redeployed since Revit started → human restarts Revit) |
 | **5** | busy / `ExternalEvent` timeout (Revit likely on a modal dialog) |
 | **6** | stale impl load (freshness-canary mismatch) |
-| **7** | usage / config error, or ambiguous session (pass `--pid`) |
+| **7** | usage / config error, ambiguous session (pass `--pid`), or a snippet refused by preflight |
+| **8** | transaction gate closed — a human must click **Open Gate** on the RvtDevHarness ribbon |
 
 ---
 

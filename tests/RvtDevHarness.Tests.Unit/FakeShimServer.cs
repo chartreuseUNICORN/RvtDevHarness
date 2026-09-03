@@ -31,6 +31,9 @@ namespace RvtDevHarness.Tests.Unit
 
         /// <summary>ack, then the connection is closed without a terminal message.</summary>
         Disconnect,
+
+        /// <summary>Immediate error{gate-closed} - no ack (the shim refuses before queuing any work).</summary>
+        GateClosed,
     }
 
     /// <summary>
@@ -144,6 +147,15 @@ namespace RvtDevHarness.Tests.Unit
 
                     case ShimServerBehavior.Disconnect:
                         WriteLine(writer, new AckResponse { Id = id }.Encode());
+                        break;
+
+                    case ShimServerBehavior.GateClosed:
+                        WriteLine(writer, new ErrorResponse
+                        {
+                            Id = id,
+                            Code = ErrorCodes.GateClosed,
+                            Message = "Transaction gate is closed: 'My.Namespace.HelloCommand' is not marked [RvtDevHarness.HarnessQuery]",
+                        }.Encode());
                         break;
                 }
             }

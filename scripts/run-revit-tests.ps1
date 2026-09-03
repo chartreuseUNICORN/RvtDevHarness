@@ -9,7 +9,7 @@ $RepoRoot = Resolve-Path "$PSScriptRoot\.."
 $LogDir = Join-Path $RepoRoot "logs\dev"
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 
-$ExpectedTestCount = 5   # DogfoodTests: Hello / StaticState / Throw / Canary / ShimCoexistence
+$ExpectedTestCount = 6   # DogfoodTests: Hello / StaticState / Throw / Canary / ShimCoexistence(pipe) / ShimCoexistence(http ping)
 
 # Kill a zombie Revit (running but not responding) before launching a run against it
 $revit = Get-Process Revit -ErrorAction SilentlyContinue

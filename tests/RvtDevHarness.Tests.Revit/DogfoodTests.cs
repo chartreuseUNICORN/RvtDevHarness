@@ -2,7 +2,9 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Autodesk.Revit.UI;
 using NUnit.Framework;
 using RvtDevHarness.Protocol;
@@ -29,6 +31,24 @@ namespace RvtDevHarness.Tests.Revit
         // / a null context). Mirrors FamilyDiff's SmokeTests.Setup(UIApplication).
         [OneTimeSetUp]
         public void Setup(UIApplication uiapp) => _uiapp = uiapp;
+
+        // The hot-load tests below call CommandInvoker.Invoke DIRECTLY on unmarked sample commands, and
+        // CommandInvoker is where the transaction gate (design §2) is enforced — so with the gate at its
+        // closed default every one of them would come back error{gate-closed}. Opening it here is NOT a
+        // weakening of the live control:
+        //   * This project link-compiles TransactionGate.cs rather than referencing the shim assembly, so
+        //     RvtDevHarness.Shim.TransactionGate here is a DISTINCT type from the one inside the loaded
+        //     shim. Its static state is this test assembly's own; the running shim's gate is untouched and
+        //     stays closed, so nothing arriving over the pipe or HTTP gains anything from this.
+        //   * The gate exists to stop an LLM opening it for itself over a transport. This run is started
+        //     by a human at a console, and the state is restored in TearDown either way.
+        // The gate's real enforcement (closed by default, type-based, fail-closed) is asserted Revit-free
+        // in tests\RvtDevHarness.Tests.Unit\TransactionGateTests.cs — never relax it there.
+        [SetUp]
+        public void OpenGateForDirectInvokes() => TransactionGate.Open();
+
+        [TearDown]
+        public void CloseGateAfterDirectInvokes() => TransactionGate.Close();
 
         [Test]
         public void HotLoad_HelloCommand_ExecutesFreshBuild()
@@ -112,6 +132,53 @@ namespace RvtDevHarness.Tests.Revit
             Assert.That(pipeNames, Has.Some.EqualTo(expected),
                 "Harness shim pipe '" + expected + "' not found — the RvtDevHarness shim is not loaded in " +
                 "this Revit session (install it for this Revit version and restart Revit).");
+        }
+
+        [Test]
+        public void ShimCoexistence_HttpPingReachable()
+        {
+            // Proves the shim's loopback HTTP transport (design §4) is up alongside the pipe and the
+            // ricaun listener, and that the port it advertises in the session stamp is the one it
+            // actually answers on.
+            //
+            // Unlike ShimCoexistence_HarnessPipeExists — existence-only because a dispatched run from
+            // here would DEADLOCK (this test holds Revit's UI thread; the shim dispatches runs through
+            // an ExternalEvent that can only fire once the UI thread is free) — a real round trip is
+            // safe here: GET /ping never claims the work-item slot, never raises the ExternalEvent, and
+            // is answered entirely on the listener's own thread-pool thread. Never send a
+            // run/query/eval from an in-Revit test.
+            var pid = Process.GetCurrentProcess().Id;
+            var stamp = SessionStamp.TryLoad(pid);
+            if (stamp == null)
+                Assert.Ignore("No session stamp for pid " + pid + " - the RvtDevHarness shim is not loaded in this Revit session.");
+
+            if (stamp!.HttpPort == 0)
+                Assert.Ignore("shim has no HTTP port");
+
+            var url = "http://127.0.0.1:" + stamp.HttpPort + "/ping";
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.Method = "GET";
+            request.Timeout = 5000;
+            request.ReadWriteTimeout = 5000;
+            // Never send a loopback probe through a configured system proxy.
+            request.Proxy = null;
+
+            string body;
+            using (var response = (HttpWebResponse)request.GetResponse())
+            {
+                Assert.That((int)response.StatusCode, Is.EqualTo(200), "GET " + url + " did not answer 200");
+                using (var responseStream = response.GetResponseStream())
+                using (var reader = new StreamReader(responseStream, new UTF8Encoding(false)))
+                {
+                    body = reader.ReadToEnd();
+                }
+            }
+
+            var parsed = PipeResponse.Parse(body) as PingResultResponse;
+            Assert.That(parsed, Is.Not.Null, "GET /ping did not return a ping result. Body: " + body);
+            Assert.That(parsed.Ok, Is.True, "GET /ping returned ok:false. Body: " + body);
+            Assert.That(parsed.HttpPort, Is.EqualTo((long)stamp.HttpPort),
+                "the port /ping reports does not match the session stamp's httpPort");
         }
 
         /// <summary>

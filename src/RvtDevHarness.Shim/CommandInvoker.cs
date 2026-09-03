@@ -39,6 +39,16 @@ namespace RvtDevHarness.Shim
     /// Reflects over a hot-loaded assembly to find and run a command type. Supports the standard
     /// <see cref="IExternalCommand"/> path (reflection-constructing an <see cref="ExternalCommandData"/>
     /// when one is not supplied — design §9) and the duck-typed <c>Execute(UIApplication)</c> fallback.
+    ///
+    /// It is also the single enforcement point every transport shares, and it applies three controls in
+    /// this order, all decided on the resolved TYPE and never on the request's op string:
+    ///   1. the transaction gate — an unmarked type with the gate closed is never constructed at all;
+    ///   2. the query sandbox (<see cref="QuerySandbox"/>) — a <c>[RvtDevHarness.HarnessQuery]</c> type
+    ///      running on the gate-exempt path with the gate closed runs inside a Revit transaction that is
+    ///      always rolled back, so the caller's self-declared "read-only" claim is enforced by Revit
+    ///      rather than trusted;
+    ///   3. the tamper rail (<see cref="RailSnapshot"/>) — the gate and the save/sync guard are snapshotted
+    ///      before the hot-loaded type runs and restored afterwards if it changed either.
     /// </summary>
     public static class CommandInvoker
     {
@@ -76,49 +86,98 @@ namespace RvtDevHarness.Shim
                     stamp: stamp);
             }
 
-            var isExternalCommand = typeof(IExternalCommand).IsAssignableFrom(type);
+            // Both safety rails are read ONCE here, before anything from the hot-loaded assembly is
+            // touched, and the same reading drives every decision below. It is also the "before"
+            // half of the tamper check restored in the finally (design sections 2-3).
+            var rails = RailSnapshot.Capture();
+            var isQuery = HarnessQueryDetection.IsQueryType(type);
+
+            // THE transaction gate (design section 2). One decision point for every transport, made on the
+            // resolved TYPE - never on the request's op string - so a mislabeled "query" request cannot
+            // buy an exemption. Fails closed: unmarked type + closed gate => nothing from the hot-loaded
+            // assembly is constructed or executed.
+            if (!isQuery && !rails.GateOpen)
+            {
+                return InvokeOutcome.Error(
+                    ErrorCodes.GateClosed,
+                    "Transaction gate is closed: '" + fullClassName + "' is not marked [RvtDevHarness.HarnessQuery] and may modify the model. " +
+                    "Ask the human to click 'Open Gate' on the RvtDevHarness ribbon, then retry.",
+                    stamp: stamp);
+            }
 
             try
             {
-                if (isExternalCommand)
+                // A query's read-only marker is self-declared by the caller, so with the gate CLOSED the
+                // exemption is backed by a Revit-enforced, always-rolled-back transaction rather than by
+                // trust (QuerySandbox). With the gate OPEN a human has permitted mutation, so the
+                // invocation runs unsandboxed exactly as before.
+                if (isQuery && !rails.GateOpen)
                 {
-                    var externalCommandOutcome = TryRunExternalCommand(type, uiApp, suppliedCommandData, stamp, out var commandDataFailure);
-                    if (externalCommandOutcome != null)
-                    {
-                        return externalCommandOutcome;
-                    }
-
-                    // ExternalCommandData could not be built (probe-false / newer Revit). Fall back to
-                    // duck-typed Execute(UIApplication) if the type offers it; else report not-a-command.
-                    var duck = TryRunDuckTyped(type, uiApp, stamp);
-                    if (duck != null)
-                    {
-                        return duck;
-                    }
-
-                    return InvokeOutcome.Error(
-                        ErrorCodes.NotACommand,
-                        "'" + fullClassName + "' is an IExternalCommand but ExternalCommandData could not be constructed (" +
-                        (commandDataFailure ?? "unknown") + ") and it exposes no Execute(UIApplication) fallback.",
-                        stamp: stamp);
+                    return QuerySandbox.Run(
+                        uiApp, fullClassName, stamp,
+                        () => InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp));
                 }
 
-                var duckOnly = TryRunDuckTyped(type, uiApp, stamp);
-                if (duckOnly != null)
-                {
-                    return duckOnly;
-                }
-
-                return InvokeOutcome.Error(
-                    ErrorCodes.NotACommand,
-                    "'" + fullClassName + "' is neither an IExternalCommand nor exposes a public Execute(UIApplication) method.",
-                    stamp: stamp);
+                return InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp);
             }
             catch (Exception ex)
             {
                 var unwrapped = Unwrap(ex);
                 return InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp);
             }
+            finally
+            {
+                // Tamper check: hot-loaded code can reflect into this assembly and lift either rail for
+                // the rest of the session. Anything it changed is put back and logged at Error.
+                RailSnapshot.RestoreIfChanged(rails, fullClassName);
+            }
+        }
+
+        /// <summary>
+        /// Constructs and runs the already gate-checked <paramref name="type"/>: the IExternalCommand path
+        /// first (with the duck-typed fallback when ExternalCommandData cannot be built), else duck-typed
+        /// only. Throws on failure inside the command; the caller owns the try/catch.
+        /// </summary>
+        private static InvokeOutcome InvokeResolvedType(
+            Type type,
+            string fullClassName,
+            UIApplication uiApp,
+            ExternalCommandData? suppliedCommandData,
+            string? stamp)
+        {
+            if (typeof(IExternalCommand).IsAssignableFrom(type))
+            {
+                var externalCommandOutcome = TryRunExternalCommand(type, uiApp, suppliedCommandData, stamp, out var commandDataFailure);
+                if (externalCommandOutcome != null)
+                {
+                    return externalCommandOutcome;
+                }
+
+                // ExternalCommandData could not be built (probe-false / newer Revit). Fall back to
+                // duck-typed Execute(UIApplication) if the type offers it; else report not-a-command.
+                var duck = TryRunDuckTyped(type, uiApp, stamp);
+                if (duck != null)
+                {
+                    return duck;
+                }
+
+                return InvokeOutcome.Error(
+                    ErrorCodes.NotACommand,
+                    "'" + fullClassName + "' is an IExternalCommand but ExternalCommandData could not be constructed (" +
+                    (commandDataFailure ?? "unknown") + ") and it exposes no Execute(UIApplication) fallback.",
+                    stamp: stamp);
+            }
+
+            var duckOnly = TryRunDuckTyped(type, uiApp, stamp);
+            if (duckOnly != null)
+            {
+                return duckOnly;
+            }
+
+            return InvokeOutcome.Error(
+                ErrorCodes.NotACommand,
+                "'" + fullClassName + "' is neither an IExternalCommand nor exposes a public Execute(UIApplication) method.",
+                stamp: stamp);
         }
 
         /// <summary>
@@ -194,7 +253,7 @@ namespace RvtDevHarness.Shim
                 Success = true,
                 RevitResultName = Result.Succeeded.ToString(),
                 RawResult = Result.Succeeded,
-                Message = returned?.ToString() ?? string.Empty,
+                Message = ResultSerializer.ToMessage(returned),
                 Stamp = stamp,
                 DurationMs = sw.ElapsedMilliseconds,
             };

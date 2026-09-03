@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using RvtDevHarness.Protocol;
@@ -56,20 +57,47 @@ namespace RvtDevHarness.Cli.Commands
                 }
             }
 
+            // The gate/guard are live shim state, so they can only come from a round trip. Probe the
+            // selected session's HTTP listener (short timeout - status must stay fast and never hang) and
+            // treat any failure as informational: discovery alone decides the exit code.
+            var probe = ProbeGate(env, result.Session);
+
             if (jsonOutput)
             {
-                WriteJson(env, result, configPath, configProblems);
+                WriteJson(env, result, configPath, configProblems, probe);
             }
             else
             {
-                WriteHuman(env, result, configPath, configProblems);
+                WriteHuman(env, result, configPath, configProblems, probe);
             }
 
             // Config problems alone never change the exit code - only discovery does.
             return result.ExitCode;
         }
 
-        private static void WriteHuman(CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems)
+        /// <summary>The outcome of the optional gate/guard HTTP probe: a ping result, a problem, or neither.</summary>
+        private sealed class GateProbe
+        {
+            public PingResultResponse? Ping { get; set; }
+            public string? Problem { get; set; }
+        }
+
+        private static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(2);
+
+        private static GateProbe ProbeGate(CliEnvironment env, DiscoveredSession? session)
+        {
+            var port = session?.Stamp?.HttpPort ?? 0;
+            if (port <= 0)
+            {
+                return new GateProbe();
+            }
+
+            var ping = env.HttpTransport.Ping(port, PingTimeout, out var problem);
+            return new GateProbe { Ping = ping, Problem = ping == null ? problem : null };
+        }
+
+        private static void WriteHuman(
+            CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems, GateProbe probe)
         {
             env.Out.WriteLine($"Revit sessions with a shim pipe: {result.Candidates.Count}");
             foreach (var candidate in result.Candidates)
@@ -84,6 +112,17 @@ namespace RvtDevHarness.Cli.Commands
             else
             {
                 env.Out.WriteLine("Selected session: (none)");
+            }
+
+            if (probe.Ping != null)
+            {
+                env.Out.WriteLine(
+                    $"Gate: {(probe.Ping.GateOpen ? "OPEN" : "CLOSED")}   " +
+                    $"Save/Sync guard: {(probe.Ping.SaveGuardActive ? "ON" : "OFF")}");
+            }
+            else if (probe.Problem != null)
+            {
+                env.Out.WriteLine($"HTTP ping failed: {probe.Problem}");
             }
 
             env.Out.WriteLine($"Status: {result.Message}");
@@ -115,13 +154,28 @@ namespace RvtDevHarness.Cli.Commands
                 return $"pid {session.Pid} (no session stamp)";
             }
             return $"pid {session.Pid}, Revit {stamp.RevitVersion}, shim {stamp.ShimVersion}, " +
-                $"canConstructCommandData={stamp.CanConstructCommandData}";
+                $"canConstructCommandData={stamp.CanConstructCommandData}, " +
+                $"http={(stamp.HttpPort > 0 ? stamp.HttpPort.ToString(CultureInfo.InvariantCulture) : "none")}";
         }
 
-        private static void WriteJson(CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems)
+        private static void WriteJson(
+            CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems, GateProbe probe)
         {
             var sessions = result.Candidates.Select(SessionToJson).ToList<object?>();
-            object? selected = result.Session != null ? SessionToJson(result.Session) : null;
+            Dictionary<string, object?>? selected = result.Session != null ? SessionToJson(result.Session) : null;
+
+            if (selected != null)
+            {
+                if (probe.Ping != null)
+                {
+                    selected["gateOpen"] = probe.Ping.GateOpen;
+                    selected["saveGuardActive"] = probe.Ping.SaveGuardActive;
+                }
+                else if (probe.Problem != null)
+                {
+                    selected["httpPingProblem"] = probe.Problem;
+                }
+            }
 
             var obj = new Dictionary<string, object?>
             {
@@ -145,6 +199,7 @@ namespace RvtDevHarness.Cli.Commands
                 ["shimVersion"] = session.Stamp?.ShimVersion,
                 ["shimHash"] = session.Stamp?.ShimHash,
                 ["canConstructCommandData"] = session.Stamp?.CanConstructCommandData,
+                ["httpPort"] = session.Stamp != null ? (object?)(long)session.Stamp.HttpPort : null,
             };
         }
     }

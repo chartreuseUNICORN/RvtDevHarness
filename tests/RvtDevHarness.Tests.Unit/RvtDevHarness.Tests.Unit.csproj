@@ -38,6 +38,41 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
       <Link>Linked\ShimLog.cs</Link>
     </Compile>
+    <!-- Same link-compile pattern for the three Revit-free pieces of the gate path (design sections 1-2):
+         the gate itself, the name-matched [RvtDevHarness.HarnessQuery] detection that decides who is
+         exempt from it, and the duck-typed result serializer. All three touch no Revit types, so their
+         security-relevant behaviour is dogfooded Revit-free from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\TransactionGate.cs">
+      <Link>Linked\TransactionGate.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessQueryDetection.cs">
+      <Link>Linked\HarnessQueryDetection.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ResultSerializer.cs">
+      <Link>Linked\ResultSerializer.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern for the gate/guard tamper rail CommandInvoker runs around every
+         hot-loaded execution: RailSnapshot reads and restores both rails, and SaveSyncGuardState is the
+         Revit-free flag behind SaveSyncGuard (the guard itself subscribes Revit events, so only its
+         state can come here). Both touch no Revit types, so the tamper behaviour is dogfooded Revit-free
+         from net8 rather than only inside a live Revit. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\RailSnapshot.cs">
+      <Link>Linked\RailSnapshot.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs">
+      <Link>Linked\SaveSyncGuardState.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern for the two Revit-free pieces of the HTTP transport (design §4):
+         the route table (which decides the op a POST dispatches as, and builds the loopback-ONLY
+         listener prefix) and the port probe. Both touch no Revit types, so the transport's routing
+         and binding behaviour is dogfooded Revit-free from net8. HttpServer.cs itself is NOT linked:
+         it depends on RequestDispatcher, which needs the Revit ExternalEvent. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HttpRouting.cs">
+      <Link>Linked\HttpRouting.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HttpPortProbe.cs">
+      <Link>Linked\HttpPortProbe.cs</Link>
+    </Compile>
   </ItemGroup>
 
 </Project>

@@ -128,6 +128,10 @@ namespace RvtDevHarness.Shim
             {
                 return new RunResultResponse
                 {
+                    // Echo the op the request arrived under ("run" / "query" / "eval") so the CLI can tell
+                    // which verb a result answers. It is a label only: the gate decision was made
+                    // type-side in CommandInvoker and never from this string.
+                    Op = string.IsNullOrEmpty(item.Request.Op) ? Ops.Run : item.Request.Op,
                     Ok = outcome.RawResult == Result.Succeeded,
                     RevitResult = outcome.RevitResultName,
                     Message = outcome.Message,

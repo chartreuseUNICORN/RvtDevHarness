@@ -200,6 +200,144 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void QueryRequest_RoundTrips_AsARunRequest_PreservingTheOp()
+        {
+            var request = new RunRequest
+            {
+                Op = Ops.Query,
+                Id = "req-10",
+                AssemblyPath = @"C:\build\Snippet.dll",
+                FullClassName = "RvtDevHarness.Generated.Snippet",
+                TimeoutMs = 5000,
+            };
+            var json = request.Encode();
+
+            var parsed = PipeRequest.Parse(json) as RunRequest;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(Ops.Query));
+            Assert.That(parsed.AssemblyPath, Is.EqualTo(@"C:\build\Snippet.dll"));
+            Assert.That(parsed.FullClassName, Is.EqualTo("RvtDevHarness.Generated.Snippet"));
+            Assert.That(parsed.TimeoutMs, Is.EqualTo(5000L));
+        }
+
+        [Test]
+        public void EvalRequest_RoundTrips_AsARunRequest_PreservingTheOp()
+        {
+            var request = new RunRequest
+            {
+                Op = Ops.Eval,
+                Id = "req-11",
+                AssemblyPath = @"C:\build\Snippet.dll",
+                FullClassName = "RvtDevHarness.Generated.Snippet",
+            };
+            var json = request.Encode();
+
+            var parsed = PipeRequest.Parse(json) as RunRequest;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(Ops.Eval));
+        }
+
+        [Test]
+        public void RunRequest_Op_DefaultsToRun_WhenTheFieldIsMissing()
+        {
+            var json = "{\"v\":1,\"op\":\"run\",\"id\":\"req-12\",\"assemblyPath\":\"a.dll\",\"fullClassName\":\"T\"}";
+
+            var parsed = PipeRequest.Parse(json) as RunRequest;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(Ops.Run));
+        }
+
+        [TestCase("query")]
+        [TestCase("eval")]
+        public void RunResultResponse_RoundTrips_PreservingTheOp(string op)
+        {
+            var response = new RunResultResponse
+            {
+                Id = "req-13",
+                Op = op,
+                Ok = true,
+                RevitResult = "Succeeded",
+                Message = "{\"title\":\"Project1\"}",
+            };
+            var json = response.Encode();
+
+            var parsed = PipeResponse.Parse(json) as RunResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(op));
+            Assert.That(parsed.Message, Is.EqualTo("{\"title\":\"Project1\"}"));
+        }
+
+        [Test]
+        public void RunResultResponse_Op_DefaultsToRun()
+        {
+            var response = new RunResultResponse { Id = "req-14", Ok = true };
+
+            var parsed = PipeResponse.Parse(response.Encode()) as RunResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(Ops.Run));
+        }
+
+        [Test]
+        public void PingResultResponse_RoundTrips_GateGuardAndHttpPort()
+        {
+            var response = new PingResultResponse
+            {
+                Id = "req-15",
+                Ok = true,
+                Pid = 4242,
+                RevitVersion = "2024",
+                ShimVersion = "1.0.0",
+                ShimHash = "deadbeef",
+                CanConstructCommandData = true,
+                GateOpen = true,
+                SaveGuardActive = false,
+                HttpPort = 51234,
+            };
+
+            var parsed = PipeResponse.Parse(response.Encode()) as PingResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.GateOpen, Is.True);
+            Assert.That(parsed.SaveGuardActive, Is.False);
+            Assert.That(parsed.HttpPort, Is.EqualTo(51234L));
+        }
+
+        [Test]
+        public void PingResultResponse_GateFields_DefaultToTheSafeValues_WhenMissing()
+        {
+            // An older shim answers without the new fields; the CLI must not read that as "gate open".
+            var json = "{\"type\":\"result\",\"op\":\"ping\",\"id\":\"req-16\",\"ok\":true}";
+
+            var parsed = PipeResponse.Parse(json) as PingResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.GateOpen, Is.False);
+            Assert.That(parsed.SaveGuardActive, Is.False);
+            Assert.That(parsed.HttpPort, Is.EqualTo(0L));
+        }
+
+        [Test]
+        public void ErrorResponse_RoundTrips_GateClosed()
+        {
+            var response = new ErrorResponse
+            {
+                Id = "req-17",
+                Code = ErrorCodes.GateClosed,
+                Message = "Transaction gate is closed",
+            };
+
+            var parsed = PipeResponse.Parse(response.Encode()) as ErrorResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Code, Is.EqualTo("gate-closed"));
+        }
+
+        [Test]
         public void PipeResponse_Parse_IgnoresUnknownFields()
         {
             var json = "{\"type\":\"ack\",\"id\":\"req-9\",\"status\":\"queued\",\"extra\":123,\"more\":{\"a\":[1,2,3]}}";
