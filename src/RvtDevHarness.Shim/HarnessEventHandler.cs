@@ -7,39 +7,73 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Shim
 {
     /// <summary>
-    /// The single unit of work handed from the pipe thread to the UI thread. Exactly one lives in the
-    /// handler's slot at a time (design §6). <see cref="Abandoned"/> is set by the pipe thread on a
+    /// The single unit of work handed from a transport thread to the UI thread. Exactly one lives in the
+    /// handler's slot at a time (design §6). <see cref="Abandoned"/> is set by the transport thread on a
     /// client-side timeout; the handler skips an abandoned item's work (only if not yet started) and
     /// releases the slot itself.
+    ///
+    /// The work itself is a delegate (<see cref="Work"/>) rather than a request: its only producers are
+    /// the loaded core (a closure it hands to <see cref="KernelServices.Dispatch"/>) and the kernel's own
+    /// <c>core-reload</c> swap. <see cref="Id"/> is the protocol request id used to stamp the response, and
+    /// <see cref="OpLabel"/> is a LOG-ONLY label — it is never a permission input, and no rail decision
+    /// is ever made from it (the transaction gate decides on the loaded TYPE inside
+    /// <see cref="CommandInvoker.Invoke"/>).
     /// </summary>
     public sealed class WorkItem
     {
-        public WorkItem(RunRequest request)
+        public WorkItem(string id, long timeoutMs, string opLabel, Func<UIApplication, PipeResponse> work)
         {
-            Request = request;
+            Id = id;
+            TimeoutMs = timeoutMs;
+            OpLabel = opLabel;
+            Work = work ?? throw new ArgumentNullException(nameof(work));
             Completion = new TaskCompletionSource<PipeResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        public RunRequest Request { get; }
+        /// <summary>Protocol request id; stamped onto the response the work produces.</summary>
+        public string Id { get; }
+
+        /// <summary>The clamped wait the dispatching transport applies; diagnostic on this side.</summary>
+        public long TimeoutMs { get; }
+
+        /// <summary>
+        /// Log-only label for the originating op ("run"/"query"/"eval"/"core-reload"), also used as the
+        /// name in this item's rail-snapshot SECURITY line. Never a permission input.
+        /// </summary>
+        public string OpLabel { get; }
+
+        /// <summary>The work to run on the UI thread, in valid Revit API context. Never null.</summary>
+        public Func<UIApplication, PipeResponse> Work { get; }
+
         public TaskCompletionSource<PipeResponse> Completion { get; }
         public volatile bool Abandoned;
     }
 
     /// <summary>
     /// The one long-lived <see cref="IExternalEventHandler"/> (design §6). It owns a single work-item
-    /// slot claimed by the pipe thread via <see cref="TryClaim"/> before it raises the ExternalEvent;
-    /// <see cref="Execute"/> runs on the UI thread in valid API context, hot-loads the impl, invokes the
-    /// command, and completes the request's TCS. Never throws out of <see cref="Execute"/>.
+    /// slot claimed by a transport thread via <see cref="TryClaim"/> before it raises the ExternalEvent;
+    /// <see cref="Execute"/> runs on the UI thread in valid API context, runs the item's work inside a
+    /// <see cref="RailSnapshot"/> bracket, and completes the request's TCS. Never throws out of
+    /// <see cref="Execute"/>.
+    ///
+    /// It builds no work of its own. The kernel executes nothing hot-loaded on its own account except the
+    /// <c>core-reload</c> swap and the ribbon's "Re-run last" (<see cref="ReRunLastCommand"/>): every
+    /// run/query/eval reaches <see cref="CommandInvoker.Invoke"/> only through a loaded core calling
+    /// <see cref="IHarnessKernel.InvokeHotLoaded"/> from inside a dispatched work item (design §6/§19).
     /// </summary>
     public sealed class HarnessEventHandler : IExternalEventHandler
     {
         private WorkItem? _slot;
 
-        /// <summary>Atomically claims the single slot for <paramref name="request"/>; null if a run is already in flight.</summary>
-        public WorkItem? TryClaim(RunRequest request)
+        /// <summary>Atomically claims the single slot for <paramref name="item"/>; false if a run is already in flight.</summary>
+        public bool TryClaim(WorkItem item)
         {
-            var item = new WorkItem(request);
-            return Interlocked.CompareExchange(ref _slot, item, null) == null ? item : null;
+            if (item == null)
+            {
+                throw new ArgumentNullException(nameof(item));
+            }
+
+            return Interlocked.CompareExchange(ref _slot, item, null) == null;
         }
 
         /// <summary>Releases the slot iff <paramref name="item"/> currently occupies it.</summary>
@@ -65,8 +99,31 @@ namespace RvtDevHarness.Shim
                     return;
                 }
 
-                PipeResponse response = Run(item, app);
-                response.Id = item.Request.Id;
+                // THE rail bracket for every unit of UI-thread work, whoever produced it: a core's
+                // dispatched closure (how every run/query/eval now arrives) or CoreHost.Reload. Bracketing
+                // here means no producer can be added later that runs on the UI thread WITHOUT the
+                // gate/guard tamper check — and the inner CommandInvoker bracket stays, because nesting
+                // two captures of the same two booleans is harmless (the inner one restores first, the
+                // outer one then sees no change).
+                var rails = RailSnapshot.Capture();
+                PipeResponse response;
+                try
+                {
+                    // A work delegate that returns null would otherwise NRE below — and every
+                    // run/query/eval work delegate now comes from hot-loaded core code, so degrade
+                    // instead of trusting it.
+                    response = item.Work(app) ?? new ErrorResponse
+                    {
+                        Code = ErrorCodes.Exception,
+                        Message = "the work item produced no response.",
+                    };
+                }
+                finally
+                {
+                    RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
+                }
+
+                response.Id = item.Id;
                 item.Completion.TrySetResult(response);
             }
             catch (Exception ex)
@@ -76,7 +133,7 @@ namespace RvtDevHarness.Shim
                 {
                     item.Completion.TrySetResult(new ErrorResponse
                     {
-                        Id = item.Request.Id,
+                        Id = item.Id,
                         Code = ErrorCodes.Exception,
                         Message = ex.Message,
                         Stack = ex.ToString(),
@@ -94,61 +151,7 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        private static PipeResponse Run(WorkItem item, UIApplication app)
-        {
-            LoadedImpl impl;
-            try
-            {
-                impl = ImplLoader.Load(item.Request.AssemblyPath, LogDelegate);
-            }
-            catch (Exception ex)
-            {
-                return new ErrorResponse
-                {
-                    Code = ErrorCodes.LoadFailed,
-                    Message = "Failed to load '" + item.Request.AssemblyPath + "': " + ex.Message,
-                    Stack = ex.ToString(),
-                };
-            }
-
-            // The command must run while the impl is loaded; dispose BEFORE building the response so
-            // AlcLeaksAfterDispose (measured after the ALC unload) is meaningful for the reply. ImplFolder
-            // is captured before dispose but its string value is stable across it.
-            InvokeOutcome outcome;
-            try
-            {
-                outcome = CommandInvoker.Invoke(impl.LoadedAssembly, item.Request.FullClassName, app, suppliedCommandData: null);
-            }
-            finally
-            {
-                impl.Dispose();
-            }
-
-            if (outcome.Success)
-            {
-                return new RunResultResponse
-                {
-                    Ok = outcome.RawResult == Result.Succeeded,
-                    RevitResult = outcome.RevitResultName,
-                    Message = outcome.Message,
-                    Stamp = outcome.Stamp ?? string.Empty,
-                    DurationMs = outcome.DurationMs,
-                    AlcLeaks = impl.AlcLeaksAfterDispose,
-                    TempFolder = impl.ImplFolder,
-                };
-            }
-
-            return new ErrorResponse
-            {
-                Code = outcome.ErrorCode ?? ErrorCodes.Exception,
-                Message = outcome.Message,
-                Stack = outcome.Stack,
-            };
-        }
-
         public string GetName() => "RvtDevHarness.HarnessEventHandler";
-
-        private static readonly Action<string, Exception?> LogDelegate = SafeLog;
 
         private static void SafeLog(string message, Exception? ex)
         {

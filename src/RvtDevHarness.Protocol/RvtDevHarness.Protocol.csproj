@@ -2,6 +2,12 @@
 
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
+
+    <!-- PINNED FOREVER. The contract is versioned by ProtocolConstants.ContractVersion, never by this
+         assembly version: the hot-loaded core binds to RvtDevHarness.Protocol through fusion, so an
+         assembly-version change would fail the bind before any friendly contract check could run. -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
   </PropertyGroup>
 
 </Project>

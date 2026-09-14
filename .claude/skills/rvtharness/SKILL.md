@@ -1,65 +1,241 @@
 ---
 name: rvtharness
-description: Drive the RvtDevHarness hot-reload harness — edit, compile, hot-reload, and execute Revit add-in commands and tests against live Revit sessions with no Revit restart. Use in any repo with a hotreload.json, and when developing the harness itself.
+description: Drive the RvtDevHarness harness against live Revit — build, hot-reload and execute add-in commands, pull serialized model state out with `query`, push executable C# in with `eval`, run tests, all with no Revit restart and behind human-controlled gates. Use in any repo with a hotreload.json, and when developing the harness itself.
 ---
 
-# rvtharness — the agent's Revit hot-reload loop
+# rvtharness — the agent's Revit loop
 
 Everything here is operational. Architecture and rationale live in the design doc:
-`C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md`. Adoption for a new repo:
-`templates\README.md` in the harness repo (`C:\Users\mattycakes\source\repos\vibe-coding\RvtDevHarness`).
+`C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md` (§18 covers query/eval, HTTP, gates).
+Adoption for a new repo: `templates\README.md` in the harness repo
+(`C:\Users\mattycakes\source\repos\vibe-coding\RvtDevHarness`). Repo rules: its `CLAUDE.md`.
 
 ## How it works (30 seconds)
 
-A tiny manifest-loaded **shim** add-in runs inside each Revit session and serves a named pipe
-(`\\.\pipe\rvtharness.<pid>`). The **`rvtharness` CLI** (net8 console; run it via
+A tiny manifest-loaded **shim** add-in runs inside each Revit session and serves two transports: a
+named pipe (`\\.\pipe\rvtharness.<pid>`) and an HTTP listener on loopback
+(`http://127.0.0.1:<port>/`, port in `rvtharness status`). The **`rvtharness` CLI** (net8 console;
 `dotnet run --project src\RvtDevHarness.Cli --` from the harness repo, or a built copy) reads the
-repo's `hotreload.json`, builds the target project, and sends `{assemblyPath, fullClassName}` over the
-pipe. The shim hot-loads the DLL **fresh per invocation** (net48: temp-copy + `LoadFile`; Revit 2025+:
-collectible ALC + `LoadFromStream`, zero file locks) and executes it on the UI thread via a long-lived
-`ExternalEvent`. A build-stamp **canary** (`AssemblyMetadata` + `.stamp.json` sidecar) proves every run
-executed the fresh build — never trust behavior alone.
+repo's `hotreload.json`, builds the target, and sends `{assemblyPath, fullClassName}`. The shim
+hot-loads the DLL **fresh per invocation** (net48: temp-copy + `LoadFile`; Revit 2025+: collectible ALC
++ `LoadFromStream`) and executes it on the UI thread via one long-lived `ExternalEvent`. A build-stamp
+**canary** proves every run executed the fresh build — never trust behavior alone.
 
-The payoff: the agent can edit → `reload-run` all day with **no Revit restart and no security dialog**.
+Two safety rails are enforced **by the shim**, not by convention: a **transaction gate** (closed at
+every Revit start; only a human ribbon click opens it) and a **Save/Sync guard** (on by default; only a
+human ribbon click lifts it). See "Gates" below before doing anything that modifies a model.
+
+The shim is now a **kernel** that hot-loads a **core** (`RvtDevHarness.Core`) which handles every
+`run`/`query`/`eval` request; `rvtharness reload-core` swaps the core live, in seconds, with no Revit
+restart. Shim or Protocol changes still need the reinstall cycle below — only core changes skip it.
 
 ## Session ownership — the human owns Revit
 
-- The human starts/stops Revit and approves the unsigned-add-in security dialog. The agent NEVER
-  starts or kills a Revit process, and never asks to except at a designed checkpoint.
-- Hot loads (impl DLL rebuilds) never re-prompt the dialog. Only a **shim redeploy** re-prompts —
-  and `install-shim` refuses to run while any Revit is open (unless byte-identical), so redeploys are
-  always explicit human-cooperation checkpoints: close Revit → install → reopen → approve once.
+- The human starts/stops Revit, approves the unsigned-add-in security dialog, **opens the gate**, and
+  **lifts the save guard**. The agent NEVER starts or kills a Revit process, and never asks to except
+  at a designed checkpoint. The agent cannot open the gate or lift the guard — there is no protocol
+  path, a `query` runs inside a shim-owned transaction that is always rolled back, and the shim reverts
+  (and logs as SECURITY) any gate/guard change made while hot-loaded code was running. Ask the human.
+  The remaining trust boundary is the process itself: anything running as this user could already
+  drive the pipe or load a DLL — never try to work around the rails from inside a snippet.
+- Hot loads (impl DLL rebuilds, snippets) never re-prompt the dialog. Only a **shim redeploy**
+  re-prompts — and `install-shim` refuses to run while any Revit is open (unless byte-identical), so
+  redeploys are explicit human-cooperation checkpoints: close Revit → install → reopen → approve once.
 - The agent may run `install-shim` itself ONLY after confirming no Revit process is running.
+- `install-shim` also deploys the default core alongside the shim; a consumer repo needs **no** `core`
+  entry in its `hotreload.json`. Core source resolution order: `--core-source DIR`, then the nearest
+  `hotreload.json` `core` entry (expanded for `--revit-version`), then a `RvtDevHarness.Core.dll` found
+  beside the shim source; `--no-core` skips deploying a core entirely. It copies the DLL plus its
+  `.stamp.json` and `.pdb` into `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\`, prints
+  `Core: <source> -> <deployed> (stamp <s>)`, and — if no core is found — warns on stderr and still
+  exits 0.
+
+## Developing the harness itself
+
+Editing `src\RvtDevHarness.Core` → `rvtharness reload-core` — seconds, no human step. Editing the shim
+(kernel) or `RvtDevHarness.Protocol` → the human checkpoint: close Revit, `install-shim`, reopen,
+approve the security dialog. `install-shim` also deploys the default core (`--core-source DIR`, then
+the `hotreload.json` `core` entry, then a `RvtDevHarness.Core.dll` beside the shim source, or
+`--no-core` to skip) — with no core loaded, every `run`/`query`/`eval` answers `no-core` with the
+`rvtharness reload-core` hint.
+
+## Add-in manifest stash — quiet Revit for the dev session
+
+At the START of every rvtharness dev session, stash unrelated add-in manifests so the dev Revit
+session loads only what the loop needs; RESTORE them when the work session completes.
+
+This is not only noise reduction. On net48 every add-in shares ONE AppDomain, and an assembly with
+no strong name is identified by **simple name alone** — version and path are ignored — so if another
+installed add-in ships a DLL with the same file name as one of yours, whichever loads first serves
+them all, for the whole session. Your add-in then silently runs someone else's build, and the failure
+surfaces later as a `MissingMethodException` at a call site rather than as a load error. Stashing is
+what makes the session deterministic.
+
+- **Check for shared-assembly conflicts first.** List the DLL names your repo deploys, then look for
+  the same names under the other `Addins\<V>\*\` folders:
+  `Get-ChildItem "$env:APPDATA\Autodesk\Revit\Addins\<V>\*\*.dll" | Group-Object Name | Where-Object Count -gt 1`.
+  Every add-in carrying a duplicate MUST be stashed, and it is worth reporting the versions found —
+  measured case: `RevitFamily.Model.dll` deployed at 0.3.0.0 under one add-in and 0.2.0.0 under
+  another. Freezing HIDES this rather than fixing it, so the add-in under test should still report
+  which copy it actually loaded (`typeof(T).Assembly.Location` + `GetName().Version`).
+- Folder: for each targeted version, `%APPDATA%\Autodesk\Revit\Addins\<V>\_inactive\` (create if
+  missing). Revit only scans the top level, so moving a `.addin` into the subfolder deactivates it.
+- **Move** every `.addin` in the top level into `_inactive\` EXCEPT: `RvtDevHarness.Shim.addin`,
+  the ricaun.RevitTest listener manifest (`*RevitTest*.addin`), and the current repo's own add-in
+  manifest(s) — stashing any of those breaks the harness or the work itself.
+- **Match FILES only, never a bare `*.addin` glob.** Add-in *binary folders* are conventionally named
+  after the add-in (`RevitFamily.Addin\`, `RfaTest.Addin\`), so `*.addin` matches those directories
+  too and a naive move relocates the deployed DLLs out of the folder the manifest points at. Measured:
+  `Get-ChildItem "$A\*.addin"` returned 9 items where 7 manifests existed, and moved two binary
+  directories. Use `Get-ChildItem "$A\*.addin" -File`, and verify the count matches the manifests you
+  intended before moving anything.
+- Timing: manifests are read only at Revit startup, so stash BEFORE asking the human to start
+  Revit (pointless after), and restore by moving everything back out of `_inactive\` at session
+  end — no Revit restart needed for the restore itself; the add-ins reappear on the human's next
+  normal launch.
+- Move, never delete/copy. If `_inactive\` already has manifests at session start, a prior session
+  didn't restore. They are only worth moving back first if any of them is in the keep-list — anything
+  else would just be stashed again, so leave it and say so. Write a short `_inactive\_stash-log.txt`
+  recording which manifests THIS session stashed versus which were already there; after the move the
+  two are otherwise indistinguishable and the restore becomes guesswork.
+- Scope: user addins only. `%PROGRAMDATA%\Autodesk\Revit\Addins\<V>` (machine-wide) is out of
+  scope — needs elevation; leave it alone.
+- Tell the human what was stashed (count + folder) at the start, and confirm the restore at the end.
 
 ## The loop
 
 ```
-rvtharness status                      # always safe; discovery + shim freshness + config validity
-rvtharness reload-run <name>           # build → hot-run → canary check   (the main loop command)
+rvtharness status                      # always safe; sessions, HTTP port, gate + guard state, core state, config validity
+rvtharness query  "<C# expression>"    # read model state as JSON (never gated)          [HTTP]
+rvtharness eval   "<C# statements>"    # run code that may modify the model (gated)       [HTTP]
+rvtharness reload-run <name>           # build → hot-run a hotreload.json command → canary check
+rvtharness reload-core [--revit-version V] [--json]   # build src\RvtDevHarness.Core → hot-swap it in the running shim → canary check; no restart
 rvtharness run <name>                  # hot-run WITHOUT building (uses the DLL on disk)
 rvtharness run                         # re-run last (stored in %LOCALAPPDATA%\RvtDevHarness\last-run.json)
 rvtharness build <name> [--revit-version V]
 rvtharness test [args…]                # delegates to hotreload.json testRunner; exit code passes through
 rvtharness logs [--since-run] [--errors] [--tail N] [--file P]
 rvtharness config --validate
+rvtharness skill show|install <file>   # read / replace this skill file (see "Updating this skill")
 rvtharness install-shim --revit-version V   # human-checkpoint only (see above)
 ```
 
-Typical agent cycle: `status` (exit 0?) → edit code → `reload-run name` → read payload message +
-`Canary OK` line → iterate. On any failure exit, consult the exit-code table before retrying.
+Typical agent cycle: `status` (exit 0? gate state?) → `query` to see the current state → edit code or
+write an `eval` → `reload-run`/`eval` → `query` again to verify → iterate. On any failure exit,
+consult the exit-code table before retrying.
+
+## Two verbs for state: `query` and `eval`
+
+Both take a C# snippet (positional, or `--file P`), wrap it in a generated class, build it as a
+scratch project under `%LOCALAPPDATA%\RvtDevHarness\eval\<revitVersion>\` (`dotnet build`, so the
+first run pays a NuGet restore; later runs are an incremental build, a few seconds), hot-load it over
+HTTP, and print the result. The canary applies: `Canary OK` or exit 6.
+
+Snippet contract (in scope inside the generated method):
+- `app` (`UIApplication`), `uidoc` (`UIDocument`, may be null), `doc` (`Document`, may be null —
+  guard it), `result` (`object`, returned at the end; assign it or `return` directly).
+- Default usings: `System`, `System.Linq`, `System.Collections.Generic`, `Autodesk.Revit.DB`,
+  `Autodesk.Revit.UI`. Add more with `--using NS1,NS2`.
+- Return a `Dictionary<string, object>`, a list, a scalar or a string. The shim serializes it to JSON
+  (dictionaries/lists recursively, enums by name, anything else via `ToString()`), so
+  `return new Dictionary<string, object> { ["title"] = doc.Title, ["walls"] = n };` prints as JSON.
+  Keep outputs small and structured — you are reading them back as text.
+
+`query` — read-only. An expression (no `;`, no `return`) is returned directly:
+`rvtharness query "doc == null ? \"no document\" : doc.Title"`. Statements work too if they `return`
+or set `result`. The generated type is marked `[HarnessQuery]`, so the gate does not apply — instead
+the shim runs it inside its own transaction on the active document and **always rolls it back**, so a
+query cannot change the model even by accident (a nested `Transaction.Start()` fails; no document open
+→ no sandbox needed). The CLI refuses (exit 7) any query text containing `Transaction`,
+`SubTransaction`, `TransactionGroup`, `.Delete(`, `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`, or
+reflection (`GetMethod(`, `Invoke(`, `dynamic`) — if you need any of those, it is an `eval`.
+
+`eval` — may modify the model; **gated**. `--transaction "name"` wraps the body in
+`using (var t = new Transaction(doc, name)) { t.Start(); … t.Commit(); }` (fails if no document) and
+returns `"ok"` unless you set `result`; otherwise manage transactions yourself. The CLI refuses
+`.Save(`, `.SaveAs(`, `SynchronizeWithCentral` outright (whitespace variants included). With the gate
+closed you get exit 8 and no code runs — ask the human to click **Open Gate**.
+
+Flags shared by both: `--pid N` / `--revit-version V` (route/select the session, as for `run`),
+`--timeout S` (default 30 s query, 120 s eval), `--json`, `--port P` (override the HTTP port).
+Starter snippets: `samples\snippets\*.cs` in the harness repo (document info, element parameters,
+current selection, warnings).
+
+Snippets from PowerShell (agent tips, measured 2026-09-03 on a 14-system MEP model):
+- Pass a multi-line body as a **single-quoted here-string variable** — `$q = @'…'@` then
+  `… -- query $q --using Autodesk.Revit.DB.Plumbing` — so `"`/`$` inside the C# need no escaping.
+  Use `--using` for `Autodesk.Revit.DB.Plumbing/Mechanical/Electrical`; they are not default usings.
+- Keep reusable probes in the consuming repo (`tools\rvtharness-snippets\*.cs`) and run them with
+  `--file`; read-only recon is a legitimate first step of any plan.
+- Return `List<Dictionary<string, object>>` (one row per element/system) — it prints as compact
+  JSON you can read back; tuples, pattern matching and `GetValueOrDefault` all compile.
+- When the offline API reference lacks a return type, `x.GetType().Name` in a query settles it
+  in one round-trip (e.g. `PipingSystem.GetPumpSets()` → `HashSet`1`).
+- Compute graph invariants in the snippet (node/edge counts, components, cyclomatic number)
+  rather than dumping whole element lists — outputs stay small and order-independent.
+
+Compiled commands are still first-class: anything reusable belongs in the repo's add-in as an
+`IExternalCommand` run via `reload-run`. Mark a compiled command read-only by declaring, inside the
+impl assembly, `namespace RvtDevHarness { [AttributeUsage(AttributeTargets.Class)] public sealed class HarnessQueryAttribute : Attribute {} }`
+and decorating the type `[RvtDevHarness.HarnessQuery]` — it is matched by name; never reference a
+harness assembly from an impl (design §12).
+
+## Gates — what the shim refuses, and who can change it
+
+| Rail | Default | Who changes it | What you see |
+|---|---|---|---|
+| **Transaction gate** | CLOSED at every Revit start | Human: ribbon **Open Gate** / **Close Gate** (RvtDevHarness panel) | `gate-closed` error, exit **8**, for any hot-loaded type not marked `[HarnessQuery]` — from `run`, `reload-run`, `eval`, and the ribbon "Re-run last" alike. `query` is never gated. |
+| **Save/Sync guard** | ON (blocking) | Human: ribbon **Allow Save/Sync** (toggles; stays lifted until Revit restarts) | `Document.Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled by the shim and logged (`SaveSyncGuard blocked …` in `rvtharness logs`). Applies to everything in the session while armed. |
+
+Both states are read-only visible in `rvtharness status` (`Gate: OPEN|CLOSED`, `Save/Sync guard:
+ON|OFF`) and in `GET /ping`. `status` also prints the core line: `Core: loaded  <assembly>  stamp …
+contract vN  alcLeaks N` when a core is loaded, or `Core: none (run rvtharness reload-core)` when none
+is. The decision is made on the loaded **type**, never on the request, so
+sending a mutating command as a "query" does not bypass the gate — and a type that IS marked as a
+query runs inside a rolled-back sandbox transaction while the gate is closed, so marking code as a
+query buys read access only. Note the assembly is still loaded before the gate decides (the marker
+lives in its metadata); the gate stops the command from executing, not the DLL from loading.
+
+Agent protocol: before the first `eval`/`run` that modifies a model, tell the human what you are about
+to change and ask them to open the gate. Ask them to close it again when the mutating work is done.
+Never ask to lift the save guard unless the human's stated goal is to persist the model.
+
+## TDD loop (configure state, assert, tear down)
+
+1. `rvtharness status` — gate must be OPEN for step 2 (ask the human).
+2. Arrange: `rvtharness eval --transaction "test setup" --file setup.cs` (or a compiled
+   `SetupXCommand` via `reload-run`). Return the ids you created in `result`.
+3. Act: the code under test (`reload-run <name>`, or `rvtharness test` for the repo's NUnit suite).
+4. Assert: `rvtharness query …` against the ids from step 2; compare to expectations.
+5. Tear down: another `eval --transaction "test teardown"` deleting what step 2 created — or ask the
+   human to Undo. Nothing is saved (guard), so a fresh document is also a clean slate.
 
 ## Exit codes → agent reaction
 
 | Code | Meaning | Agent does |
 |---|---|---|
 | 0 | ok | continue |
-| 1 | failure (build error, command threw — stack is in the output) | fix the code, rerun |
+| 1 | failure (build error, snippet compile error, command threw — stack is in the output) | fix the code, rerun |
 | 2 | no Revit running | ask the human to start Revit + approve dialogs |
-| 3 | Revit up but no shim pipe | shim not installed/loaded → human checkpoint (install-shim cycle) |
+| 3 | Revit up but no shim pipe, or no HTTP port for query/eval | shim not installed/loaded, or its HTTP listener failed to bind → human checkpoint (install-shim / restart; check `rvtharness logs` for "HTTP listener could not bind") |
 | 4 | shim stale (deployed shim ≠ running session's) | ask the human to restart Revit |
 | 5 | busy or ExternalEvent timeout | a modal dialog is probably open in Revit — tell the human, don't spin-retry. After the modal closes the abandoned item is skipped safely; next run is clean |
 | 6 | stale impl load (canary mismatch) | the run did NOT execute the fresh build — treat results as void; rebuild and rerun; if persistent, human restarts Revit |
-| 7 | usage/config/ambiguous session | fix the invocation: bad name, unresolved `{token}`, unsupported year, or 2+ sessions needing `--pid`/`--revit-version` |
+| 7 | usage/config/ambiguous session, or a snippet refused by preflight | fix the invocation: bad name, unresolved `{token}`, unsupported year, forbidden token in the snippet, or 2+ sessions needing `--pid`/`--revit-version` |
+| 8 | transaction gate closed | nothing ran. Ask the human to click **Open Gate**; rerun. Do not rewrite the code as a "query" to get around it |
+| 9 | core contract mismatch | the core was built against a different Protocol contract than the running shim expects — reinstall the shim (`rvtharness install-shim`) |
+
+## HTTP transport (for tools other than the CLI)
+
+`rvtharness status` prints the session's HTTP port. Contract, all JSON, same shapes as the pipe:
+`GET /ping` → `{"type":"result","op":"ping",…,"gateOpen":bool,"saveGuardActive":bool,"httpPort":N}`;
+`POST /run|/query|/eval` with body `{"v":1,"op":"run","id":"…","assemblyPath":"…","fullClassName":"…","timeoutMs":N}`
+→ `{"type":"result","op":"…","ok":…,"revitResult":"…","message":"…","stamp":"…","durationMs":N,…}` or
+`{"type":"error","code":"busy|denied|timeout|gate-closed|load-failed|type-not-found|not-a-command|exception|version","message":"…"}`.
+Errors come back as HTTP 200 with `type:"error"` (the JSON `type` is the contract); 400/404/413 only for
+malformed requests, unknown routes and oversized bodies. The URL path decides the op; the gate decides
+from the loaded type. Loopback only, one request at a time (a second concurrent caller gets `busy`).
+The pipe still serves `run` and remains the transport for `run`/`reload-run`.
 
 ## hotreload.json + multi-version tokens
 
@@ -77,20 +253,24 @@ Revit version via tokens: `{revitVersion}`→"2025", `{rv}`→"25", `{tfm}`→`n
 **Effective version** = `--revit-version` flag > the selected live session's version > config
 `revitVersion`. Supported years 2019–2099; anything else is exit 7. With TWO live sessions, no-flag
 commands refuse (exit 7) — pass `--revit-version 2024`/`2025` (or `--pid`) to route; this works
-concurrently against both sessions.
+concurrently against both sessions. `query`/`eval` need no hotreload.json at all when a live session
+supplies the version.
 
 ## What can NEVER hot-reload (restart-required)
 
-The shim itself, `.addin` manifests, the ricaun listener, and anything done at `IExternalApplication`
-startup (ribbon, `IUpdater`s, `DockablePane`s, long-lived events/`ExternalEvent`s). Changing those =
-human restart checkpoint. Impl-DLL changes always hot-reload; staleness is caught by the canary (exit 6).
+The shim itself (including its HTTP listener, gate, guard and ribbon), `.addin` manifests, the ricaun
+listener, and anything done at `IExternalApplication` startup (ribbon, `IUpdater`s, `DockablePane`s,
+long-lived events/`ExternalEvent`s). Changing those = human restart checkpoint. Impl-DLL changes and
+snippets always hot-reload; staleness is caught by the canary (exit 6).
 
-## Rules for hot-loaded command code
+## Rules for hot-loaded command code (and snippets)
 
 - Nothing may outlive `Execute`: no static/singleton caches of instances or types, no handing `this`
   to ribbon/timers/events/registries. On net48 a violation leaks forever; on net8 it pins the ALC.
 - No long-lived `ExternalEvent`/`IUpdater`/`DockablePane` creation from hot-loaded code (shim-only).
-- Null-document safety is the command's job (the shim's ribbon button is enabled with no document).
+- Null-document safety is the command's job (the shim's ribbon buttons are enabled with no document).
+- Never call `Save`/`SaveAs`/`SynchronizeWithCentral` — the guard cancels them and the CLI refuses
+  snippets containing them; persisting a model is the human's decision, outside the loop.
 - Avoid Serilog (or tolerate the oldest version another add-in may have preloaded); use the
   Revit-preloaded JSON library if you need JSON. The shim itself is deliberately zero-dependency.
 - `Assembly.Location` is empty on net8 (stream-loaded) — use the `HOTRELOAD_IMPL_DIR` env var.
@@ -108,7 +288,8 @@ human restart checkpoint. Impl-DLL changes always hot-reload; staleness is caugh
 `rvtharness logs` reads CLEF: repo `logs.clef` if configured, else the shim's own
 `%LOCALAPPDATA%\RvtDevHarness\logs\shim.clef` (also `shim.log` for humans). `--since-run` filters from
 the config marker file or `last-run.json` mtime. CLEF omits `@l` at Information — `--errors` accounts
-for that. Never truncate/delete these files (Revit holds them open).
+for that. Never truncate/delete these files (Revit holds them open). Gate/guard transitions, blocked
+saves, HTTP bind results and every request are logged here.
 
 ## In-Revit tests (harness repo dogfood; pattern for consumers)
 
@@ -119,18 +300,34 @@ keeps the listener manifest healthy (shared AddInId arbitration across repos —
 another repo's valid manifest exists). Traps:
 - The console **shadow-copies** the test assembly — resolve repo paths from `[CallerFilePath]`, not the
   assembly directory.
-- Never send a pipe `run` request from an in-Revit test (the test holds the UI thread; the
-  ExternalEvent can never fire → guaranteed timeout). Pipe-existence checks only.
+- Never send a pipe or HTTP `run` request from an in-Revit test (the test holds the UI thread; the
+  ExternalEvent can never fire → guaranteed timeout). Pipe-existence checks and `GET /ping` only.
 - Unit suite (`scripts\run-unit-tests.ps1`, Revit-free, seconds) is safe anytime; TRX at
   `logs\dev\testresults\unit-latest.trx`.
+
+## Updating this skill
+
+`rvtharness skill show` prints the active skill file. `rvtharness skill install <file>` validates the
+frontmatter (`name:` and `description:` required), backs the current file up beside it as
+`SKILL.md.bak-<UTC stamp>`, and replaces it — one request, no Revit needed. Default target:
+`<repo root>\.claude\skills\rvtharness\SKILL.md`; `--path P` for another skill, which must live under a
+`.claude\skills\` folder. Prefer this over editing in place when you are handing the human a revised
+skill: the backup makes the change reviewable and reversible.
 
 ## Troubleshooting
 
 | Symptom | Cause / action |
 |---|---|
+| exit 8 on `eval`/`run` | Gate closed (default). Human clicks **Open Gate** on the RvtDevHarness ribbon; rerun. |
+| `query` exit 7 "forbidden token" | Preflight refused `Transaction`/`Save`/… in a query. If you need to modify, it is an `eval`. |
+| CLI: `Unknown argument '<snippet>'` on `query`/`eval` | The bare positional snippet (or `--file`) must be the first argument after the verb — flags come after it: `rvtharness eval "<snippet>" --transaction "name"`, not `--transaction "name" "<snippet>"`. Two flags (e.g. `--transaction` and `--file`) can still be ordered freely relative to each other. |
+| `SaveSyncGuard blocked Save of '…'` in logs | By design (API-invoked saves). Whether the same pre-events also block a human's own Ctrl+S is **unverified** — design §18 register item h; test it live once and record the answer here. Human clicks **Allow Save/Sync** if persisting is really the goal. |
+| `SECURITY: hot-loaded '…' changed gate/save guard` in logs | Snippet or command code tried to flip a rail from inside the process; the shim reverted it. Treat the snippet as hostile/buggy — never do this. |
+| exit 3 with Revit up: "no HTTP port" / `status` shows `http=none` | The **deployed** shim predates the HTTP listener, or it could not bind a loopback port (`rvtharness logs`: "HTTP listener could not bind"). If `http=none`, **restarting Revit does NOT help** — `status` says "not stale" because it compares the running shim with the *deployed* copy, not with the source on your branch. The fix is the human checkpoint: close ALL Revit → `rvtharness install-shim --revit-version V` → reopen → approve. Measured 2026-09-03: two restarts still showed `http=none` until install-shim ran. `Access is denied` bind error → design §18 (URL-ACL). |
+| First `query` takes long | NuGet restore of the scratch project (once per Revit version). Later runs are incremental. |
 | exit 5 out of nowhere | Modal dialog in Revit (even Options). Human closes it; rerun. |
 | exit 6 / behavior contradicts code on disk | Canary caught staleness. Rebuild + rerun; persistent → human restarts Revit. |
-| Ribbon "Re-run last" does nothing, no log lines | Startup crash — read the newest Revit journal (`%LOCALAPPDATA%\Autodesk\Revit\Autodesk Revit <V>\Journals\`); look for `API_ERROR: Assembly version conflict` (another add-in preloaded a conflicting DLL — the shim must not share its dependencies). |
+| Ribbon buttons do nothing, no log lines | Startup crash — read the newest Revit journal (`%LOCALAPPDATA%\Autodesk\Revit\Autodesk Revit <V>\Journals\`); look for `API_ERROR: Assembly version conflict` (another add-in preloaded a conflicting DLL — the shim must not share its dependencies). |
 | `RevitAPI … conflicts with … preloaded` in journal | Compiled against a newer point release than installed — pin `Nice3point.Revit.Api.*` to the LOWEST point release (`20XX.0.*`). |
 | status lists 2 sessions, everything exits 7 | Expected. Route with `--revit-version` or `--pid`. |
 | install-shim exit 1 "Revit is running" | By design. Close ALL Revit versions first. |
@@ -141,5 +338,7 @@ another repo's valid manifest exists). Traps:
 - Shim deploy: `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\` · manifest:
   `%APPDATA%\Autodesk\Revit\Addins\<V>\RvtDevHarness.Shim.addin`
 - Logs: `%LOCALAPPDATA%\RvtDevHarness\logs\shim.log|shim.clef` · sessions:
-  `…\RvtDevHarness\sessions\<pid>.json` · last run: `…\RvtDevHarness\last-run.json`
-- Verified matrix: Revit 2024 (net48) and 2025 (net8) live-proven; 2026 builds clean, not live-tested.
+  `…\RvtDevHarness\sessions\<pid>.json` (includes `httpPort`) · last run: `…\RvtDevHarness\last-run.json`
+  · snippet scratch projects: `…\RvtDevHarness\eval\<V>\`
+- Verified matrix: Revit 2024 (net48) and 2025 (net8) live-proven for the run loop; query/eval,
+  HTTP, gate and guard are built and unit-tested — see design §18 for their live-verification status.

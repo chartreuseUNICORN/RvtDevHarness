@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 
 namespace RvtDevHarness.Protocol
 {
@@ -36,6 +37,37 @@ namespace RvtDevHarness.Protocol
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Reads the build stamp out of a LOADED assembly's [assembly: AssemblyMetadata(MetadataKey, "...")]
+        /// attribute via metadata only (no attribute instantiation, so a hot-loaded assembly is never
+        /// coerced into running code). Returns null when the attribute is absent or unreadable; never throws.
+        /// </summary>
+        public static string? TryReadAssemblyMetadata(Assembly assembly)
+        {
+            if (assembly == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                foreach (var data in assembly.GetCustomAttributesData())
+                {
+                    if (data.AttributeType == typeof(AssemblyMetadataAttribute)
+                        && data.ConstructorArguments.Count == 2
+                        && data.ConstructorArguments[0].Value as string == MetadataKey)
+                    {
+                        return data.ConstructorArguments[1].Value as string;
+                    }
+                }
+            }
+            catch
+            {
+                // Metadata reading is best-effort; a missing/unreadable stamp is reported as null.
+            }
+            return null;
         }
 
         /// <summary>True only if both stamps are non-null/non-empty and equal (ordinal).</summary>

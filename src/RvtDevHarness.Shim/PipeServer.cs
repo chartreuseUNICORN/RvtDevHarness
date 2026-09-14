@@ -4,16 +4,21 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Threading;
-using Autodesk.Revit.UI;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Shim
 {
     /// <summary>
     /// A synchronous named-pipe server on a dedicated background thread. One request per
-    /// connection (UTF-8, no BOM, one line). This build serves <c>ping</c> only; <c>run</c> is
-    /// explicitly denied (the execute path lands in a later step). The accept loop survives any
-    /// per-connection exception (log + continue) so a malformed request never kills the server.
+    /// connection (UTF-8, no BOM, one line). The accept loop survives any per-connection exception
+    /// (log + continue) so a malformed request never kills the server.
+    ///
+    /// This class owns TRANSPORT ONLY. Where a request goes is decided by the ONE router
+    /// (<c>ShimApp.RouteRequest</c>) shared verbatim with <see cref="HttpServer"/>, and the run sequence
+    /// (claim the work-item slot → raise the ExternalEvent → ack → await the TCS) still lives in
+    /// <see cref="RequestDispatcher"/>, so the two transports cannot drift into two queues, two routing
+    /// tables, or two gate paths. The ping payload likewise comes from a factory owned by
+    /// <see cref="ShimApp"/> so both transports report identical state.
     ///
     /// Shutdown mechanism: <see cref="Stop"/> sets a flag and self-connects a throwaway client to
     /// the pipe, which releases the blocking <see cref="NamedPipeServerStream.WaitForConnection"/>;
@@ -21,41 +26,22 @@ namespace RvtDevHarness.Shim
     /// </summary>
     public sealed class PipeServer
     {
-        private readonly int _pid;
         private readonly string _pipeName;
-        private readonly string _revitVersion;
-        private readonly string _shimVersion;
-        private readonly string _shimHash;
-        private readonly bool _canConstructCommandData;
-        private readonly HarnessEventHandler? _eventHandler;
-        private readonly ExternalEvent? _externalEvent;
-
-        /// <summary>Absolute ceiling on a request's ExternalEvent wait (design §6): 10 minutes.</summary>
-        private const long MaxTimeoutMs = 600000;
-
-        /// <summary>Default ExternalEvent wait when a request omits/zeroes timeoutMs.</summary>
-        private const long DefaultTimeoutMs = 120000;
+        private readonly Func<PingResultResponse> _pingFactory;
+        private readonly Func<string, string, Action?, PipeResponse> _routeRequest;
 
         private Thread? _thread;
         private volatile bool _stop;
 
-        public PipeServer(
-            int pid,
-            string revitVersion,
-            string shimVersion,
-            string shimHash,
-            bool canConstructCommandData,
-            HarnessEventHandler? eventHandler,
-            ExternalEvent? externalEvent)
+        /// <summary>
+        /// Both collaborators are injected factories owned by <see cref="ShimApp"/> so the two transports
+        /// cannot drift into two views of the session or two routing tables.
+        /// </summary>
+        public PipeServer(int pid, Func<PingResultResponse> pingFactory, Func<string, string, Action?, PipeResponse> routeRequest)
         {
-            _pid = pid;
             _pipeName = PipeNaming.ForPid(pid);
-            _revitVersion = revitVersion ?? string.Empty;
-            _shimVersion = shimVersion ?? string.Empty;
-            _shimHash = shimHash ?? string.Empty;
-            _canConstructCommandData = canConstructCommandData;
-            _eventHandler = eventHandler;
-            _externalEvent = externalEvent;
+            _pingFactory = pingFactory ?? throw new ArgumentNullException(nameof(pingFactory));
+            _routeRequest = routeRequest ?? throw new ArgumentNullException(nameof(routeRequest));
         }
 
         /// <summary>Starts the accept loop on a background thread.</summary>
@@ -191,162 +177,47 @@ namespace RvtDevHarness.Shim
                 return;
             }
 
-            if (request.Op == Ops.Run && request is RunRequest runRequest)
+            if (string.Equals(request.Op, Ops.Ping, StringComparison.Ordinal))
             {
-                HandleRun(stream, runRequest);
+                // One shared factory (ShimApp.BuildPing) so pipe and HTTP always report the same
+                // gate/guard/port/core state — a transport must never publish its own view of them.
+                var ping = _pingFactory();
+                ping.Id = request.Id;
+                WriteResponseLine(stream, ping.Encode());
                 return;
             }
 
-            var responseLine = BuildSimpleResponse(request);
-            ShimLog.Debug($"PipeServer response: {responseLine}");
-            WriteLine(stream, responseLine);
-        }
-
-        private string BuildSimpleResponse(PipeRequest request)
-        {
-            switch (request.Op)
-            {
-                case Ops.Ping:
-                    return new PingResultResponse
-                    {
-                        Id = request.Id,
-                        Ok = true,
-                        Pid = _pid,
-                        RevitVersion = _revitVersion,
-                        ShimVersion = _shimVersion,
-                        ShimHash = _shimHash,
-                        CanConstructCommandData = _canConstructCommandData,
-                    }.Encode();
-
-                default:
-                    return new ErrorResponse
-                    {
-                        Id = request.Id,
-                        Code = ErrorCodes.Exception,
-                        Message = "unknown op '" + request.Op + "'",
-                    }.Encode();
-            }
+            HandleRouted(stream, request, requestLine!);
         }
 
         /// <summary>
-        /// Run op (design §6): claim the single work-item slot (occupied → error{busy}, no ack), raise the
-        /// ExternalEvent, and on Accepted write ack{queued} then await the handler's TCS up to the request
-        /// timeout. On timeout, mark the item Abandoned and answer error{timeout} WITHOUT releasing the slot
-        /// — the handler releases it when it eventually fires and sees the flag (so the pipe never frees a
-        /// slot whose handler may still run). The slot IS released here on every non-Accepted / failure path.
+        /// Transport half of every non-ping request: hand the RAW request line plus its op to the ONE
+        /// router (<c>ShimApp.RouteRequest</c>, shared with the HTTP transport), writing the
+        /// <c>ack{queued}</c> line from the onQueued callback — the same point the ack was written before
+        /// the router existed, i.e. only once the work has actually been accepted onto the UI thread.
+        ///
+        /// The pipe has no URL path, so a request's own <c>op</c> field is the op here. It is still never
+        /// a permission input: the transaction gate decides on the loaded TYPE inside
+        /// <see cref="CommandInvoker.Invoke"/>, and <c>core-reload</c> loads a core, never an impl.
+        /// All queueing, timeout and slot semantics (design §6) stay in <see cref="RequestDispatcher"/>;
+        /// nothing here may short-circuit them.
         /// </summary>
-        private void HandleRun(Stream stream, RunRequest request)
+        private void HandleRouted(Stream stream, PipeRequest request, string requestLine)
         {
-            if (_eventHandler == null || _externalEvent == null)
-            {
-                WriteLine(stream, new ErrorResponse
-                {
-                    Id = request.Id,
-                    Code = ErrorCodes.Denied,
-                    Message = "run unavailable: the shim has no external event (degraded startup).",
-                }.Encode());
-                return;
-            }
+            var response = _routeRequest(
+                request.Op,
+                requestLine,
+                () => WriteLine(stream, new AckResponse { Id = request.Id, Status = "queued" }.Encode()));
 
-            var item = _eventHandler.TryClaim(request);
-            if (item == null)
-            {
-                WriteLine(stream, new ErrorResponse
-                {
-                    Id = request.Id,
-                    Code = ErrorCodes.Busy,
-                    Message = "another run is already in flight; retry when it completes.",
-                }.Encode());
-                return;
-            }
+            // This connection's request id is authoritative for the reply written on it.
+            response.Id = request.Id;
+            WriteResponseLine(stream, response.Encode());
+        }
 
-            ExternalEventRequest raise;
-            try
-            {
-                raise = _externalEvent.Raise();
-            }
-            catch (Exception ex)
-            {
-                _eventHandler.Release(item);
-                ShimLog.Error("PipeServer: ExternalEvent.Raise() threw.", ex);
-                WriteLine(stream, new ErrorResponse
-                {
-                    Id = request.Id,
-                    Code = ErrorCodes.Exception,
-                    Message = "failed to raise the external event: " + ex.Message,
-                    Stack = ex.ToString(),
-                }.Encode());
-                return;
-            }
-
-            switch (raise)
-            {
-                case ExternalEventRequest.Accepted:
-                    WriteLine(stream, new AckResponse { Id = request.Id, Status = "queued" }.Encode());
-
-                    var timeoutMs = request.TimeoutMs <= 0 ? DefaultTimeoutMs : Math.Min(request.TimeoutMs, MaxTimeoutMs);
-                    bool completed;
-                    try
-                    {
-                        completed = item.Completion.Task.Wait((int)timeoutMs);
-                    }
-                    catch (Exception ex)
-                    {
-                        // The handler set an exception on the TCS (it normally sets a result, not an exception).
-                        _eventHandler.Release(item);
-                        var inner = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
-                        WriteLine(stream, new ErrorResponse
-                        {
-                            Id = request.Id,
-                            Code = ErrorCodes.Exception,
-                            Message = inner.Message,
-                            Stack = inner.ToString(),
-                        }.Encode());
-                        return;
-                    }
-
-                    if (completed)
-                    {
-                        var response = item.Completion.Task.Result;
-                        response.Id = request.Id;
-                        ShimLog.Debug($"PipeServer response: {response.Encode()}");
-                        WriteLine(stream, response.Encode());
-                    }
-                    else
-                    {
-                        // Do NOT release the slot: the handler releases it when it runs and sees Abandoned.
-                        item.Abandoned = true;
-                        ShimLog.Error($"PipeServer: run {request.Id} timed out after {timeoutMs}ms.");
-                        WriteLine(stream, new ErrorResponse
-                        {
-                            Id = request.Id,
-                            Code = ErrorCodes.Timeout,
-                            Message = "the command did not complete within " + timeoutMs +
-                                "ms; Revit may be parked on a modal dialog — clear it and retry.",
-                        }.Encode());
-                    }
-                    break;
-
-                case ExternalEventRequest.Pending:
-                    _eventHandler.Release(item);
-                    WriteLine(stream, new ErrorResponse
-                    {
-                        Id = request.Id,
-                        Code = ErrorCodes.Busy,
-                        Message = "the external event is still pending a previous raise; retry shortly.",
-                    }.Encode());
-                    break;
-
-                default: // Denied, TimedOut
-                    _eventHandler.Release(item);
-                    WriteLine(stream, new ErrorResponse
-                    {
-                        Id = request.Id,
-                        Code = ErrorCodes.Denied,
-                        Message = "the external event request was " + raise + ".",
-                    }.Encode());
-                    break;
-            }
+        private static void WriteResponseLine(Stream stream, string responseLine)
+        {
+            ShimLog.Debug($"PipeServer response: {responseLine}");
+            WriteLine(stream, responseLine);
         }
 
         /// <summary>Reads one UTF-8 line (up to '\n', trailing '\r' stripped). Null at EOF with no bytes.</summary>

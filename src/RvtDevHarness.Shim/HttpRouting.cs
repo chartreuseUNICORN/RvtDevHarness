@@ -1,0 +1,84 @@
+using System;
+using System.Globalization;
+using RvtDevHarness.Protocol;
+
+namespace RvtDevHarness.Shim
+{
+    /// <summary>
+    /// Routing table + binding constants for the shim's loopback HTTP transport (design §4). Pure
+    /// string work, Revit-free (link-compiled into the unit tests) so the route table — which decides
+    /// which op a request is dispatched as — is dogfooded without Revit.
+    ///
+    /// Security notes:
+    /// * <see cref="PrefixFor"/> is the ONLY place an HTTP prefix is built, and it always binds the
+    ///   literal loopback address. Never a wildcard (<c>+</c>, <c>*</c>), never <c>0.0.0.0</c>, and
+    ///   never the name <c>localhost</c> (which http.sys would also match from a hosts-file alias).
+    /// * The URL path is authoritative for the op: <see cref="OpForPost"/>'s answer replaces whatever
+    ///   <c>op</c> the JSON body claimed, so a body cannot relabel itself. This is only about logging
+    ///   and CLI ergonomics — the real permission decision is the type-side transaction-gate check in
+    ///   <see cref="CommandInvoker.Invoke"/>, which no op string can influence.
+    /// * Matching is ordinal and case-sensitive apart from a tolerated trailing slash; anything else
+    ///   falls through to "unknown route" rather than being guessed at.
+    /// </summary>
+    public static class HttpRouting
+    {
+        /// <summary>First loopback port tried by <see cref="HttpPortProbe"/>.</summary>
+        public const int BasePort = 51100;
+
+        /// <summary>How many consecutive ports are tried before HTTP is declared unavailable.</summary>
+        public const int PortAttempts = 50;
+
+        /// <summary>Hard cap on a request body (1 MiB). A run/query/eval payload is three short strings.</summary>
+        public const long MaxBodyBytes = 1_048_576;
+
+        /// <summary>The loopback-only listener prefix for <paramref name="port"/>.</summary>
+        public static string PrefixFor(int port) =>
+            "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/";
+
+        /// <summary>
+        /// The op a POST to <paramref name="absolutePath"/> dispatches as, or null when the path is not
+        /// one of the four dispatch routes. A trailing slash is tolerated; matching is otherwise
+        /// ordinal and case-sensitive.
+        ///
+        /// This is an explicit ALLOW-LIST, not a pattern: <c>/core/reload</c> is the only route added for
+        /// the kernel/core split, and it is matched whole — <c>/core</c>, <c>/core/Reload</c> and
+        /// <c>/core/reload/x</c> are all "unknown route" (404), exactly like the near misses of the other
+        /// three. Nothing here decides a permission; the transaction gate is still decided type-side in
+        /// <see cref="CommandInvoker.Invoke"/>, and <c>/core/reload</c> reaches
+        /// <c>CoreHost.Reload</c>, which cannot run impl code at all.
+        /// </summary>
+        public static string? OpForPost(string absolutePath)
+        {
+            switch (Normalize(absolutePath))
+            {
+                case "/run": return Ops.Run;
+                case "/query": return Ops.Query;
+                case "/eval": return Ops.Eval;
+                case "/core/reload": return Ops.CoreReload;
+                default: return null;
+            }
+        }
+
+        /// <summary>True for <c>GET /ping</c> (and <c>GET /ping/</c>) only.</summary>
+        public static bool IsPing(string method, string absolutePath) =>
+            string.Equals(method, "GET", StringComparison.Ordinal) &&
+            string.Equals(Normalize(absolutePath), "/ping", StringComparison.Ordinal);
+
+        /// <summary>Strips one trailing slash from a non-root path; null/empty become empty.</summary>
+        private static string Normalize(string? absolutePath)
+        {
+            if (string.IsNullOrEmpty(absolutePath))
+            {
+                return string.Empty;
+            }
+
+            var path = absolutePath!;
+            if (path.Length > 1 && path[path.Length - 1] == '/')
+            {
+                path = path.Substring(0, path.Length - 1);
+            }
+
+            return path;
+        }
+    }
+}

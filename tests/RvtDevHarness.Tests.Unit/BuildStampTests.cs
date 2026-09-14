@@ -60,6 +60,24 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(stamp, Is.Null);
         }
 
+        [Test]
+        public void TryReadAssemblyMetadata_ReturnsNull_ForAssemblyWithoutTheAttribute()
+        {
+            // The stamped-assembly half of this is not covered here: the sample add-in (the only
+            // stamped assembly the build produces) is deliberately NOT referenced by this test
+            // project, so no stamped DLL is present in the test bin. Covered live instead.
+            var stamp = BuildStamp.TryReadAssemblyMetadata(typeof(object).Assembly);
+
+            Assert.That(stamp, Is.Null);
+        }
+
+        [Test]
+        public void TryReadAssemblyMetadata_ReturnsNull_ForNullAssembly_AndDoesNotThrow()
+        {
+            Assert.That(() => BuildStamp.TryReadAssemblyMetadata(null!), Throws.Nothing);
+            Assert.That(BuildStamp.TryReadAssemblyMetadata(null!), Is.Null);
+        }
+
         [TestCase(null, null, false)]
         [TestCase("", "", false)]
         [TestCase("abc", null, false)]

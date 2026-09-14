@@ -27,6 +27,22 @@ namespace RvtDevHarness.Tests.Unit
             }
         }";
 
+        private const string CoreSampleJson = @"{
+            ""version"": 1,
+            ""revitVersion"": ""2024"",
+            ""commands"": {
+                ""hello"": {
+                    ""assemblyPath"": ""bin/Debug/Impl.dll"",
+                    ""fullClassName"": ""My.Namespace.HelloCommand""
+                }
+            },
+            ""core"": {
+                ""assemblyPath"": ""src/Core/bin/{configuration}/{tfm}/RvtDevHarness.Core.dll"",
+                ""project"": ""src/Core/RvtDevHarness.Core.csproj"",
+                ""configuration"": ""Debug R{rv}""
+            }
+        }";
+
         private string _tempDir = string.Empty;
 
         [SetUp]
@@ -264,6 +280,85 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(problems, Has.Some.Contains("{typo}"));
             Assert.That(problems, Has.Some.Contains("assemblyPath"));
+        }
+
+        [Test]
+        public void Load_ParsesOptionalCoreEntry_AndSaveRoundTripsIt()
+        {
+            var path = Path.Combine(_tempDir, "hotreload.json");
+            File.WriteAllText(path, CoreSampleJson);
+
+            var config = HotReloadConfig.Load(path);
+
+            Assert.That(config.Core, Is.Not.Null);
+            Assert.That(config.Core!.AssemblyPath, Is.EqualTo("src/Core/bin/{configuration}/{tfm}/RvtDevHarness.Core.dll"));
+            Assert.That(config.Core.Project, Is.EqualTo("src/Core/RvtDevHarness.Core.csproj"));
+            Assert.That(config.Core.Configuration, Is.EqualTo("Debug R{rv}"));
+            Assert.That(config.Core.FullClassName, Is.Empty);
+
+            var savedPath = Path.Combine(_tempDir, "roundtrip-core.json");
+            config.Save(savedPath);
+            var reloaded = HotReloadConfig.Load(savedPath);
+
+            Assert.That(reloaded.Core, Is.Not.Null);
+            Assert.That(reloaded.Core!.AssemblyPath, Is.EqualTo(config.Core.AssemblyPath));
+            Assert.That(reloaded.Core.FullClassName, Is.EqualTo(config.Core.FullClassName));
+            Assert.That(reloaded.Core.Project, Is.EqualTo(config.Core.Project));
+            Assert.That(reloaded.Core.Configuration, Is.EqualTo(config.Core.Configuration));
+        }
+
+        [Test]
+        public void Load_CoreIsNull_WhenAbsent()
+        {
+            var path = WriteSample(Path.Combine(_tempDir, "hotreload.json"));
+
+            var config = HotReloadConfig.Load(path);
+
+            Assert.That(config.Core, Is.Null);
+
+            // ...and a config without a core entry does not grow a "core" key when saved.
+            var savedPath = Path.Combine(_tempDir, "roundtrip-nocore.json");
+            config.Save(savedPath);
+            Assert.That(File.ReadAllText(savedPath), Does.Not.Contain("\"core\""));
+            Assert.That(HotReloadConfig.Load(savedPath).Core, Is.Null);
+        }
+
+        [Test]
+        public void Validate_CatchesCoreEntryWithMissingAssemblyPath()
+        {
+            var config = new HotReloadConfig { Version = 1, RevitVersion = "2024" };
+            config.Core = new CommandEntry { AssemblyPath = "", Project = "src/Core/RvtDevHarness.Core.csproj" };
+
+            var problems = config.Validate();
+
+            Assert.That(problems, Has.Some.Contains("assemblyPath"));
+        }
+
+        [Test]
+        public void Validate_CoreEntry_IsClean_WithoutProjectOrFullClassName()
+        {
+            var config = new HotReloadConfig { Version = 1, RevitVersion = "2024" };
+            config.Core = new CommandEntry { AssemblyPath = "bin/{configuration}/{tfm}/Core.dll", Configuration = "Debug R{rv}" };
+
+            Assert.That(config.Validate(), Is.Empty);
+        }
+
+        [Test]
+        public void ExpandEntry_WorksOnACoreEntry_Unchanged()
+        {
+            var core = new CommandEntry
+            {
+                AssemblyPath = "src/Core/bin/{configuration}/{tfm}/RvtDevHarness.Core.dll",
+                Configuration = "Debug R{rv}",
+                Project = "src/Core/RvtDevHarness.Core.csproj",
+            };
+
+            var expanded = HotReloadConfig.ExpandEntry(core, "2024");
+
+            Assert.That(expanded.Configuration, Is.EqualTo("Debug R24"));
+            Assert.That(expanded.AssemblyPath, Is.EqualTo("src/Core/bin/Debug R24/net48/RvtDevHarness.Core.dll"));
+            Assert.That(expanded.FullClassName, Is.Empty);
+            Assert.That(expanded.Project, Is.EqualTo("src/Core/RvtDevHarness.Core.csproj"));
         }
 
         private static string WriteSample(string path)

@@ -15,6 +15,13 @@ namespace RvtDevHarness.Shim
     /// without Revit (the FamilyDiff link-compile pattern). Logging is an injected delegate rather than a
     /// direct dependency for the same reason; the shim passes a <see cref="ShimLog"/>-backed one, tests
     /// pass null.
+    ///
+    /// One deliberate exception to "scoped to this run": the resolve handler answers the simple name
+    /// <c>RvtDevHarness.Protocol</c> with the shim's ALREADY-LOADED copy (see
+    /// <see cref="ProtocolBinderLogic"/>) instead of deferring, because a LoadFile'd assembly cannot bind it
+    /// any other way. A long-lived holder (the core host, whose loader must outlive the load) calls
+    /// <see cref="DetachResolveHook"/> right after the load so the per-run handler never lingers to hijack a
+    /// later impl's resolution; the session-wide <c>ProtocolBinder</c> keeps answering for Protocol.
     /// </summary>
     public sealed class LoaderNet48 : IDisposable
     {
@@ -157,7 +164,19 @@ namespace RvtDevHarness.Shim
                 return null;
             }
 
-            // Never answer for excluded names: defer to default resolution so those types unify.
+            // RvtDevHarness.Protocol is the ONE excluded name we answer EXPLICITLY rather than deferring:
+            // a LoadFile'd assembly probes only the default context (Revit's dir + GAC), and Protocol.dll
+            // lives in the shim install folder, on neither path. Handing back the already-loaded copy (never
+            // a second LoadFile, which would mint a second identity) is what unifies IHarnessCore/IHarnessKernel
+            // across the boundary. It stays in ExclusionPrefixes so ComputeCopyList never copies it.
+            var protocol = ProtocolBinderLogic.Resolve(simpleName);
+            if (protocol != null)
+            {
+                return protocol;
+            }
+
+            // Never answer for the other excluded names (incl. RvtDevHarness.Shim, which must stay
+            // unresolvable): defer to default resolution so those types unify.
             if (IsExcluded(simpleName))
             {
                 return null;
@@ -183,6 +202,24 @@ namespace RvtDevHarness.Shim
             return null;
         }
 
+        /// <summary>
+        /// Unhooks this run's scoped resolve handler WITHOUT tearing down the rest of the load (the temp
+        /// folder stays, <see cref="ImplDirEnvVar"/> keeps its scoped value). For the ONE long-lived holder
+        /// of a loader — the core host, which must keep its loaded assembly alive for the session — so the
+        /// handler never lingers to hijack a later impl's resolution (design §7 hygiene: no global hook
+        /// survives the call it was made for). Idempotent, and <see cref="Dispose"/> stays correct after it.
+        /// </summary>
+        public void DetachResolveHook()
+        {
+            if (!IsResolveHooked)
+            {
+                return;
+            }
+
+            AppDomain.CurrentDomain.AssemblyResolve -= _resolveHandler;
+            IsResolveHooked = false;
+        }
+
         public void Dispose()
         {
             if (_disposed)
@@ -191,11 +228,7 @@ namespace RvtDevHarness.Shim
             }
             _disposed = true;
 
-            if (IsResolveHooked)
-            {
-                AppDomain.CurrentDomain.AssemblyResolve -= _resolveHandler;
-                IsResolveHooked = false;
-            }
+            DetachResolveHook();
 
             Environment.SetEnvironmentVariable(ImplDirEnvVar, _priorImplDir);
 

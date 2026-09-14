@@ -1,0 +1,101 @@
+# RvtDevHarness — project rules for agents
+
+Hot-reload harness that lets an LLM (via the `rvtharness` CLI) build, hot-load, execute, query and
+eval code against a live, human-owned Revit session, with the shim now split into a never-reloadable
+kernel plus a hot-loadable core (design §19). Architecture and rationale:
+`C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md`. Operational loop: the `rvtharness`
+skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templates\README.md`.
+
+## Layout (what is safe to change)
+
+- `src\RvtDevHarness.Shim` — now a **kernel**: the ONE never-reloadable component (manifest-loaded
+  `IExternalApplication`). What stays here and why: manifest entry/`ShimApp`/`OnStartup` order
+  (startup-bound); the ONE long-lived `ExternalEvent` + `HarnessEventHandler` + `RequestDispatcher`, both
+  loaders + `ImplLoader` (the loading mechanism itself); `CommandInvoker` (gate decision), `QuerySandbox`,
+  `TransactionGate`, `SaveSyncGuard`(+State), `RailSnapshot`, `HarnessQueryDetection`, `ResultSerializer`
+  (trust boundary / startup-bound); the ribbon commands (human-only control, no protocol path can reach
+  them); `ShimLog`; both transports (`PipeServer`, `HttpServer`, `HttpRouting`); the session stamp. Any
+  change here needs a shim reinstall with Revit closed plus a human restart — and a **Protocol** change
+  also needs a shim reinstall (the contract-version rule: shim and core must agree on
+  `ProtocolConstants.ContractVersion`, checked at `reload-core` time, exit 9 on mismatch). It must stay
+  **zero-dependency** (Revit API + `RvtDevHarness.Protocol` only): a live Serilog version conflict from
+  another add-in once killed it. Never add a PackageReference to it. No dialogs (`TaskDialog`/
+  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out.
+- `src\RvtDevHarness.Core` — the hot-loadable **core** (design §19): op routing (`run`/`query`/`eval`)
+  and the response shaping that used to live inline in the shim, plus `DescribeStatus()`. References only
+  `RvtDevHarness.Protocol` (`Private=false`) + the Revit API — never the shim. Hot-swapped in seconds via
+  `rvtharness reload-core`, no Revit restart. This is where new request handling and features land. It is
+  long-lived and runs on transport threads, so it is **inside the trust boundary**: it is not subject to
+  the type-based gate decision (that invariant now covers hot-loaded impls only) — but any impl it invokes
+  still goes through the gated `CommandInvoker` path exactly as before.
+- `src\RvtDevHarness.Protocol` — netstandard2.0, zero dependencies, hand-rolled `JsonCodec`. Shared by
+  shim, core and CLI, and now also carries `IHarnessKernel`/`IHarnessCore`/`HotLoadOutcome` (design §19.3).
+  Additive changes only (new ops/fields with defaults); never renumber `ExitCodes`.
+- `src\RvtDevHarness.Cli` — net8 console, **no Revit references**. The LLM-facing surface.
+
+**Put new request handling and features in Core, not the shim; a shim change needs a human restart
+cycle, a core change needs `reload-core`.**
+- `samples\RvtDevHarness.SampleAddin` — hot-loadable impl. Impls reference only Revit API + BCL
+  (design §12): never a harness assembly. Read-only intent is declared by an attribute the impl
+  defines itself, matched by name `RvtDevHarness.HarnessQueryAttribute`.
+- `tests\RvtDevHarness.Tests.Unit` — Revit-free NUnit; run anytime: `scripts\run-unit-tests.ps1`.
+  Revit-free shim sources are link-compiled into it; keep new shim helpers Revit-free where possible.
+- `tests\RvtDevHarness.Tests.Revit` — in-Revit dogfood via ricaun; needs a live Revit 2024 and a
+  human. Never send a blocking pipe/HTTP `run` from a test (UI-thread deadlock); `/ping` is safe.
+
+## Build / test conventions
+
+- Build per project with a Revit Configuration: `dotnet build <csproj> -c "Debug R24"` (net48) or
+  `-c "Debug R25"` (net8). The `.sln` has no `Debug R24` configuration — do not build the solution
+  with it. Always `-p:SkipAddinDeploy=true` for impl builds (the CLI does this for you). Core builds the
+  same way: `dotnet build src\RvtDevHarness.Core\RvtDevHarness.Core.csproj -c "Debug R24"` /
+  `-c "Debug R25"`.
+- Definition of done for any change: both shim TFMs build clean, both Core TFMs build clean,
+  `scripts\run-unit-tests.ps1` green, `tests\RvtDevHarness.Tests.Revit` builds; behavior that needs live
+  Revit is listed explicitly for the human to verify (the design doc keeps a live-verification log —
+  extend it, don't skip it). The unit tests link-compile Revit-free Core sources (same pattern as the
+  shim's `LoaderNet48`/`RailSnapshot`), so a Core-only change can still break the unit suite.
+- Never commit unless asked. Never work on `main`; branch first.
+
+## Safety rails the harness enforces (do not weaken)
+
+- **Transaction gate** (`TransactionGate`, shim): closed at every Revit start. A hot-loaded type that
+  is not marked `[RvtDevHarness.HarnessQuery]` is refused (`gate-closed`, exit 8) until a human clicks
+  "Open Gate" on the RvtDevHarness ribbon. The decision is made on the loaded TYPE in
+  `CommandInvoker.Invoke`, never on the request's op string. There is no protocol path to open it.
+  A marked (query) type running while the gate is closed executes inside a shim-owned transaction
+  that is always rolled back (`QuerySandbox`), so the marker buys read access only; and the shim
+  snapshots gate + guard around every hot-loaded execution and reverts any change (`RailSnapshot`,
+  logged as SECURITY).
+- **Save/Sync guard** (`SaveSyncGuard`, shim): cancels `DocumentSaving`, `DocumentSavingAs`,
+  `DocumentSynchronizingWithCentral` by default; only the human ribbon button "Allow Save/Sync" lifts
+  it for the session. The CLI's preflight (`SnippetPreflight`) refuses, before anything is built:
+  for both verbs `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`; for `query` additionally
+  `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection (`GetMethod(`,
+  `Invoke(`, `dynamic`). Preflight is defense-in-depth; the shim-side rails are the real controls.
+- Loopback only: the shim's HTTP listener binds `http://127.0.0.1:<port>/` and nothing else.
+- **Trust boundary (design §19.4):** the core is harness code INSIDE the trust boundary — long-lived,
+  runs on transport threads, not subject to the type-based gate decision. What still holds: no protocol
+  path opens the gate or lifts the guard; impls the core invokes still go through `CommandInvoker`
+  (gate + `QuerySandbox` + `RailSnapshot`); the kernel brackets every core `Start`/`Stop` and every UI-
+  thread work item with `RailSnapshot`; `last-core.json` autoload is hash-verified before use; the
+  `RvtDevHarness.Shim` assembly stays unresolvable from hot-loaded code. By design, core code runs
+  **unbracketed** on transport threads (`HandleRequest`, `DescribeStatus`) — bracketing there would race
+  a human's own ribbon clicks.
+
+## Session ownership
+
+The human starts/stops Revit, approves the security dialog, opens the gate, and lifts the save guard.
+The agent never launches or kills Revit and never runs `install-shim` while any Revit is open. Stash
+unrelated add-in manifests at session start and restore them at the end (skill: "Add-in manifest
+stash"; shared-assembly rule).
+
+## Delegation (Claude Code)
+
+Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGate`,
+`HarnessQueryDetection`, `HttpServer`, `SnippetPreflight`, `CoreHost`, `KernelServices`,
+`CoreHostLogic`, `ProtocolBinder*`, `HarnessEventHandler` or `RequestDispatcher` goes to
+`security-executor`. Mechanical
+work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
+Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
+reference files, never from memory.

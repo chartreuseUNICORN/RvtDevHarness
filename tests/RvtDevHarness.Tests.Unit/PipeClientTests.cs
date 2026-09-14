@@ -97,6 +97,19 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void GateClosed_ReturnsGateClosedExitCode()
+        {
+            using var server = new FakeShimServer(ShimServerBehavior.GateClosed);
+
+            var result = PipeClient.ExecuteRun(server.PipeName, MakeRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.GateClosed));
+            Assert.That(result.ExitCode, Is.EqualTo(8));
+            Assert.That(result.Error, Is.Not.Null);
+            Assert.That(result.Error!.Code, Is.EqualTo(ErrorCodes.GateClosed));
+        }
+
+        [Test]
         public void Disconnect_ReturnsBusyOrTimeoutWithTransportProblem()
         {
             using var server = new FakeShimServer(ShimServerBehavior.Disconnect);
@@ -105,6 +118,23 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.BusyOrTimeout));
             Assert.That(result.TransportProblem, Is.Not.Null);
+        }
+
+        [Test]
+        public void ContractMismatch_MapsToCoreContractMismatchExitCode()
+        {
+            using var server = new FakeShimServer(ShimServerBehavior.ContractMismatch);
+
+            var result = PipeClient.ExecuteRun(server.PipeName, MakeRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.CoreContractMismatch));
+            Assert.That(result.Error!.Code, Is.EqualTo(ErrorCodes.ContractMismatch));
+        }
+
+        [Test]
+        public void NoCore_MapsToFailureExitCode()
+        {
+            Assert.That(PipeClient.MapErrorExitCode(ErrorCodes.NoCore), Is.EqualTo(ExitCodes.Failure));
         }
 
         [Test]

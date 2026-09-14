@@ -14,14 +14,16 @@ namespace RvtDevHarness.Shim
     {
         private readonly IDisposable _inner;
         private readonly Func<int> _measureLeaks;
+        private readonly Action _detachResolveHook;
         private bool _disposed;
 
-        internal LoadedImpl(Assembly loadedAssembly, string implFolder, IDisposable inner, Func<int> measureLeaks)
+        internal LoadedImpl(Assembly loadedAssembly, string implFolder, IDisposable inner, Func<int> measureLeaks, Action detachResolveHook)
         {
             LoadedAssembly = loadedAssembly;
             ImplFolder = implFolder;
             _inner = inner;
             _measureLeaks = measureLeaks;
+            _detachResolveHook = detachResolveHook;
         }
 
         /// <summary>
@@ -37,6 +39,16 @@ namespace RvtDevHarness.Shim
 
         /// <summary>Collectible-ALC leak count measured during <see cref="Dispose"/>; 0 until disposed, and always 0 on net48.</summary>
         public int AlcLeaksAfterDispose { get; private set; }
+
+        /// <summary>
+        /// Unhooks the loader's per-load <c>AssemblyResolve</c> handler WITHOUT tearing down the load
+        /// (net48: <see cref="LoaderNet48.DetachResolveHook"/>; a no-op on net8, whose collectible ALC has
+        /// no global hook). For the ONE long-lived holder of a loader — <c>CoreHost</c>, which must
+        /// keep the core's assembly alive for the session — so that loader never lingers to answer a later
+        /// impl's dependency resolution out of the core's folder. Idempotent; <see cref="Dispose"/> stays
+        /// correct afterwards.
+        /// </summary>
+        public void DetachResolveHook() => _detachResolveHook();
 
         /// <summary>
         /// Clears this handle's assembly reference, disposes the underlying loader (net48: unhook + temp
@@ -72,10 +84,12 @@ namespace RvtDevHarness.Shim
         {
 #if NET
             var alc = new LoaderAlc(dllPath, log);
-            return new LoadedImpl(alc.LoadedAssembly, alc.ImplDir, alc, LoaderAlc.CountAliveUnloadedContexts);
+            // No global resolve hook on this path (the collectible ALC resolves for itself), so detaching
+            // is a no-op that exists only to keep the facade #if-free for callers.
+            return new LoadedImpl(alc.LoadedAssembly, alc.ImplDir, alc, LoaderAlc.CountAliveUnloadedContexts, () => { });
 #else
             var net48 = new LoaderNet48(dllPath, log);
-            return new LoadedImpl(net48.LoadedAssembly, net48.TempDir, net48, () => 0);
+            return new LoadedImpl(net48.LoadedAssembly, net48.TempDir, net48, () => 0, net48.DetachResolveHook);
 #endif
         }
     }

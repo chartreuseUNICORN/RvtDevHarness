@@ -17,3 +17,6 @@ packages/
 
 # The vendored ricaun listener DLL under tests/**/vendor/ is deliberately committed
 # (ensure-revittest-app.ps1 points the .addin manifest at it by absolute path).
+
+# Agent worktrees (Claude Code isolation) - never commit
+.claude/worktrees/

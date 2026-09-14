@@ -133,7 +133,8 @@ namespace RvtDevHarness.Cli
             }
         }
 
-        private static int MapErrorExitCode(string code)
+        /// <summary>Maps a protocol error code onto a CLI exit code. Shared with <see cref="HttpTransport"/>.</summary>
+        internal static int MapErrorExitCode(string code)
         {
             switch (code)
             {
@@ -143,6 +144,16 @@ namespace RvtDevHarness.Cli
                     return ExitCodes.BusyOrTimeout;
                 case ErrorCodes.Version:
                     return ExitCodes.UsageOrConfig;
+                case ErrorCodes.GateClosed:
+                    return ExitCodes.GateClosed;
+                case ErrorCodes.ContractMismatch:
+                    // The core was built against a different Protocol contract than the installed shim;
+                    // only a shim reinstall (with Revit closed) fixes it, so it gets its own exit code.
+                    return ExitCodes.CoreContractMismatch;
+                case ErrorCodes.NoCore:
+                    // No core is loaded: a plain failure the human/agent fixes with `rvtharness reload-core`
+                    // (the hint is printed alongside the error by the run/query/eval output paths).
+                    return ExitCodes.Failure;
                 default: // load-failed, type-not-found, not-a-command, exception
                     return ExitCodes.Failure;
             }

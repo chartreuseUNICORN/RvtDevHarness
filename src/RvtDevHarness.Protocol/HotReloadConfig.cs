@@ -32,6 +32,14 @@ namespace RvtDevHarness.Protocol
         public string? TestRunner { get; set; }
         public LogsConfig? Logs { get; set; }
 
+        /// <summary>
+        /// Optional harness-core entry, read from a top-level "core" object. Shaped like a command entry
+        /// (assemblyPath / project / configuration) but its fullClassName is optional and normally empty:
+        /// the shim discovers the single IHarnessCore type in the assembly itself. Null when the repo has
+        /// no core of its own and uses the installed default.
+        /// </summary>
+        public CommandEntry? Core { get; set; }
+
         public static HotReloadConfig Load(string path)
         {
             var json = File.ReadAllText(path);
@@ -61,6 +69,17 @@ namespace RvtDevHarness.Protocol
                         };
                     }
                 }
+            }
+
+            if (raw.TryGetValue("core", out var coreRaw) && coreRaw is Dictionary<string, object?> coreObj)
+            {
+                config.Core = new CommandEntry
+                {
+                    AssemblyPath = PipeRequest.GetString(coreObj, "assemblyPath") ?? string.Empty,
+                    FullClassName = PipeRequest.GetString(coreObj, "fullClassName") ?? string.Empty,
+                    Project = PipeRequest.GetString(coreObj, "project"),
+                    Configuration = PipeRequest.GetString(coreObj, "configuration"),
+                };
             }
 
             if (raw.TryGetValue("logs", out var logsRaw) && logsRaw is Dictionary<string, object?> logsObj)
@@ -95,6 +114,17 @@ namespace RvtDevHarness.Protocol
                 };
             }
             obj["commands"] = commandsObj;
+
+            if (Core != null)
+            {
+                obj["core"] = new Dictionary<string, object?>
+                {
+                    ["assemblyPath"] = Core.AssemblyPath,
+                    ["fullClassName"] = Core.FullClassName,
+                    ["project"] = Core.Project,
+                    ["configuration"] = Core.Configuration,
+                };
+            }
 
             obj["lastRun"] = LastRun;
             obj["testRunner"] = TestRunner;
@@ -213,6 +243,28 @@ namespace RvtDevHarness.Protocol
                 foreach (var token in RevitVersionMap.FindUnresolvedTokens(expanded.AssemblyPath))
                 {
                     problems.Add($"Command '{kvp.Key}' has an unresolved token '{token}' in its assemblyPath " +
+                        $"(revitVersion '{RevitVersion}').");
+                }
+            }
+
+            if (Core != null)
+            {
+                // fullClassName is deliberately NOT required: the shim discovers the IHarnessCore type.
+                // project is optional too (a repo may point at a prebuilt core assembly).
+                if (string.IsNullOrEmpty(Core.AssemblyPath))
+                {
+                    problems.Add("Core entry has a missing or empty assemblyPath.");
+                }
+
+                var expandedCore = ExpandEntry(Core, RevitVersion);
+                foreach (var token in RevitVersionMap.FindUnresolvedTokens(expandedCore.Configuration ?? string.Empty))
+                {
+                    problems.Add($"Core entry has an unresolved token '{token}' in its configuration " +
+                        $"(revitVersion '{RevitVersion}').");
+                }
+                foreach (var token in RevitVersionMap.FindUnresolvedTokens(expandedCore.AssemblyPath))
+                {
+                    problems.Add($"Core entry has an unresolved token '{token}' in its assemblyPath " +
                         $"(revitVersion '{RevitVersion}').");
                 }
             }

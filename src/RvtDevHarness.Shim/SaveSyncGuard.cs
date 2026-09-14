@@ -1,0 +1,201 @@
+using System;
+using Autodesk.Revit.DB.Events;
+using Autodesk.Revit.UI;
+
+namespace RvtDevHarness.Shim
+{
+    /// <summary>
+    /// Default-on protection against hot-loaded code (or anything else in the session) persisting work
+    /// to disk (design section 3). While <see cref="Active"/> is true the shim cancels the three
+    /// cancellable pre-events - <c>DocumentSaving</c>, <c>DocumentSavingAs</c> and
+    /// <c>DocumentSynchronizingWithCentral</c> - and logs the attempt with the document title.
+    ///
+    /// Like <see cref="TransactionGate"/>, the override is human-only: <see cref="Allow"/> and
+    /// <see cref="Restore"/> are reachable solely from the ribbon
+    /// (<see cref="AllowSaveAndSyncCommand"/>). There is deliberately no protocol op, request field or
+    /// environment switch that lifts it, so an LLM driving the CLI cannot disarm it.
+    ///
+    /// Event handlers run inside Revit's save pipeline: none of them may throw, so every handler body
+    /// is fully guarded and a logging failure is swallowed.
+    /// </summary>
+    public static class SaveSyncGuard
+    {
+        private static readonly object Gate = new object();
+
+        private static ControlledApplicationHolder? _attachedTo;
+
+        /// <summary>
+        /// Whether Save / SaveAs / Sync-to-Central are currently blocked. Starts true (armed). The flag
+        /// itself lives in the Revit-free <see cref="SaveSyncGuardState"/> so <see cref="RailSnapshot"/>
+        /// can read/restore it without dragging Revit into the unit tests.
+        /// </summary>
+        public static bool Active => SaveSyncGuardState.IsActive;
+
+        /// <summary>Lifts the guard for the rest of the session. Human-only (ribbon).</summary>
+        public static void Allow()
+        {
+            SaveSyncGuardState.Set(false);
+            SafeLog("SaveSyncGuard DISARMED by the ribbon: Save/SaveAs/SynchronizeWithCentral are now allowed.", null);
+        }
+
+        /// <summary>Re-arms the guard. Human-only (ribbon).</summary>
+        public static void Restore()
+        {
+            SaveSyncGuardState.Set(true);
+            SafeLog("SaveSyncGuard re-armed: Save/SaveAs/SynchronizeWithCentral are blocked again.", null);
+        }
+
+        /// <summary>
+        /// Subscribes the three pre-events on the session's ControlledApplication. Idempotent and
+        /// never throws - a failure here is logged and leaves the shim running (but unguarded, which
+        /// the log records explicitly).
+        /// </summary>
+        public static void Attach(UIControlledApplication application)
+        {
+            try
+            {
+                if (application == null)
+                {
+                    SafeLog("SaveSyncGuard.Attach called with a null UIControlledApplication; guard NOT attached.", null);
+                    return;
+                }
+
+                lock (Gate)
+                {
+                    if (_attachedTo != null)
+                    {
+                        SafeLog("SaveSyncGuard.Attach called again; already attached, ignoring.", null);
+                        return;
+                    }
+
+                    var controlled = application.ControlledApplication;
+                    if (controlled == null)
+                    {
+                        SafeLog("SaveSyncGuard.Attach found no ControlledApplication; guard NOT attached.", null);
+                        return;
+                    }
+
+                    controlled.DocumentSaving += OnDocumentSaving;
+                    controlled.DocumentSavingAs += OnDocumentSavingAs;
+                    controlled.DocumentSynchronizingWithCentral += OnDocumentSynchronizingWithCentral;
+                    _attachedTo = new ControlledApplicationHolder(controlled);
+
+                    SafeLog($"SaveSyncGuard attached (active={SaveSyncGuardState.IsActive}): Save/SaveAs/SynchronizeWithCentral pre-events subscribed.", null);
+                }
+            }
+            catch (Exception ex)
+            {
+                SafeLog("SaveSyncGuard.Attach failed; the session is running WITHOUT the save/sync guard.", ex);
+            }
+        }
+
+        /// <summary>Unsubscribes the three pre-events. Never throws.</summary>
+        public static void Detach(UIControlledApplication application)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    var holder = _attachedTo;
+                    if (holder == null)
+                    {
+                        return;
+                    }
+
+                    var controlled = holder.Application;
+                    controlled.DocumentSaving -= OnDocumentSaving;
+                    controlled.DocumentSavingAs -= OnDocumentSavingAs;
+                    controlled.DocumentSynchronizingWithCentral -= OnDocumentSynchronizingWithCentral;
+                    _attachedTo = null;
+
+                    SafeLog("SaveSyncGuard detached.", null);
+                }
+            }
+            catch (Exception ex)
+            {
+                SafeLog("SaveSyncGuard.Detach failed.", ex);
+            }
+        }
+
+        private static void OnDocumentSaving(object? sender, DocumentSavingEventArgs e)
+        {
+            Block(e, "Save", e?.Document?.Title);
+        }
+
+        private static void OnDocumentSavingAs(object? sender, DocumentSavingAsEventArgs e)
+        {
+            Block(e, "SaveAs", e?.Document?.Title);
+        }
+
+        private static void OnDocumentSynchronizingWithCentral(object? sender, DocumentSynchronizingWithCentralEventArgs e)
+        {
+            Block(e, "SynchronizeWithCentral", e?.Document?.Title);
+        }
+
+        /// <summary>
+        /// The single cancel decision. Revit documents these pre-events as cancellable EXCEPT when
+        /// raised during application close, so <c>Cancellable</c> is checked before <c>Cancel()</c>;
+        /// a non-cancellable occurrence is logged as an error because the operation will proceed.
+        /// Must never throw - it runs inside Revit's save pipeline.
+        /// </summary>
+        private static void Block(RevitAPIPreEventArgs? args, string operation, string? documentTitle)
+        {
+            try
+            {
+                if (!SaveSyncGuardState.IsActive || args == null)
+                {
+                    return;
+                }
+
+                var title = string.IsNullOrEmpty(documentTitle) ? "(unknown document)" : documentTitle;
+
+                if (args.Cancellable)
+                {
+                    args.Cancel();
+                    SafeLog($"SaveSyncGuard blocked {operation} of '{title}'", null);
+                }
+                else
+                {
+                    SafeLog(
+                        $"SaveSyncGuard could NOT block {operation} of '{title}': the event is not cancellable, so the operation proceeds.",
+                        null,
+                        isError: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                SafeLog($"SaveSyncGuard handler for {operation} failed.", ex, isError: true);
+            }
+        }
+
+        private static void SafeLog(string message, Exception? ex, bool isError = false)
+        {
+            try
+            {
+                if (ex != null || isError)
+                {
+                    ShimLog.Error(message, ex);
+                }
+                else
+                {
+                    ShimLog.Info(message);
+                }
+            }
+            catch
+            {
+                // Guard behaviour must never depend on logging succeeding.
+            }
+        }
+
+        /// <summary>Holds the ControlledApplication the handlers were subscribed on, so Detach unsubscribes from the same instance.</summary>
+        private sealed class ControlledApplicationHolder
+        {
+            public ControlledApplicationHolder(Autodesk.Revit.ApplicationServices.ControlledApplication application)
+            {
+                Application = application;
+            }
+
+            public Autodesk.Revit.ApplicationServices.ControlledApplication Application { get; }
+        }
+    }
+}

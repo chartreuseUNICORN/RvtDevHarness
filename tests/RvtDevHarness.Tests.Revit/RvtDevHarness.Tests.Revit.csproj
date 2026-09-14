@@ -53,8 +53,27 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderNet48.cs" Link="Shim\LoaderNet48.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderAlc.cs" Link="Shim\LoaderAlc.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\ImplLoader.cs" Link="Shim\ImplLoader.cs" />
+    <!-- LoaderNet48 now resolves RvtDevHarness.Protocol explicitly through this pure helper (so a
+         hot-loaded core unifies with the shim's already-loaded Protocol), so its source comes along. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ProtocolBinderLogic.cs" Link="Shim\ProtocolBinderLogic.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\CommandInvoker.cs" Link="Shim\CommandInvoker.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs" Link="Shim\ShimLog.cs" />
+    <!-- CommandInvoker is the single enforcement point for the transaction gate (design §2), so the
+         three Revit-free sources it now calls come along: the gate itself, the name-matched
+         [RvtDevHarness.HarnessQuery] detection that decides who is exempt from it, and the duck-typed
+         result serializer. Linked here for the same reason as everything above — the in-Revit tests
+         must exercise the CURRENT shim source, never a stale session-loaded copy. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\TransactionGate.cs" Link="Shim\TransactionGate.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessQueryDetection.cs" Link="Shim\HarnessQueryDetection.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ResultSerializer.cs" Link="Shim\ResultSerializer.cs" />
+    <!-- CommandInvoker also owns the query sandbox and the gate/guard tamper rail, so their sources
+         come along too. QuerySandbox.cs is the one Revit-USING file in this list (it opens the
+         always-rolled-back Transaction), which is fine here: this project references the Revit 2024
+         API above. RailSnapshot + SaveSyncGuardState are Revit-free and are ALSO link-compiled into
+         tests\RvtDevHarness.Tests.Unit, where the tamper behaviour is asserted without Revit. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\QuerySandbox.cs" Link="Shim\QuerySandbox.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\RailSnapshot.cs" Link="Shim\RailSnapshot.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs" Link="Shim\SaveSyncGuardState.cs" />
   </ItemGroup>
 
 </Project>

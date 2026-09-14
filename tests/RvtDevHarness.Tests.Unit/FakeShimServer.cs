@@ -31,6 +31,12 @@ namespace RvtDevHarness.Tests.Unit
 
         /// <summary>ack, then the connection is closed without a terminal message.</summary>
         Disconnect,
+
+        /// <summary>Immediate error{gate-closed} - no ack (the shim refuses before queuing any work).</summary>
+        GateClosed,
+
+        /// <summary>ack, then error{contract-mismatch} - the core was built against another Protocol contract.</summary>
+        ContractMismatch,
     }
 
     /// <summary>
@@ -144,6 +150,25 @@ namespace RvtDevHarness.Tests.Unit
 
                     case ShimServerBehavior.Disconnect:
                         WriteLine(writer, new AckResponse { Id = id }.Encode());
+                        break;
+
+                    case ShimServerBehavior.GateClosed:
+                        WriteLine(writer, new ErrorResponse
+                        {
+                            Id = id,
+                            Code = ErrorCodes.GateClosed,
+                            Message = "Transaction gate is closed: 'My.Namespace.HelloCommand' is not marked [RvtDevHarness.HarnessQuery]",
+                        }.Encode());
+                        break;
+
+                    case ShimServerBehavior.ContractMismatch:
+                        WriteLine(writer, new AckResponse { Id = id }.Encode());
+                        WriteLine(writer, new ErrorResponse
+                        {
+                            Id = id,
+                            Code = ErrorCodes.ContractMismatch,
+                            Message = "core built against contract v2, shim has v1 — reinstall shim",
+                        }.Encode());
                         break;
                 }
             }

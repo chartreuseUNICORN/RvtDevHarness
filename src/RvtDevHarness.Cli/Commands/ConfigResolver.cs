@@ -20,7 +20,8 @@ namespace RvtDevHarness.Cli.Commands
     /// <summary>
     /// Resolves a hotreload.json command entry from a name (or the config's <c>lastRun</c> default) to
     /// absolute assembly/project paths. Shared by <c>build</c> and <c>reload-run</c>, which both need the
-    /// build inputs (project + configuration) the plain <c>run</c> path does not.
+    /// build inputs (project + configuration) the plain <c>run</c> path does not. <see cref="ResolveCore"/>
+    /// does the same for the optional top-level <c>core</c> entry, which is deliberately NOT a command.
     /// </summary>
     internal static class ConfigResolver
     {
@@ -38,23 +39,10 @@ namespace RvtDevHarness.Cli.Commands
         {
             exitCode = ExitCodes.Ok;
 
-            var configPath = HotReloadConfig.FindConfig(env.WorkingDirectory);
-            if (configPath == null)
+            var config = LoadConfig(env, out var configPath, out var loadExit);
+            if (config == null)
             {
-                env.Error.WriteLine("No hotreload.json found (searched from the current directory upward).");
-                exitCode = ExitCodes.UsageOrConfig;
-                return null;
-            }
-
-            HotReloadConfig config;
-            try
-            {
-                config = HotReloadConfig.Load(configPath);
-            }
-            catch (Exception ex) when (ex is FormatException || ex is IOException)
-            {
-                env.Error.WriteLine($"Failed to load '{configPath}': {ex.Message}");
-                exitCode = ExitCodes.UsageOrConfig;
+                exitCode = loadExit;
                 return null;
             }
 
@@ -74,6 +62,87 @@ namespace RvtDevHarness.Cli.Commands
                 return null;
             }
 
+            return ExpandAndValidate(
+                configPath!, config, effectiveName!, entry, isCore: false, flagVersion, session, env, out exitCode);
+        }
+
+        /// <summary>
+        /// Resolves the config's optional top-level <c>core</c> entry — and ONLY that entry. It never falls
+        /// back to <c>lastRun</c> or to any named command: the harness core is not a dev command, and
+        /// silently reloading someone's impl as a core would be both wrong and dangerous.
+        ///
+        /// Returns a <see cref="ResolvedEntry"/> named <c>core</c> on success; null with
+        /// <paramref name="exitCode"/> == <see cref="ExitCodes.Ok"/> when the config loads fine but has no
+        /// <c>core</c> entry (the normal case — a consumer repo uses the installed default core, and the
+        /// caller reports that); null with a non-zero <paramref name="exitCode"/> (after writing an error)
+        /// when the config is missing/unloadable or the core entry's tokens cannot be expanded.
+        /// </summary>
+        public static ResolvedEntry? ResolveCore(
+            string? flagVersion, DiscoveredSession? session, CliEnvironment env, out int exitCode)
+        {
+            exitCode = ExitCodes.Ok;
+
+            var config = LoadConfig(env, out var configPath, out var loadExit);
+            if (config == null)
+            {
+                exitCode = loadExit;
+                return null;
+            }
+
+            if (config.Core == null)
+            {
+                return null;
+            }
+
+            return ExpandAndValidate(
+                configPath!, config, "core", config.Core, isCore: true, flagVersion, session, env, out exitCode);
+        }
+
+        /// <summary>Finds and loads hotreload.json; null (error written, non-zero exit) when that fails.</summary>
+        private static HotReloadConfig? LoadConfig(CliEnvironment env, out string? configPath, out int exitCode)
+        {
+            exitCode = ExitCodes.Ok;
+
+            configPath = HotReloadConfig.FindConfig(env.WorkingDirectory);
+            if (configPath == null)
+            {
+                env.Error.WriteLine("No hotreload.json found (searched from the current directory upward).");
+                exitCode = ExitCodes.UsageOrConfig;
+                return null;
+            }
+
+            try
+            {
+                return HotReloadConfig.Load(configPath);
+            }
+            catch (Exception ex) when (ex is FormatException || ex is IOException)
+            {
+                env.Error.WriteLine($"Failed to load '{configPath}': {ex.Message}");
+                exitCode = ExitCodes.UsageOrConfig;
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Computes the effective Revit version, expands <paramref name="entry"/>'s tokens against it, and
+        /// resolves its assembly/project paths against the config directory.
+        /// </summary>
+        private static ResolvedEntry? ExpandAndValidate(
+            string configPath,
+            HotReloadConfig config,
+            string effectiveName,
+            CommandEntry entry,
+            bool isCore,
+            string? flagVersion,
+            DiscoveredSession? session,
+            CliEnvironment env,
+            out int exitCode)
+        {
+            exitCode = ExitCodes.Ok;
+
+            var described = isCore ? "the core entry" : $"command '{effectiveName}'";
+            var prefix = isCore ? "Core entry" : $"Command '{effectiveName}'";
+
             var effectiveVersion = RunPlumbing.EffectiveVersion(flagVersion, session?.Stamp?.RevitVersion, config.RevitVersion);
 
             // The effective version must be a supported Revit year we can map to a TFM, else {tfm}/{rv} cannot expand.
@@ -84,7 +153,7 @@ namespace RvtDevHarness.Cli.Commands
             catch (ArgumentException)
             {
                 env.Error.WriteLine(
-                    $"Cannot resolve command '{effectiveName}': Revit version '{effectiveVersion}' is not a supported " +
+                    $"Cannot resolve {described}: Revit version '{effectiveVersion}' is not a supported " +
                     $"Revit year ({RevitVersionMap.MinSupportedYear}-{RevitVersionMap.MaxSupportedYear}) — set " +
                     "'revitVersion' in hotreload.json, or pass --revit-version <YYYY>.");
                 exitCode = ExitCodes.UsageOrConfig;
@@ -99,7 +168,7 @@ namespace RvtDevHarness.Cli.Commands
             if (unresolved.Count > 0)
             {
                 env.Error.WriteLine(
-                    $"Command '{effectiveName}' has unresolved token(s) for Revit {effectiveVersion}: " +
+                    $"{prefix} has unresolved token(s) for Revit {effectiveVersion}: " +
                     $"{string.Join(", ", unresolved)}.");
                 exitCode = ExitCodes.UsageOrConfig;
                 return null;
@@ -108,7 +177,7 @@ namespace RvtDevHarness.Cli.Commands
             return new ResolvedEntry
             {
                 ConfigPath = configPath,
-                Name = effectiveName!,
+                Name = effectiveName,
                 Entry = expanded,
                 ResolvedAssemblyPath = HotReloadConfig.ResolvePath(configPath, expanded.AssemblyPath),
                 ResolvedProjectPath = string.IsNullOrEmpty(expanded.Project)

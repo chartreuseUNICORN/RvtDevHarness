@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using RvtDevHarness.Protocol;
@@ -56,20 +57,47 @@ namespace RvtDevHarness.Cli.Commands
                 }
             }
 
+            // The gate/guard are live shim state, so they can only come from a round trip. Probe the
+            // selected session's HTTP listener (short timeout - status must stay fast and never hang) and
+            // treat any failure as informational: discovery alone decides the exit code.
+            var probe = ProbeGate(env, result.Session);
+
             if (jsonOutput)
             {
-                WriteJson(env, result, configPath, configProblems);
+                WriteJson(env, result, configPath, configProblems, probe);
             }
             else
             {
-                WriteHuman(env, result, configPath, configProblems);
+                WriteHuman(env, result, configPath, configProblems, probe);
             }
 
             // Config problems alone never change the exit code - only discovery does.
             return result.ExitCode;
         }
 
-        private static void WriteHuman(CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems)
+        /// <summary>The outcome of the optional gate/guard HTTP probe: a ping result, a problem, or neither.</summary>
+        private sealed class GateProbe
+        {
+            public PingResultResponse? Ping { get; set; }
+            public string? Problem { get; set; }
+        }
+
+        private static readonly TimeSpan PingTimeout = TimeSpan.FromSeconds(2);
+
+        private static GateProbe ProbeGate(CliEnvironment env, DiscoveredSession? session)
+        {
+            var port = session?.Stamp?.HttpPort ?? 0;
+            if (port <= 0)
+            {
+                return new GateProbe();
+            }
+
+            var ping = env.HttpTransport.Ping(port, PingTimeout, out var problem);
+            return new GateProbe { Ping = ping, Problem = ping == null ? problem : null };
+        }
+
+        private static void WriteHuman(
+            CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems, GateProbe probe)
         {
             env.Out.WriteLine($"Revit sessions with a shim pipe: {result.Candidates.Count}");
             foreach (var candidate in result.Candidates)
@@ -84,6 +112,18 @@ namespace RvtDevHarness.Cli.Commands
             else
             {
                 env.Out.WriteLine("Selected session: (none)");
+            }
+
+            if (probe.Ping != null)
+            {
+                env.Out.WriteLine(
+                    $"Gate: {(probe.Ping.GateOpen ? "OPEN" : "CLOSED")}   " +
+                    $"Save/Sync guard: {(probe.Ping.SaveGuardActive ? "ON" : "OFF")}");
+                WriteCore(env, probe.Ping);
+            }
+            else if (probe.Problem != null)
+            {
+                env.Out.WriteLine($"HTTP ping failed: {probe.Problem}");
             }
 
             env.Out.WriteLine($"Status: {result.Message}");
@@ -107,6 +147,54 @@ namespace RvtDevHarness.Cli.Commands
             }
         }
 
+        /// <summary>
+        /// Reports the live harness-core state from the ping: which core assembly is loaded, its stamp and
+        /// contract version, the ALC-leak count (a non-zero count means an old core is still pinned — stale
+        /// code, not just memory), and the core's own status bag one entry per line.
+        /// </summary>
+        private static void WriteCore(CliEnvironment env, PingResultResponse ping)
+        {
+            if (!ping.CoreLoaded)
+            {
+                env.Out.WriteLine("Core: none (run rvtharness reload-core)");
+                return;
+            }
+
+            env.Out.WriteLine(
+                $"Core: loaded  {ping.CoreAssembly}  stamp {ping.CoreStamp}  " +
+                $"contract v{ping.CoreContractVersion}  alcLeaks {ping.CoreAlcLeaks}");
+
+            if (ping.CoreStatus == null)
+            {
+                return;
+            }
+
+            foreach (var kvp in ping.CoreStatus)
+            {
+                env.Out.WriteLine($"  {kvp.Key}: {FormatStatusValue(kvp.Value)}");
+            }
+        }
+
+        /// <summary>Scalars print bare; anything nested goes back through the codec so it stays readable.</summary>
+        private static string FormatStatusValue(object? value)
+        {
+            switch (value)
+            {
+                case null:
+                    return "null";
+                case string s:
+                    return s;
+                case bool b:
+                    return b ? "true" : "false";
+                case long l:
+                    return l.ToString(CultureInfo.InvariantCulture);
+                case double d:
+                    return d.ToString(CultureInfo.InvariantCulture);
+                default:
+                    return JsonCodec.Serialize(value);
+            }
+        }
+
         private static string DescribeSession(DiscoveredSession session)
         {
             var stamp = session.Stamp;
@@ -115,13 +203,34 @@ namespace RvtDevHarness.Cli.Commands
                 return $"pid {session.Pid} (no session stamp)";
             }
             return $"pid {session.Pid}, Revit {stamp.RevitVersion}, shim {stamp.ShimVersion}, " +
-                $"canConstructCommandData={stamp.CanConstructCommandData}";
+                $"canConstructCommandData={stamp.CanConstructCommandData}, " +
+                $"http={(stamp.HttpPort > 0 ? stamp.HttpPort.ToString(CultureInfo.InvariantCulture) : "none")}";
         }
 
-        private static void WriteJson(CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems)
+        private static void WriteJson(
+            CliEnvironment env, DiscoveryResult result, string? configPath, IReadOnlyList<string> configProblems, GateProbe probe)
         {
             var sessions = result.Candidates.Select(SessionToJson).ToList<object?>();
-            object? selected = result.Session != null ? SessionToJson(result.Session) : null;
+            Dictionary<string, object?>? selected = result.Session != null ? SessionToJson(result.Session) : null;
+
+            if (selected != null)
+            {
+                if (probe.Ping != null)
+                {
+                    selected["gateOpen"] = probe.Ping.GateOpen;
+                    selected["saveGuardActive"] = probe.Ping.SaveGuardActive;
+                    selected["coreLoaded"] = probe.Ping.CoreLoaded;
+                    selected["coreAssembly"] = probe.Ping.CoreAssembly;
+                    selected["coreStamp"] = probe.Ping.CoreStamp;
+                    selected["coreContractVersion"] = probe.Ping.CoreContractVersion;
+                    selected["coreAlcLeaks"] = probe.Ping.CoreAlcLeaks;
+                    selected["coreStatus"] = probe.Ping.CoreStatus;
+                }
+                else if (probe.Problem != null)
+                {
+                    selected["httpPingProblem"] = probe.Problem;
+                }
+            }
 
             var obj = new Dictionary<string, object?>
             {
@@ -145,6 +254,7 @@ namespace RvtDevHarness.Cli.Commands
                 ["shimVersion"] = session.Stamp?.ShimVersion,
                 ["shimHash"] = session.Stamp?.ShimHash,
                 ["canConstructCommandData"] = session.Stamp?.CanConstructCommandData,
+                ["httpPort"] = session.Stamp != null ? (object?)(long)session.Stamp.HttpPort : null,
             };
         }
     }

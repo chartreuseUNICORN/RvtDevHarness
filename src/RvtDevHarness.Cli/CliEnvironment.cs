@@ -139,6 +139,10 @@ namespace RvtDevHarness.Cli
 
         /// <summary>External-process runner for <c>build</c>/<c>reload-run</c>. Defaults to the real runner; tests override it.</summary>
         public IProcessRunner ProcessRunner { get; set; } = new ProcessRunner();
+
+        /// <summary>Transport to the shim's loopback HTTP listener (<c>query</c>/<c>eval</c>, <c>status</c>'s
+        /// gate/guard probe). Defaults to the real HTTP client; tests override it.</summary>
+        public IHttpTransport HttpTransport { get; set; } = new HttpTransport();
         public TextWriter Out { get; }
         public TextWriter Error { get; }
         public string WorkingDirectory { get; }
