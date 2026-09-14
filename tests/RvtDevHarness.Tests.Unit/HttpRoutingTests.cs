@@ -117,6 +117,57 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(HttpRouting.OpForPost(path), Is.Null);
         }
 
+        /// <summary>
+        /// Regression (live-verified 2026-09-14): <c>rvtharness preview --clear</c> answered
+        /// "malformed request: expected a run/query/eval request" (exit 1) and the pending change set
+        /// stayed awaiting-human. The CLI posts a run-SHAPED body whose op is "preview-clear", but
+        /// <c>PipeRequest.Parse</c> dispatches on the op, and a clear carries no payload by design — so
+        /// it comes back as a BARE <see cref="PipeRequest"/>. The transport's blanket
+        /// "parsed as RunRequest" shape check then 400'd the route before the core (which has always
+        /// handled a clear correctly) ever saw it. The exemption is a shape rule, not a permission.
+        /// </summary>
+        [Test]
+        public void RequiresRunPayload_ExemptsTheClearBodyTheCliPosts()
+        {
+            var body = new RunRequest
+            {
+                Id = "abcd1234",
+                Op = Ops.PreviewClear,
+                AssemblyPath = string.Empty,
+                FullClassName = string.Empty,
+                TimeoutMs = 30000,
+            }.Encode();
+
+            var op = HttpRouting.OpForPost("/preview/clear");
+            var parsed = PipeRequest.Parse(body);
+
+            Assert.That(op, Is.EqualTo(Ops.PreviewClear));
+            Assert.That(parsed, Is.Not.InstanceOf<RunRequest>(), "a clear parses bare by design: " + body);
+            Assert.That(
+                HttpRouting.RequiresRunPayload(op),
+                Is.False,
+                "so the transport must not demand a run-shaped payload for this route");
+        }
+
+        /// <summary>
+        /// The exemption is exactly one op wide. Everything else - including an unrecognised op, which
+        /// <see cref="HttpRouting.OpForPost"/> never dispatches anyway - keeps the payload check, so a
+        /// route added later is shape-checked until it deliberately opts out.
+        /// </summary>
+        [TestCase(Ops.Run)]
+        [TestCase(Ops.Query)]
+        [TestCase(Ops.Eval)]
+        [TestCase(Ops.CoreReload)]
+        [TestCase(Ops.Preview)]
+        [TestCase(Ops.Ping)]
+        [TestCase("preview-Clear")]
+        [TestCase("")]
+        [TestCase(null)]
+        public void RequiresRunPayload_HoldsForEveryOtherOp(string? op)
+        {
+            Assert.That(HttpRouting.RequiresRunPayload(op), Is.True);
+        }
+
         [TestCase("/ping")]
         [TestCase("/ping/")]
         public void IsPing_MatchesGetPing(string path)

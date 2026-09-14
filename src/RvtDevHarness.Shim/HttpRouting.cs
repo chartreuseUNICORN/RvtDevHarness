@@ -64,6 +64,21 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>
+        /// Whether a POST dispatched as <paramref name="op"/> must carry a run-shaped payload — an
+        /// assembly path and a class name, i.e. something <c>PipeRequest.Parse</c> hands back as a
+        /// <c>RunRequest</c>. Every dispatch route does except <see cref="Ops.PreviewClear"/>, which by
+        /// design carries nothing beyond the base request fields (it builds nothing and loads nothing),
+        /// so <c>Parse</c> returns a bare <c>PipeRequest</c> for it and the transport's shape check must
+        /// not reject that.
+        ///
+        /// This is a SHAPE check, never a permission: the op that skips it reaches nothing but the
+        /// kernel's clear-pending-change path, which loads no assembly and runs no impl code. Anything
+        /// unrecognised answers true, so a route added later is payload-checked until it opts out here.
+        /// </summary>
+        public static bool RequiresRunPayload(string? op) =>
+            !string.Equals(op, Ops.PreviewClear, StringComparison.Ordinal);
+
         /// <summary>True for <c>GET /ping</c> (and <c>GET /ping/</c>) only.</summary>
         public static bool IsPing(string method, string absolutePath) =>
             string.Equals(method, "GET", StringComparison.Ordinal) &&

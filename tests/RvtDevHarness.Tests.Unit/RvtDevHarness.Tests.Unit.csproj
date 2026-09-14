@@ -90,6 +90,13 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs">
       <Link>Linked\PreviewMeshBuilder.cs</Link>
     </Compile>
+    <!-- Same link-compile pattern: PreviewGeometryPolicy is the Revit-free half of the "what may the
+         overlay draw" decision - the category exclusion (non-model, room-like, unnamed) and the
+         before/after geometry comparison that keeps side-effect modifications out of the mesh.
+         ChangeSetCapture feeds it plain strings, longs and doubles, so the rules are dogfooded here. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs">
+      <Link>Linked\PreviewGeometryPolicy.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
@@ -155,6 +162,13 @@
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs">
       <Link>Linked\PreviewOverlayStore.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern again for the overlay's live style override. PreviewOverlayServer.cs
+         itself cannot be linked (it is all Revit DirectContext3D types), but the file parsing, clamping
+         and fallback rules that decide what the overlay looks like are Revit-free and split out here on
+         purpose, so a human hand-editing preview-overlay.json mid-session is dogfooded from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStyle.cs">
+      <Link>Linked\PreviewOverlayStyle.cs</Link>
     </Compile>
   </ItemGroup>
 

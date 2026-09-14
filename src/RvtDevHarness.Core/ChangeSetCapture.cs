@@ -25,6 +25,13 @@ namespace RvtDevHarness.Core
     /// The kernel keeps that result for as long as the change set is pending, and a retained Revit
     /// object would both outlive the document state it came from and pin the core's load context.</item>
     /// </list>
+    ///
+    /// Geometry is accumulated PER ELEMENT and only folded into the overlay mesh in
+    /// <see cref="Result"/>, once <see cref="CaptureBefore"/> has had its say. That is what lets the
+    /// overlay drop the side-effect modifications Revit reports around a real edit — the bounded
+    /// Spaces, their tags, the connected equipment, the schedule, "System Data" — instead of drawing
+    /// a one-wall change as a floor of phantom volumes. <see cref="PreviewGeometryPolicy"/> holds the
+    /// two rules; this type only feeds it.
     /// </summary>
     public sealed class ChangeSetCapture : IPreviewCapturer
     {
@@ -40,17 +47,69 @@ namespace RvtDevHarness.Core
         /// <summary>Hard cap on the per-element identity list carried on the wire.</summary>
         internal const int MaxListedElements = 200;
 
-        private readonly List<Dictionary<string, object?>> _elements = new List<Dictionary<string, object?>>();
+        /// <summary>
+        /// The room-like built-in categories, read from the live enum. The policy carries the same
+        /// three as Revit-free numbers so the rule is unit-tested; this array is the belt to that
+        /// braces, because the local API reference records the BuiltInCategory members but not their
+        /// numeric values. Either source excluding a category is enough to keep it out of the mesh.
+        /// </summary>
+        private static readonly long[] RoomLikeCategoryIds =
+        {
+            (long)(int)BuiltInCategory.OST_Rooms,
+            (long)(int)BuiltInCategory.OST_MEPSpaces,
+            (long)(int)BuiltInCategory.OST_Areas,
+        };
+
+        private readonly List<Captured> _captured = new List<Captured>();
         private readonly List<string> _captureErrors = new List<string>();
-        private readonly List<double[]> _boxes = new List<double[]>();
-        private readonly PreviewMeshBuilder _total = new PreviewMeshBuilder();
         private readonly Stopwatch _clock = new Stopwatch();
 
         private long _added;
         private long _modified;
         private long _deleted;
         private List<string> _transactionNames = new List<string>();
-        private string _overlay = PreviewOverlayModes.None;
+        private bool _skipped;
+
+        /// <summary>
+        /// One touched element: its wire identity record plus whatever geometry was captured for it.
+        /// Nothing Revit-shaped is retained — the mesh builder holds floats, the boxes hold doubles.
+        /// </summary>
+        private sealed class Captured
+        {
+            public long Id;
+            public string Kind = string.Empty;
+            public string? Category;
+            public string? Name;
+            public string? TypeName;
+
+            /// <summary>Real triangles for this element, or null when none were kept.</summary>
+            public PreviewMeshBuilder? Mesh;
+
+            /// <summary>Model-extent box as [minX,minY,minZ,maxX,maxY,maxZ] in the proposed state.</summary>
+            public double[]? Box;
+
+            /// <summary>True when only the box is drawable (unreadable or over the per-element budget).</summary>
+            public bool Coarse;
+
+            /// <summary>Set when the category rule refused the element outright.</summary>
+            public bool ExcludedCategory;
+
+            /// <summary>Set when the before/after comparison found no geometric difference.</summary>
+            public bool Unchanged;
+
+            /// <summary>Triangles the proposed state produced, before any budget fallback.</summary>
+            public int AfterTriangles;
+
+            /// <summary>True for records that never carried geometry by design (deleted, before-state).</summary>
+            public bool IdentityOnly;
+
+            /// <summary>Whether this element has geometry the overlay could draw.</summary>
+            public bool HasGeometry =>
+                !IdentityOnly && !ExcludedCategory && (Coarse ? Box != null : Mesh != null && !Mesh.IsEmpty);
+
+            /// <summary>Whether the overlay should actually draw it.</summary>
+            public bool Draw => HasGeometry && !Unchanged;
+        }
 
         /// <inheritdoc />
         public void CaptureAfter(object document, PreviewChangeIds ids)
@@ -83,7 +142,7 @@ namespace RvtDevHarness.Core
                 // triangles, eventually".
                 if (after.Count > MaxElements)
                 {
-                    _overlay = PreviewOverlayModes.Skipped;
+                    _skipped = true;
                     RecordIdentitiesOnly(doc, ids.Added, "added");
                     RecordIdentitiesOnly(doc, ids.Modified, "modified");
                     return;
@@ -91,22 +150,6 @@ namespace RvtDevHarness.Core
 
                 CaptureGeometry(doc, ids.Added, "added");
                 CaptureGeometry(doc, ids.Modified, "modified");
-
-                if (_total.IsEmpty)
-                {
-                    _overlay = PreviewOverlayModes.None;
-                }
-                else if (_total.TriangleCount > MaxTrianglesTotal)
-                {
-                    // Over the total budget: throw away the real geometry and redraw the whole change
-                    // set as boxes. Rebuilding is cheaper than tracking per-element spans, and 12
-                    // triangles per element can never breach the budget again.
-                    _overlay = PreviewOverlayModes.BboxOnly;
-                }
-                else
-                {
-                    _overlay = PreviewOverlayModes.Drawn;
-                }
             }
             catch (Exception ex)
             {
@@ -137,8 +180,12 @@ namespace RvtDevHarness.Core
                     return;
                 }
 
-                // Identity only, and no geometry by design: v1 draws the proposed state, and reports
-                // what would be deleted or changed-from in the textual summary (plan delta 1).
+                // Geometry from the original state is measured, never kept: v1 draws the proposed
+                // state only, and reports what would be deleted or changed-from in the textual
+                // summary (plan delta 1). The measurement is what tells a real move apart from the
+                // parameter-only side effects Revit reports alongside it.
+                CompareModifiedGeometry(doc, ids.Modified);
+
                 RecordIdentitiesOnly(doc, ids.Deleted, "deleted");
                 RecordIdentitiesOnly(doc, ids.Modified, "modified-before");
             }
@@ -157,10 +204,32 @@ namespace RvtDevHarness.Core
         {
             get
             {
-                var mesh = BuildMesh();
-                var overlay = mesh?.OverlayMode ?? (_overlay == PreviewOverlayModes.Skipped
-                    ? PreviewOverlayModes.Skipped
-                    : PreviewOverlayModes.None);
+                var drawn = new List<Captured>();
+                if (!_skipped)
+                {
+                    foreach (var item in _captured)
+                    {
+                        if (item.Draw)
+                        {
+                            drawn.Add(item);
+                        }
+                    }
+                }
+
+                var mesh = BuildMesh(drawn, out var boxOnly);
+                var overlay = mesh?.OverlayMode
+                    ?? (_skipped ? PreviewOverlayModes.Skipped : PreviewOverlayModes.None);
+
+                var elements = new List<Dictionary<string, object?>>();
+                foreach (var item in _captured)
+                {
+                    if (elements.Count >= MaxListedElements)
+                    {
+                        break;
+                    }
+
+                    elements.Add(ToRecord(item, mesh != null && drawn.Contains(item), boxOnly));
+                }
 
                 var summary = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -170,7 +239,8 @@ namespace RvtDevHarness.Core
                     ["transactionNames"] = _transactionNames,
                     ["overlay"] = overlay,
                     ["triangles"] = (long)(mesh?.TriangleCount ?? 0),
-                    ["elements"] = _elements,
+                    ["drawnElements"] = (long)(mesh == null ? 0 : drawn.Count),
+                    ["elements"] = elements,
                     ["captureErrors"] = _captureErrors,
                     ["captureMs"] = _clock.ElapsedMilliseconds,
                 };
@@ -180,36 +250,70 @@ namespace RvtDevHarness.Core
         }
 
         /// <summary>
-        /// Produces the overlay mesh for the mode the budgets landed on: nothing when the overlay was
-        /// skipped or empty, the accumulated triangles when it was drawn, and a fresh box-only mesh
-        /// rebuilt from the per-element bounding boxes when the total budget was breached.
+        /// Folds the elements that survived both rules into one mesh: their real triangles where they
+        /// have them, their boxes where they do not. If the assembled total breaches the change-set
+        /// budget the whole thing is rebuilt from boxes — cheaper than tracking per-element spans,
+        /// and 12 triangles per element can never breach the budget again.
         /// </summary>
-        private PreviewMesh? BuildMesh()
+        private PreviewMesh? BuildMesh(List<Captured> drawn, out bool boxOnly)
         {
-            if (_overlay == PreviewOverlayModes.Skipped)
+            boxOnly = false;
+
+            if (_skipped || drawn.Count == 0)
             {
                 return null;
             }
 
-            if (_overlay == PreviewOverlayModes.BboxOnly)
+            var total = new PreviewMeshBuilder();
+            foreach (var item in drawn)
             {
-                var boxes = new PreviewMeshBuilder();
-                foreach (var box in _boxes)
+                try
                 {
-                    try
+                    if (!item.Coarse && item.Mesh != null && !item.Mesh.IsEmpty)
                     {
-                        boxes.AddBox(new[] { box[0], box[1], box[2] }, new[] { box[3], box[4], box[5] });
+                        total.Append(item.Mesh);
                     }
-                    catch (Exception ex)
+                    else if (item.Box != null)
                     {
-                        Note("bbox fallback failed: " + ex.Message);
+                        AddBox(total, item.Box);
                     }
                 }
-
-                return boxes.IsEmpty ? null : boxes.ToMesh(PreviewOverlayModes.BboxOnly);
+                catch (Exception ex)
+                {
+                    Note("element " + Id(item.Id) + ": mesh assembly failed: " + ex.Message);
+                }
             }
 
-            return _total.IsEmpty ? null : _total.ToMesh(PreviewOverlayModes.Drawn);
+            if (total.TriangleCount <= MaxTrianglesTotal)
+            {
+                return total.IsEmpty ? null : total.ToMesh(PreviewOverlayModes.Drawn);
+            }
+
+            boxOnly = true;
+            var boxes = new PreviewMeshBuilder();
+            foreach (var item in drawn)
+            {
+                if (item.Box == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    AddBox(boxes, item.Box);
+                }
+                catch (Exception ex)
+                {
+                    Note("bbox fallback failed: " + ex.Message);
+                }
+            }
+
+            return boxes.IsEmpty ? null : boxes.ToMesh(PreviewOverlayModes.BboxOnly);
+        }
+
+        private static void AddBox(PreviewMeshBuilder builder, double[] box)
+        {
+            builder.AddBox(new[] { box[0], box[1], box[2] }, new[] { box[3], box[4], box[5] });
         }
 
         private void CaptureGeometry(Document doc, long[]? ids, string kind)
@@ -221,28 +325,25 @@ namespace RvtDevHarness.Core
 
             foreach (var raw in ids)
             {
-                Element? element = null;
-                try
-                {
-                    element = doc.GetElement(new ElementId(raw));
-                }
-                catch (Exception ex)
-                {
-                    Note("element " + Id(raw) + ": GetElement failed: " + ex.Message);
-                }
-
+                var element = Find(doc, raw);
                 if (element == null)
                 {
                     continue;
                 }
 
-                var box = ReadBoundingBox(element, raw);
-                if (box != null)
+                var item = NewCaptured(element, raw, kind);
+
+                if (IsExcluded(element, raw, item.Category))
                 {
-                    _boxes.Add(box);
+                    // Annotation, internal bookkeeping ("System Data"), analytical, or a
+                    // Room/Space/Area volume: identity is still reported, geometry never is.
+                    item.ExcludedCategory = true;
+                    _captured.Add(item);
+                    continue;
                 }
 
-                var coarse = false;
+                item.Box = ReadBoundingBox(element, raw);
+
                 var perElement = new PreviewMeshBuilder();
                 var read = TryTriangulate(element, raw, perElement);
 
@@ -250,25 +351,71 @@ namespace RvtDevHarness.Core
                 {
                     // Either the geometry could not be read at all or it is too heavy to draw: the box
                     // still tells the human WHERE the change lands, which is most of the value.
-                    if (box != null)
-                    {
-                        coarse = true;
-                        try
-                        {
-                            _total.AddBox(new[] { box[0], box[1], box[2] }, new[] { box[3], box[4], box[5] });
-                        }
-                        catch (Exception ex)
-                        {
-                            Note("element " + Id(raw) + ": bbox fallback failed: " + ex.Message);
-                        }
-                    }
+                    item.Coarse = item.Box != null;
+                    item.AfterTriangles = perElement.TriangleCount;
                 }
                 else
                 {
-                    _total.Append(perElement);
+                    item.Mesh = perElement;
+                    item.AfterTriangles = perElement.TriangleCount;
                 }
 
-                Record(element, raw, kind, coarse);
+                _captured.Add(item);
+            }
+        }
+
+        /// <summary>
+        /// Re-measures every modified element that came back with drawable geometry, now that the
+        /// group has been rolled back and the document shows the original state. An element whose box
+        /// and triangle count are unchanged was a parameter-only side effect of the real edit and is
+        /// dropped from the overlay (design §4).
+        /// </summary>
+        private void CompareModifiedGeometry(Document doc, long[]? modified)
+        {
+            if (modified == null || _skipped)
+            {
+                return;
+            }
+
+            foreach (var raw in modified)
+            {
+                Captured? item = null;
+                foreach (var candidate in _captured)
+                {
+                    if (candidate.Id == raw && !candidate.IdentityOnly && candidate.Kind == "modified")
+                    {
+                        item = candidate;
+                        break;
+                    }
+                }
+
+                // No after-record with geometry — an excluded category, an unreadable element, or
+                // CaptureBefore running without CaptureAfter. Nothing to compare; nothing to draw.
+                if (item == null || !item.HasGeometry)
+                {
+                    continue;
+                }
+
+                var element = Find(doc, raw);
+                if (element == null)
+                {
+                    continue;
+                }
+
+                var beforeBox = ReadBoundingBox(element, raw);
+
+                // Counting only: the original state's triangles are measured and thrown away, since
+                // v1 draws the proposed state alone.
+                var scratch = new PreviewMeshBuilder();
+                TryTriangulate(element, raw, scratch);
+                var beforeTriangles = scratch.TriangleCount;
+
+                var changed = PreviewGeometryPolicy.GeometryChanged(
+                    Min(beforeBox), Max(beforeBox),
+                    Min(item.Box), Max(item.Box),
+                    beforeTriangles, item.AfterTriangles);
+
+                item.Unchanged = !changed;
             }
         }
 
@@ -281,20 +428,104 @@ namespace RvtDevHarness.Core
 
             foreach (var raw in ids)
             {
-                Element? element = null;
+                var element = Find(doc, raw);
+                if (element != null)
+                {
+                    var item = NewCaptured(element, raw, kind);
+                    item.IdentityOnly = true;
+                    _captured.Add(item);
+                }
+            }
+        }
+
+        private Element? Find(Document doc, long raw)
+        {
+            try
+            {
+                return doc.GetElement(new ElementId(raw));
+            }
+            catch (Exception ex)
+            {
+                Note("element " + Id(raw) + ": GetElement failed: " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Asks <see cref="PreviewGeometryPolicy"/> whether this element's category may be drawn,
+        /// translating the Revit <c>Category</c> into the plain arguments the policy takes. A
+        /// category that cannot be read at all is excluded: a preview that draws too little is a
+        /// cosmetic miss, one that draws phantom volumes is the bug the policy exists to stop.
+        /// </summary>
+        private bool IsExcluded(Element element, long raw, string? categoryName)
+        {
+            try
+            {
+                var category = element.Category;
+                if (category == null)
+                {
+                    return true;
+                }
+
+                long? builtIn = null;
                 try
                 {
-                    element = doc.GetElement(new ElementId(raw));
+                    builtIn = category.Id?.Value;
                 }
                 catch (Exception ex)
                 {
-                    Note("element " + Id(raw) + ": GetElement failed: " + ex.Message);
+                    Note("element " + Id(raw) + ": category id failed: " + ex.Message);
                 }
 
-                if (element != null)
+                if (builtIn.HasValue)
                 {
-                    Record(element, raw, kind, false);
+                    foreach (var roomLike in RoomLikeCategoryIds)
+                    {
+                        if (builtIn.Value == roomLike)
+                        {
+                            return true;
+                        }
+                    }
                 }
+
+                int? ordinal = null;
+                try
+                {
+                    ordinal = Ordinal(category.CategoryType);
+                }
+                catch (Exception ex)
+                {
+                    Note("element " + Id(raw) + ": category type failed: " + ex.Message);
+                }
+
+                return PreviewGeometryPolicy.IsExcludedCategory(categoryName, builtIn, ordinal);
+            }
+            catch (Exception ex)
+            {
+                Note("element " + Id(raw) + ": category rule failed: " + ex.Message);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Maps the live CategoryType onto the policy's own ordinals with an explicit switch rather
+        /// than a cast: the local API reference does not record the enum's numeric values, and the
+        /// policy file must stay Revit-free.
+        /// </summary>
+        private static int Ordinal(CategoryType type)
+        {
+            switch (type)
+            {
+                case CategoryType.Model:
+                    return PreviewGeometryPolicy.CategoryTypeModel;
+                case CategoryType.Annotation:
+                    return PreviewGeometryPolicy.CategoryTypeAnnotation;
+                case CategoryType.Internal:
+                    return PreviewGeometryPolicy.CategoryTypeInternal;
+                case CategoryType.AnalyticalModel:
+                    return PreviewGeometryPolicy.CategoryTypeAnalyticalModel;
+                default:
+                    return PreviewGeometryPolicy.CategoryTypeInvalid;
             }
         }
 
@@ -446,20 +677,19 @@ namespace RvtDevHarness.Core
             }
         }
 
-        private void Record(Element element, long raw, string kind, bool coarse)
-        {
-            if (_elements.Count >= MaxListedElements)
-            {
-                return;
-            }
+        private static double[]? Min(double[]? box) =>
+            box == null ? null : new[] { box[0], box[1], box[2] };
 
-            string? category = null;
-            string? name = null;
-            string? typeName = null;
+        private static double[]? Max(double[]? box) =>
+            box == null ? null : new[] { box[3], box[4], box[5] };
+
+        private Captured NewCaptured(Element element, long raw, string kind)
+        {
+            var item = new Captured { Id = raw, Kind = kind };
 
             try
             {
-                category = element.Category?.Name;
+                item.Category = element.Category?.Name;
             }
             catch (Exception ex)
             {
@@ -468,7 +698,7 @@ namespace RvtDevHarness.Core
 
             try
             {
-                name = element.Name;
+                item.Name = element.Name;
             }
             catch (Exception ex)
             {
@@ -480,7 +710,7 @@ namespace RvtDevHarness.Core
                 var typeId = element.GetTypeId();
                 if (typeId != null && typeId != ElementId.InvalidElementId)
                 {
-                    typeName = element.Document?.GetElement(typeId)?.Name;
+                    item.TypeName = element.Document?.GetElement(typeId)?.Name;
                 }
             }
             catch (Exception ex)
@@ -488,15 +718,51 @@ namespace RvtDevHarness.Core
                 Note("element " + Id(raw) + ": type name failed: " + ex.Message);
             }
 
-            _elements.Add(new Dictionary<string, object?>(StringComparer.Ordinal)
+            return item;
+        }
+
+        private static Dictionary<string, object?> ToRecord(Captured item, bool inMesh, bool boxOnly)
+        {
+            string geometry;
+            var coarse = item.Coarse;
+
+            if (item.IdentityOnly)
             {
-                ["id"] = raw,
-                ["kind"] = kind,
-                ["category"] = category ?? string.Empty,
-                ["name"] = name ?? string.Empty,
-                ["typeName"] = typeName ?? string.Empty,
+                geometry = PreviewElementGeometry.None;
+            }
+            else if (item.ExcludedCategory)
+            {
+                geometry = PreviewElementGeometry.SkippedCategory;
+            }
+            else if (item.Unchanged)
+            {
+                geometry = PreviewElementGeometry.Unchanged;
+            }
+            else if (!inMesh)
+            {
+                // Nothing drawable survived for this element, or the overlay was skipped wholesale.
+                geometry = PreviewElementGeometry.None;
+            }
+            else if (boxOnly || item.Coarse)
+            {
+                geometry = PreviewElementGeometry.Bbox;
+                coarse = true;
+            }
+            else
+            {
+                geometry = PreviewElementGeometry.Drawn;
+            }
+
+            return new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["id"] = item.Id,
+                ["kind"] = item.Kind,
+                ["category"] = item.Category ?? string.Empty,
+                ["name"] = item.Name ?? string.Empty,
+                ["typeName"] = item.TypeName ?? string.Empty,
                 ["coarse"] = coarse,
-            });
+                ["geometry"] = geometry,
+            };
         }
 
         private void Note(string message)

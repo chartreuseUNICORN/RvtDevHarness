@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using System.Threading;
 using NUnit.Framework;
 using RvtDevHarness.Protocol;
@@ -168,6 +169,100 @@ namespace RvtDevHarness.Tests.Unit
             var parsed = JsonCodec.Parse(" \t\r\n{ \"a\" : 1 } \n") as Dictionary<string, object?>;
             Assert.That(parsed, Is.Not.Null);
             Assert.That(parsed!["a"], Is.EqualTo(1L));
+        }
+
+        // --- Nesting depth -------------------------------------------------------------------
+        //
+        // The reader is recursive, so nesting depth is attacker-controlled stack depth. A
+        // StackOverflowException cannot be caught on .NET and takes the whole process with it — here
+        // that is the human's Revit session, since this parser runs both on the UI render thread
+        // (PreviewOverlayStyle) and on the HTTP transport thread (PipeRequest.Parse). The cap turns
+        // that into an ordinary FormatException, which every call site already degrades on.
+
+        private static string NestedArrays(int depth)
+        {
+            return new string('[', depth) + new string(']', depth);
+        }
+
+        private static string NestedObjects(int depth)
+        {
+            var sb = new StringBuilder();
+            for (var i = 0; i < depth; i++)
+            {
+                sb.Append("{\"a\":");
+            }
+            sb.Append('1');
+            sb.Append('}', depth);
+            return sb.ToString();
+        }
+
+        [Test]
+        public void Parse_ArraysNestedExactlyToMaxDepth_Succeeds()
+        {
+            var parsed = JsonCodec.Parse(NestedArrays(JsonCodec.MaxDepth));
+
+            var level = parsed as List<object?>;
+            Assert.That(level, Is.Not.Null);
+            for (var i = 1; i < JsonCodec.MaxDepth; i++)
+            {
+                Assert.That(level!.Count, Is.EqualTo(1), "unexpected shape at level " + i);
+                level = level[0] as List<object?>;
+                Assert.That(level, Is.Not.Null, "expected an array at level " + i);
+            }
+
+            Assert.That(level!.Count, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Parse_ObjectsNestedExactlyToMaxDepth_Succeeds()
+        {
+            var parsed = JsonCodec.Parse(NestedObjects(JsonCodec.MaxDepth)) as Dictionary<string, object?>;
+
+            Assert.That(parsed, Is.Not.Null);
+            var level = parsed;
+            for (var i = 1; i < JsonCodec.MaxDepth; i++)
+            {
+                level = level!["a"] as Dictionary<string, object?>;
+                Assert.That(level, Is.Not.Null, "expected an object at level " + i);
+            }
+
+            Assert.That(level!["a"], Is.EqualTo(1L));
+        }
+
+        [Test]
+        public void Parse_ArraysOneDeeperThanMaxDepth_ThrowsFormatException()
+        {
+            var ex = Assert.Throws<FormatException>(() => JsonCodec.Parse(NestedArrays(JsonCodec.MaxDepth + 1)));
+            Assert.That(ex!.Message, Does.Contain("nesting deeper than " + JsonCodec.MaxDepth));
+        }
+
+        [Test]
+        public void Parse_ObjectsOneDeeperThanMaxDepth_ThrowsFormatException()
+        {
+            var ex = Assert.Throws<FormatException>(() => JsonCodec.Parse(NestedObjects(JsonCodec.MaxDepth + 1)));
+            Assert.That(ex!.Message, Does.Contain("nesting deeper than " + JsonCodec.MaxDepth));
+        }
+
+        /// <summary>
+        /// Regression: 5000 open brackets used to blow the stack instead of failing the parse. A
+        /// FormatException here is the whole point — the alternative is not a failed test but a dead
+        /// test host, because StackOverflowException is uncatchable.
+        /// </summary>
+        [Test]
+        public void Parse_PathologicallyDeepArray_ThrowsFormatExceptionRatherThanOverflowingTheStack()
+        {
+            Assert.Throws<FormatException>(() => JsonCodec.Parse(NestedArrays(5000)));
+        }
+
+        /// <summary>
+        /// The truncated form — 5000 '[' and no closers — is the cheaper attack and must also be
+        /// refused by the depth cap, not by running out of input.
+        /// </summary>
+        [Test]
+        public void Parse_PathologicallyDeepUnterminatedArray_ThrowsFormatException()
+        {
+            var ex = Assert.Throws<FormatException>(() => JsonCodec.Parse(new string('[', 5000)));
+            Assert.That(ex!.Message, Does.Contain("nesting deeper than " + JsonCodec.MaxDepth));
         }
     }
 }

@@ -240,7 +240,7 @@ namespace RvtDevHarness.Shim
                     Respond(ctx, 404, new ErrorResponse
                     {
                         Code = ErrorCodes.Exception,
-                        Message = "unknown route; use GET /ping or POST /run|/query|/eval|/core/reload",
+                        Message = "unknown route; use GET /ping or POST /run|/query|/eval|/core/reload|/preview|/preview/clear",
                     }.Encode());
                     return;
                 }
@@ -283,8 +283,10 @@ namespace RvtDevHarness.Shim
                     return;
                 }
 
-                var runRequest = parsed as RunRequest;
-                if (runRequest == null)
+                // Shape check, not a permission check: every dispatch route but "preview-clear" carries
+                // a run-shaped payload. "preview-clear" deliberately carries none, so Parse hands back a
+                // bare PipeRequest for it and rejecting that here would make the route unreachable.
+                if (HttpRouting.RequiresRunPayload(op) && !(parsed is RunRequest))
                 {
                     Respond(ctx, 400, new ErrorResponse
                     {
@@ -297,13 +299,13 @@ namespace RvtDevHarness.Shim
 
                 // The URL path is authoritative: a body cannot relabel itself as a different verb.
                 // (Only logging depends on it — the gate decides on the loaded type, not the op.)
-                runRequest.Op = op;
+                parsed.Op = op;
 
-                if (runRequest.V > ProtocolConstants.Version)
+                if (parsed.V > ProtocolConstants.Version)
                 {
                     Respond(ctx, 400, new ErrorResponse
                     {
-                        Id = runRequest.Id,
+                        Id = parsed.Id,
                         Code = ErrorCodes.Version,
                         Message = "server v" + ProtocolConstants.Version,
                     }.Encode());
@@ -314,7 +316,7 @@ namespace RvtDevHarness.Shim
                 // of); `op` — derived from the URL path above — is what decides where it goes, and the
                 // parsed request's Op was overwritten with it so logging reflects the authoritative op.
                 var response = _routeRequest(op, body, null);
-                response.Id = runRequest.Id;
+                response.Id = parsed.Id;
                 var responseLine = response.Encode();
                 ShimLog.Debug("HttpServer response: " + responseLine);
                 Respond(ctx, 200, responseLine);

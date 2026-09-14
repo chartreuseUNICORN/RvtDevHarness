@@ -13,6 +13,18 @@ namespace RvtDevHarness.Protocol
     /// </summary>
     public static class JsonCodec
     {
+        /// <summary>
+        /// Hard cap on how deeply arrays and objects may nest before <see cref="Parse"/> refuses the
+        /// document. The reader is recursive, so without this an attacker-shaped body of nothing but
+        /// open brackets exhausts the stack: a <c>StackOverflowException</c> is uncatchable on .NET and
+        /// kills the whole process — in this codebase, the human's Revit session, since the same parser
+        /// runs on the UI render thread (<c>PreviewOverlayStyle</c>) and on the HTTP transport thread
+        /// (<c>PipeRequest.Parse</c>). Exceeding the cap is an ordinary <see cref="FormatException"/>,
+        /// which every call site already degrades on. 64 is far deeper than any harness payload:
+        /// requests and preview change sets are a handful of levels at most.
+        /// </summary>
+        public const int MaxDepth = 64;
+
         public static object? Parse(string json)
         {
             if (json is null) throw new ArgumentNullException(nameof(json));
@@ -156,11 +168,13 @@ namespace RvtDevHarness.Protocol
         {
             private readonly string _s;
             private int _pos;
+            private int _depth;
 
             public JsonReader(string s)
             {
                 _s = s;
                 _pos = 0;
+                _depth = 0;
             }
 
             public int Position => _pos;
@@ -206,9 +220,15 @@ namespace RvtDevHarness.Protocol
                 switch (c)
                 {
                     case '{':
-                        return ReadObject();
+                        EnterContainer();
+                        var obj = ReadObject();
+                        _depth--;
+                        return obj;
                     case '[':
-                        return ReadArray();
+                        EnterContainer();
+                        var array = ReadArray();
+                        _depth--;
+                        return array;
                     case '"':
                         return ReadString();
                     case 't':
@@ -223,6 +243,22 @@ namespace RvtDevHarness.Protocol
                             return ReadNumber();
                         }
                         throw new FormatException($"Unexpected character '{c}' at position {_pos}.");
+                }
+            }
+
+            /// <summary>
+            /// Counts one level of array/object nesting, refusing the document past
+            /// <see cref="MaxDepth"/>. Called from the single point where a container is entered
+            /// (<see cref="ReadValue"/>), which decrements again once the container is closed; the throw
+            /// path does not bother to unwind because the reader is single-use and the exception
+            /// abandons the whole parse.
+            /// </summary>
+            private void EnterContainer()
+            {
+                _depth++;
+                if (_depth > MaxDepth)
+                {
+                    throw new FormatException($"JSON nesting deeper than {MaxDepth} at position {_pos}.");
                 }
             }
 

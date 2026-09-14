@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.DirectContext3D;
 using Autodesk.Revit.DB.ExternalService;
@@ -27,6 +28,12 @@ namespace RvtDevHarness.Shim
     /// Threading: Revit calls every member of this class on the UI thread during its own render pass.
     /// The store is thread-safe, so a preview run or a ribbon click on another thread can swap the mesh
     /// between frames; the version counter is how this class notices.
+    ///
+    /// Appearance is NOT hard-coded: every colour, transparency, pass and normal decision comes from
+    /// <see cref="PreviewOverlayStyle"/>, which a human can override live through
+    /// <c>%LOCALAPPDATA%\RvtDevHarness\preview-overlay.json</c> while Revit stays open. Read that class
+    /// first — it carries the research behind the defaults and the instruction to bake the winning
+    /// values back in (and delete the file) once the live log row settles.
     /// </summary>
     internal sealed class PreviewOverlayServer : IDirectContext3DServer
     {
@@ -46,36 +53,13 @@ namespace RvtDevHarness.Shim
         internal const string ServerDescription =
             "Draws the pending rvtharness change preview (proposed geometry) as a translucent light-blue overlay.";
 
-        /// <summary>Overlay colour: light blue (RGB 173, 216, 230), per the plan's single-colour v1 decision.</summary>
-        internal const byte OverlayRed = 173;
-
-        /// <summary>Overlay colour green channel.</summary>
-        internal const byte OverlayGreen = 216;
-
-        /// <summary>Overlay colour blue channel.</summary>
-        internal const byte OverlayBlue = 230;
-
         /// <summary>
-        /// Intended transparency of the overlay: 80%. Passed to
-        /// <see cref="EffectInstance.SetTransparency(double)"/>, whose accepted range and direction
-        /// (0 = opaque vs 0 = invisible) are NOT documented in the local API index.
+        /// How often the overlay style override file is re-stat'ed, in milliseconds. Revit calls
+        /// <see cref="RenderScene"/> many times a second, so a <see cref="File.Exists(string)"/> +
+        /// <see cref="File.GetLastWriteTimeUtc(string)"/> on every single frame would be gratuitous;
+        /// twice a second is still instant to a human editing the file.
         /// </summary>
-        // unverified: EffectInstance.SetTransparency's range/direction (assumed 0..1 with 0 = opaque).
-        // The live verification row in docs\change-preview-design.md §13 settles it: if the overlay
-        // reads as nearly invisible, the correct value is 0.2; if opaque, the API wants 0..100.
-        internal const double OverlayTransparency = 0.8;
-
-        /// <summary>
-        /// Per-vertex alpha for <see cref="ColorWithTransparency"/>. 255 * (1 - 0.8) = 51 encodes "80%
-        /// transparent" IF the fourth constructor argument is an alpha channel where 0 = fully
-        /// transparent.
-        /// </summary>
-        // unverified: ColorWithTransparency's fourth argument. The index calls the matching getter
-        // GetTransparency(), which suggests the opposite convention (0 = opaque, 255 = invisible) — in
-        // which case the value that expresses 80% transparency is 204, not 51. The effect instance's
-        // SetTransparency is what actually governs the drawn result for PositionNormalColored geometry,
-        // so this value is belt-and-braces; the live check records which reading is right.
-        internal const uint OverlayVertexAlpha = 51;
+        private const int StyleRecheckMillis = 500;
 
         /// <summary>
         /// Maximum vertices per buffer pair. DirectContext3D index buffers are SHORT-based, so a single
@@ -96,6 +80,53 @@ namespace RvtDevHarness.Shim
 
         /// <summary>Version whose render already logged a failure; keeps the log to one line per mesh.</summary>
         private long _lastFailedVersion = -1;
+
+        /// <summary>Absolute path of the optional live style override; empty when it could not be resolved.</summary>
+        private readonly string _stylePath;
+
+        /// <summary>The effective style. Replaced wholesale (never mutated) so a reader under the lock sees a consistent snapshot.</summary>
+        private PreviewOverlayStyle _style = PreviewOverlayStyle.Default;
+
+        /// <summary><see cref="PreviewOverlayStyle.Describe"/> of <see cref="_style"/>; the change stamp and the logged text.</summary>
+        private string _styleStamp = PreviewOverlayStyle.Default.Describe();
+
+        /// <summary>Last-write ticks of the override file, or -1 when it does not exist.</summary>
+        private long _styleFileTicks = -1;
+
+        /// <summary>False until the override file has been stat'ed once, so the first frame always reads it.</summary>
+        private bool _styleChecked;
+
+        /// <summary><see cref="Environment.TickCount"/> of the last stat, to throttle to <see cref="StyleRecheckMillis"/>.</summary>
+        private int _lastStyleCheckTick;
+
+        /// <summary>Last style diagnostic logged; keeps a permanently malformed file to one error line.</summary>
+        private string? _lastStyleDiagnostic;
+
+        /// <summary>Set when the style changed, to force a rebuild even though the mesh version did not move.</summary>
+        private bool _styleDirty;
+
+        /// <summary>"version|style stamp" already logged, so the effective style is reported once per combination.</summary>
+        private string _loggedStyleKey = string.Empty;
+
+        /// <summary>
+        /// Resolves the live style override path once. A failure here is not fatal: an empty path simply
+        /// means the built-in <see cref="PreviewOverlayStyle.Default"/> is used for the whole session.
+        /// </summary>
+        internal PreviewOverlayServer()
+        {
+            var path = string.Empty;
+            try
+            {
+                path = PreviewOverlayStyle.PathFor(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Debug("preview overlay: could not resolve the style override path; using built-in defaults.", ex);
+            }
+
+            _stylePath = path;
+        }
 
         // ---- IExternalServer ----------------------------------------------------------------
 
@@ -130,18 +161,33 @@ namespace RvtDevHarness.Shim
         public bool CanExecute(View view) => view is View3D;
 
         /// <summary>
-        /// True: the overlay is translucent, so it is submitted during Revit's transparent pass.
-        /// <see cref="RenderScene"/> additionally refuses to draw in any other pass.
+        /// True while the overlay is translucent, so it is submitted during Revit's transparent pass —
+        /// matching RevitLookup's production servers, which gate this on "am I actually transparent"
+        /// (<c>...\Core\Visualization\SolidVisualizationServer.cs:52</c>). <see cref="RenderScene"/>
+        /// independently refuses to draw in a pass the style has turned off.
+        ///
+        /// The style is refreshed here as well as in <see cref="RenderScene"/>: Revit asks this question
+        /// first, so a human who has just edited the override file to switch passes sees it take effect
+        /// on the same frame rather than the next one.
         /// </summary>
-        public bool UseInTransparentPass(View view) => true;
+        public bool UseInTransparentPass(View view)
+        {
+            lock (_lock)
+            {
+                RefreshStyle();
+                return _style.DrawInTransparentPass;
+            }
+        }
 
         /// <summary>
         /// The mesh's bounding box, so Revit culls correctly and zoom-to-fit behaves. Returns null when
         /// nothing is pending.
         /// </summary>
-        // unverified: return type (Outline) and the meaning of a null return. The local index records no
-        // return types; the published DirectContext3D samples return null to mean "no bounds / do not
-        // cull me", which is the behaviour assumed here.
+        // Partly verified: the return type Outline is confirmed by RevitLookup's servers, which build one
+        // from the geometry's bounding box and never return null
+        // (C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\Visualization\
+        // SolidVisualizationServer.cs GetBoundingBox). What a NULL return means is still unverified — no
+        // sample on this machine returns one; "no bounds / do not cull me" remains the assumption.
         public Outline? GetBoundingBox(View view)
         {
             try
@@ -164,12 +210,13 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>Empty: the overlay is not associated with any document element.</summary>
-        // unverified: return type (string). Not recorded in the local index; the published samples
-        // return an empty string for both GetApplicationId and GetSourceId.
+        // Verified: RevitLookup's servers return string.Empty from both GetApplicationId and GetSourceId
+        // (C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\Visualization\
+        // SolidVisualizationServer.cs, the GetApplicationId/GetSourceId expression members).
         public string GetApplicationId() => string.Empty;
 
         /// <summary>Empty: the overlay has no source element.</summary>
-        // unverified: return type (string) — see GetApplicationId.
+        // Verified — see GetApplicationId.
         public string GetSourceId() => string.Empty;
 
         /// <summary>
@@ -183,29 +230,36 @@ namespace RvtDevHarness.Shim
             long version = -1;
             try
             {
-                if (!DrawContext.IsTransparentPass())
-                {
-                    return;
-                }
-
-                // One lock acquisition in the store: reading Current and Version separately can interleave
-                // with a Set between the two and pair the OLD mesh with the NEW version, which would then
-                // be cached as up to date and never rebuilt.
-                if (!PreviewOverlayState.Store.TryGet(out var mesh, out version) ||
-                    mesh == null || mesh.Indices.Length < 3 || mesh.Positions.Length < 3)
-                {
-                    return;
-                }
-
                 lock (_lock)
                 {
+                    RefreshStyle();
+                    var style = _style;
+
+                    // Which passes the overlay participates in is now a style decision, so that a black or
+                    // invisible render can be diagnosed live. The default is the transparent pass only.
+                    if (DrawContext.IsTransparentPass() ? !style.DrawInTransparentPass : !style.DrawInOpaquePass)
+                    {
+                        return;
+                    }
+
+                    // One lock acquisition in the store: reading Current and Version separately can
+                    // interleave with a Set between the two and pair the OLD mesh with the NEW version,
+                    // which would then be cached as up to date and never rebuilt.
+                    if (!PreviewOverlayState.Store.TryGet(out var mesh, out version) ||
+                        mesh == null || mesh.Indices.Length < 3 || mesh.Positions.Length < 3)
+                    {
+                        return;
+                    }
+
                     // Keyed on "which version did Rebuild last run for", NOT on "do I hold usable buffers":
                     // a mesh whose triangles all index out of range legitimately produces ZERO chunks, and
                     // BuffersUsable() is false for an empty set — so keying on it alone would re-run
                     // Rebuild (and its allocation + log line) on every single frame for such a mesh.
-                    if (version != _rebuiltForVersion || (_buffers.Count > 0 && !BuffersUsable()))
+                    // _styleDirty is the third trigger: an edited override file must take effect even
+                    // though the mesh version has not moved.
+                    if (version != _rebuiltForVersion || _styleDirty || (_buffers.Count > 0 && !BuffersUsable()))
                     {
-                        Rebuild(mesh, version);
+                        Rebuild(mesh, version, style);
                     }
 
                     if (_buffers.Count == 0)
@@ -288,6 +342,13 @@ namespace RvtDevHarness.Shim
                 _effect = null;
                 _vertexFormat = null;
                 _rebuiltForVersion = -1;
+
+                // Force the next frame to re-stat the override file and re-log the effective style,
+                // so a re-registered server does not silently reuse a stale snapshot.
+                _styleChecked = false;
+                _styleFileTicks = -1;
+                _styleDirty = false;
+                _loggedStyleKey = string.Empty;
             }
         }
 
@@ -311,7 +372,64 @@ namespace RvtDevHarness.Shim
             return true;
         }
 
-        private void Rebuild(PreviewMesh mesh, long version)
+        /// <summary>
+        /// Re-stats the live style override file (throttled to <see cref="StyleRecheckMillis"/>) and
+        /// swaps in a changed style, marking the buffers dirty. Caller must hold <see cref="_lock"/>.
+        /// Never throws: a stat or parse failure leaves whatever style is already in effect.
+        /// </summary>
+        private void RefreshStyle()
+        {
+            try
+            {
+                if (_stylePath.Length == 0)
+                {
+                    return;
+                }
+
+                // Unchecked so the comparison stays correct across Environment.TickCount's 32-bit wrap.
+                var now = Environment.TickCount;
+                if (_styleChecked && unchecked(now - _lastStyleCheckTick) < StyleRecheckMillis)
+                {
+                    return;
+                }
+
+                _lastStyleCheckTick = now;
+
+                var ticks = File.Exists(_stylePath) ? File.GetLastWriteTimeUtc(_stylePath).Ticks : -1L;
+                if (_styleChecked && ticks == _styleFileTicks)
+                {
+                    return;
+                }
+
+                _styleChecked = true;
+                _styleFileTicks = ticks;
+
+                var style = PreviewOverlayStyle.LoadOrDefault(_stylePath, out var diagnostic);
+                if (diagnostic != null && !string.Equals(diagnostic, _lastStyleDiagnostic, StringComparison.Ordinal))
+                {
+                    ShimLog.Error(diagnostic);
+                }
+
+                _lastStyleDiagnostic = diagnostic;
+
+                var stamp = style.Describe();
+                if (string.Equals(stamp, _styleStamp, StringComparison.Ordinal))
+                {
+                    // The file was touched but says the same thing; nothing to rebuild.
+                    return;
+                }
+
+                _style = style;
+                _styleStamp = stamp;
+                _styleDirty = true;
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Debug("preview overlay: could not refresh the style override; keeping the style in effect.", ex);
+            }
+        }
+
+        private void Rebuild(PreviewMesh mesh, long version, PreviewOverlayStyle style)
         {
             DropBuffers();
 
@@ -320,19 +438,51 @@ namespace RvtDevHarness.Shim
                 _vertexFormat = new VertexFormat(VertexFormatBits.PositionNormalColored);
             }
 
-            if (_effect == null)
+            // Rebuilt unconditionally rather than cached: the effect carries the style's colour and
+            // transparency decisions, and a rebuild is exactly when those may have just changed.
+            Dispose(_effect);
+            var effect = new EffectInstance(VertexFormatBits.PositionNormalColored);
+
+            // Called ONLY when the style says so, and the default says not to. The only working
+            // DirectContext3D implementation found on this machine — RevitLookup's visualization servers,
+            // C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\Visualization\
+            // SolidVisualizationServer.cs:174-176 with Helpers\RenderHelper.cs MapSurfaceBuffer — drives
+            // translucent surfaces through EffectInstance.SetColor/SetTransparency on a
+            // VertexFormatBits.Position (position-only) buffer, and never calls SetColor on an effect
+            // built for a *Colored format. Mixing the two is what this overlay did when it rendered
+            // black. See PreviewOverlayStyle.Default for the full hypothesis ranking.
+            if (style.ApplyEffectColor)
             {
-                var effect = new EffectInstance(VertexFormatBits.PositionNormalColored);
-                effect.SetColor(new Color(OverlayRed, OverlayGreen, OverlayBlue));
-                effect.SetTransparency(OverlayTransparency);
-                _effect = effect;
+                effect.SetColor(new Color((byte)style.Red, (byte)style.Green, (byte)style.Blue));
             }
 
-            var colour = new ColorWithTransparency(OverlayRed, OverlayGreen, OverlayBlue, OverlayVertexAlpha);
+            // Verified 0..1 with 0 = opaque: RevitLookup feeds this from a 0..100 UI percentage as
+            // value / 100 (ViewModels\Visualization\FaceVisualizationViewModel.cs:137) and treats
+            // transparency > 0 as "this object belongs in the transparent pass".
+            if (style.ApplyEffectTransparency)
+            {
+                effect.SetTransparency(style.EffectTransparency);
+            }
 
-            // unverified: GetSizeInFloats / GetSizeInShortInts are called as statics. The local index
-            // records them as members with no parameter list and does not say whether they are static or
-            // instance; the static form is what compiles against the shipped assemblies.
+            _effect = effect;
+
+            // The fourth argument is TRANSPARENCY, not alpha: the local API index lists the matching
+            // accessors as ColorWithTransparency.GetTransparency / SetTransparency(UInt32)
+            // (...\.claude\skills\revit-api\references\2024\Autodesk.Revit.DB.2.B-D.md:4053-4063), so
+            // 0 = opaque and 255 = fully transparent. The previous value of 51 therefore meant "20%
+            // transparent", which is the near-opaque overlay the first live run produced.
+            var colour = style.UseEffectColorOnly
+                ? new ColorWithTransparency(255, 255, 255, 0)
+                : new ColorWithTransparency(
+                    (uint)style.Red,
+                    (uint)style.Green,
+                    (uint)style.Blue,
+                    (uint)style.VertexTransparency);
+
+            // Verified static: RevitLookup calls both the same way —
+            // VertexPosition.GetSizeInFloats() and IndexTriangle.GetSizeInShortInts() with no receiver
+            // (C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\
+            // Visualization\Helpers\RenderHelper.cs, MapSurfaceBuffer).
             var floatsPerVertex = VertexPositionNormalColored.GetSizeInFloats();
             var shortsPerTriangle = IndexTriangle.GetSizeInShortInts();
 
@@ -352,7 +502,7 @@ namespace RvtDevHarness.Shim
                 {
                     var i = v * 3;
                     var position = new XYZ(chunk.Positions[i], chunk.Positions[i + 1], chunk.Positions[i + 2]);
-                    var normal = NormalAt(chunk.Normals, i);
+                    var normal = NormalAt(chunk.Normals, i, style.FlipNormals);
                     vertexStream.AddVertex(new VertexPositionNormalColored(position, normal, colour));
                 }
 
@@ -374,6 +524,8 @@ namespace RvtDevHarness.Shim
             }
 
             _rebuiltForVersion = version;
+            _styleDirty = false;
+
             ShimLog.Debug(string.Format(
                 CultureInfo.InvariantCulture,
                 "preview overlay: built {0} buffer set(s) for mesh version {1} ({2} triangles, mode={3}).",
@@ -381,13 +533,23 @@ namespace RvtDevHarness.Shim
                 version,
                 mesh.TriangleCount,
                 mesh.OverlayMode));
+
+            // One INFO line per (mesh version, style stamp): this is the row a human reads back while
+            // tuning preview-overlay.json, so it must appear whenever either half changes and never
+            // repeat on an unchanged frame.
+            var styleKey = version.ToString(CultureInfo.InvariantCulture) + "|" + _styleStamp;
+            if (!string.Equals(styleKey, _loggedStyleKey, StringComparison.Ordinal))
+            {
+                _loggedStyleKey = styleKey;
+                ShimLog.Info("preview overlay style: " + _styleStamp);
+            }
         }
 
-        private static XYZ NormalAt(float[] normals, int offset)
+        private static XYZ NormalAt(float[] normals, int offset, bool flip)
         {
             if (normals.Length < offset + 3)
             {
-                return XYZ.BasisZ;
+                return flip ? -XYZ.BasisZ : XYZ.BasisZ;
             }
 
             double x = normals[offset];
@@ -398,7 +560,12 @@ namespace RvtDevHarness.Shim
             {
                 // Degenerate normal (a zero-area triangle, or a capture that could not compute one).
                 // Any unit vector keeps the buffer well-formed; Z-up is the least surprising.
-                return XYZ.BasisZ;
+                return flip ? -XYZ.BasisZ : XYZ.BasisZ;
+            }
+
+            if (flip)
+            {
+                length = -length;
             }
 
             return new XYZ(x / length, y / length, z / length);
