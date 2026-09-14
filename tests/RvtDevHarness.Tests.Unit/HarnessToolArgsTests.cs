@@ -73,6 +73,51 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Preview_WithEveryOption_EmitsLabelAndAppendAfterTheTransaction()
+        {
+            var args = HarnessToolArgs.Preview(
+                "doc.Create.NewFamilyInstance(...);", "Add duct", "wide", append: true,
+                usings: new[] { "System.IO" }, pid: 7, revitVersion: "2025", timeoutSeconds: 60);
+
+            Assert.That(args, Is.EqualTo(new[]
+            {
+                "preview", "doc.Create.NewFamilyInstance(...);", "--json", "--using", "System.IO",
+                "--transaction", "Add duct", "--label", "wide", "--append",
+                "--timeout", "60", "--pid", "7", "--revit-version", "2025",
+            }));
+        }
+
+        [Test]
+        public void Preview_WithoutAppend_OmitsTheAppendFlag()
+        {
+            Assert.That(
+                HarnessToolArgs.Preview("x();", "T", "eval", append: false, usings: null, pid: null, revitVersion: null, timeoutSeconds: null),
+                Is.EqualTo(new[] { "preview", "x();", "--json", "--transaction", "T", "--label", "eval" }));
+        }
+
+        [Test]
+        public void Preview_WithBlankLabel_OmitsTheLabelOption()
+        {
+            Assert.That(
+                HarnessToolArgs.Preview("x();", "T", "  ", append: false, usings: null, pid: null, revitVersion: null, timeoutSeconds: null),
+                Is.EqualTo(new[] { "preview", "x();", "--json", "--transaction", "T" }));
+        }
+
+        [Test]
+        public void PreviewClear_WithEveryOption_EmitsClearBeforeTheTarget()
+        {
+            Assert.That(
+                HarnessToolArgs.PreviewClear(1234, "2024", 30),
+                Is.EqualTo(new[] { "preview", "--clear", "--json", "--timeout", "30", "--pid", "1234", "--revit-version", "2024" }));
+        }
+
+        [Test]
+        public void PreviewClear_WithNoOptions_EmitsOnlyClearAndJson()
+        {
+            Assert.That(HarnessToolArgs.PreviewClear(null, null, null), Is.EqualTo(new[] { "preview", "--clear", "--json" }));
+        }
+
+        [Test]
         public void Run_WithRebuild_UsesReloadRunVerb()
         {
             Assert.That(

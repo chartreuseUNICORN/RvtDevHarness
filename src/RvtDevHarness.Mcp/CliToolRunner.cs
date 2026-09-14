@@ -92,7 +92,21 @@ namespace RvtDevHarness.Mcp
         /// </summary>
         public static CallToolResult ToCallToolResult(ToolOutcome outcome)
         {
-            var text = new StringBuilder(outcome.Stdout);
+            return ToCallToolResult(outcome, null, null);
+        }
+
+        /// <summary>
+        /// The same shaping with two seams the preview tools need: <paramref name="textOverride"/> replaces
+        /// stdout as the human-readable body (stderr is still appended behind the separator), and
+        /// <paramref name="extraStructured"/> adds fields alongside exitCode/stdout/stderr. Extra fields
+        /// never overwrite those three - an agent must be able to read exitCode unconditionally.
+        /// </summary>
+        public static CallToolResult ToCallToolResult(
+            ToolOutcome outcome,
+            string? textOverride,
+            IEnumerable<KeyValuePair<string, object?>>? extraStructured)
+        {
+            var text = new StringBuilder(textOverride ?? outcome.Stdout);
             if (outcome.Stderr.Length > 0)
             {
                 if (text.Length > 0 && text[text.Length - 1] != '\n')
@@ -102,12 +116,20 @@ namespace RvtDevHarness.Mcp
                 text.Append("--- stderr ---").Append(Environment.NewLine).Append(outcome.Stderr);
             }
 
-            var structured = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
+            if (extraStructured != null)
             {
-                ["exitCode"] = outcome.ExitCode,
-                ["stdout"] = outcome.Stdout,
-                ["stderr"] = outcome.Stderr,
-            });
+                foreach (var pair in extraStructured)
+                {
+                    fields[pair.Key] = pair.Value;
+                }
+            }
+
+            fields["exitCode"] = outcome.ExitCode;
+            fields["stdout"] = outcome.Stdout;
+            fields["stderr"] = outcome.Stderr;
+
+            var structured = JsonSerializer.SerializeToElement(fields);
 
             return new CallToolResult
             {

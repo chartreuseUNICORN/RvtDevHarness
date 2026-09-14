@@ -87,6 +87,7 @@ namespace RvtDevHarness.Cli
                     new ReloadCoreCommand(),
                     new QueryCommand(),
                     new EvalCommand(),
+                    new PreviewCommand(),
                     new InstallShimCommand(),
                     new InstallMcpCommand(),
                     new TestCommand(),
@@ -147,6 +148,7 @@ namespace RvtDevHarness.Cli
             env.Out.WriteLine("  6  stale impl load (canary mismatch)");
             env.Out.WriteLine("  7  usage / config / ambiguous-session error, or snippet refused by preflight");
             env.Out.WriteLine("  8  transaction gate closed (a human must open the gate on the RvtDevHarness ribbon)");
+            env.Out.WriteLine("     (never returned by 'preview': a preview is always rolled back, so it needs no gate)");
             env.Out.WriteLine("  9  core contract mismatch (core built against a different Protocol contract - reinstall the shim)");
         }
     }

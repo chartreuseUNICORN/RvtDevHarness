@@ -28,6 +28,32 @@ namespace RvtDevHarness.Mcp
             return Snippet("eval", snippet, usings, transaction, pid, revitVersion, timeoutSeconds);
         }
 
+        /// <summary>
+        /// <c>preview</c> is <c>eval</c>'s dry-run twin: same snippet plumbing, plus the option's label and
+        /// whether it joins the pending set (<c>--append</c>) or replaces it.
+        /// </summary>
+        public static string[] Preview(
+            string snippet,
+            string? transaction,
+            string? label,
+            bool append,
+            IEnumerable<string>? usings,
+            int? pid,
+            string? revitVersion,
+            int? timeoutSeconds)
+        {
+            return Snippet("preview", snippet, usings, transaction, pid, revitVersion, timeoutSeconds, label, append);
+        }
+
+        /// <summary><c>preview --clear</c>: no snippet, no build — it only ever withdraws a pending proposal.</summary>
+        public static string[] PreviewClear(int? pid, string? revitVersion, int? timeoutSeconds)
+        {
+            var args = new List<string> { "preview", "--clear", "--json" };
+            AddTimeout(args, timeoutSeconds);
+            AddTarget(args, pid, revitVersion);
+            return args.ToArray();
+        }
+
         public static string[] Run(string? name, bool rebuild, int? pid, string? revitVersion, int? timeoutSeconds)
         {
             var args = new List<string>();
@@ -114,7 +140,9 @@ namespace RvtDevHarness.Mcp
             string? transaction,
             int? pid,
             string? revitVersion,
-            int? timeoutSeconds)
+            int? timeoutSeconds,
+            string? label = null,
+            bool append = false)
         {
             var args = new List<string> { verb, snippet ?? string.Empty, "--json" };
 
@@ -129,6 +157,17 @@ namespace RvtDevHarness.Mcp
             {
                 args.Add("--transaction");
                 args.Add(transaction!);
+            }
+
+            if (!string.IsNullOrWhiteSpace(label))
+            {
+                args.Add("--label");
+                args.Add(label!);
+            }
+
+            if (append)
+            {
+                args.Add("--append");
             }
 
             AddTimeout(args, timeoutSeconds);

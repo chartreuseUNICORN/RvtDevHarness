@@ -79,6 +79,17 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\CoreStatus.cs">
       <Link>Linked\CoreStatus.cs</Link>
     </Compile>
+    <!-- Same link-compile pattern for the core's change-preview half: the op routing / response shaping
+         and the mesh accumulator behind the overlay budgets. ChangeSetCapture.cs and
+         PreviewCapturerFactory.cs are deliberately NOT linked - they are the only core sources that name
+         Autodesk.Revit.DB types, and PreviewCapturerFactory exists precisely so PreviewHandler does not.
+         This project compiles its own Revit-free stand-in of that factory (in PreviewHandlerTests.cs). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\PreviewHandler.cs">
+      <Link>Linked\PreviewHandler.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs">
+      <Link>Linked\PreviewMeshBuilder.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
@@ -131,6 +142,19 @@
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\McpServerLauncher.cs">
       <Link>Linked\McpServerLauncher.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern for the three new Revit-free change-preview kernel types (plan
+         crystalline-tinkering-spark, step 2): the preview marker detection (mirrors
+         HarnessQueryDetection), the pending-change state machine, and the overlay mesh holder. All three
+         touch no Revit types, so their state-machine behaviour is dogfooded Revit-free from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessPreviewDetection.cs">
+      <Link>Linked\HarnessPreviewDetection.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PendingChangeStore.cs">
+      <Link>Linked\PendingChangeStore.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs">
+      <Link>Linked\PreviewOverlayStore.cs</Link>
     </Compile>
   </ItemGroup>
 

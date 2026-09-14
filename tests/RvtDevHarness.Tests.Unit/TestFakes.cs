@@ -232,6 +232,54 @@ namespace RvtDevHarness.Tests.Unit
             return HotLoadResult!;
         }
 
+        // --- Preview (contract v2) ----------------------------------------------------------------
+
+        /// <summary>The outcome handed back to the core; default is a plain awaiting-human success.</summary>
+        public PreviewOutcome? PreviewResult { get; set; } = new PreviewOutcome
+        {
+            Invocation = new HotLoadOutcome { Success = true, Ok = true },
+            State = "awaiting-human",
+        };
+
+        /// <summary>When set, <see cref="InvokePreview"/> throws it.</summary>
+        public Exception? PreviewThrows { get; set; }
+
+        /// <summary>What <see cref="ClearPendingChange"/> reports: whether anything was pending.</summary>
+        public bool ClearResult { get; set; } = true;
+
+        public int PreviewCalls { get; private set; }
+        public int ClearCalls { get; private set; }
+        public string? LastPreviewLabel { get; private set; }
+        public bool LastPreviewAppend { get; private set; }
+
+        /// <summary>The capturer the core handed down; the kernel documents that it is never retained.</summary>
+        public IPreviewCapturer? LastCapturer { get; private set; }
+
+        public PreviewOutcome InvokePreview(string assemblyPath, string fullClassName, object uiApp, IPreviewCapturer capturer, string label, bool append)
+        {
+            PreviewCalls++;
+            LastAssemblyPath = assemblyPath;
+            LastFullClassName = fullClassName;
+            LastUiApp = uiApp;
+            LastCapturer = capturer;
+            LastPreviewLabel = label;
+            LastPreviewAppend = append;
+
+            if (PreviewThrows != null)
+            {
+                throw PreviewThrows;
+            }
+
+            return PreviewResult!;
+        }
+
+        public bool ClearPendingChange(object uiApp)
+        {
+            ClearCalls++;
+            LastUiApp = uiApp;
+            return ClearResult;
+        }
+
         public string FormatResult(object? value) => value?.ToString() ?? "null";
 
         public void Log(string level, string message, Exception? ex)

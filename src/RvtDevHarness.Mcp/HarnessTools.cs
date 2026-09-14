@@ -1,10 +1,24 @@
+using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.Text;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using RvtDevHarness.Cli;
 using RvtDevHarness.Cli.Commands;
 
 namespace RvtDevHarness.Mcp
 {
+    /// <summary>One alternative an agent proposes to the human through <c>revit_preview</c>.</summary>
+    public sealed class PreviewOption
+    {
+        [Description("Short human-facing label for this alternative, shown on the RvtDevHarness ribbon (e.g. \"300mm duct\").")]
+        public string Label { get; set; } = string.Empty;
+
+        [Description("The C# snippet that produces this alternative. Same contract as revit_eval's snippet.")]
+        public string Snippet { get; set; } = string.Empty;
+    }
+
     /// <summary>
     /// The LLM-facing tool surface: a thin façade over the <c>rvtharness</c> CLI verbs, run in-process.
     /// Every tool returns the verb's stdout as text plus structured content carrying the CLI exit code,
@@ -15,6 +29,9 @@ namespace RvtDevHarness.Mcp
     [McpServerToolType]
     public sealed class HarnessTools
     {
+        /// <summary>Same code the CLI would have returned for a malformed invocation, so agents branch once.</summary>
+        private const int UsageExitCode = RvtDevHarness.Protocol.ExitCodes.UsageOrConfig;
+
         private const string RepoDescription =
             "Absolute path of a directory containing hotreload.json; defaults to the server's --repo.";
 
@@ -30,7 +47,12 @@ namespace RvtDevHarness.Mcp
 
         [McpServerTool(Name = "harness_status")]
         [Description("Reports whether Revit is running, whether the harness shim is loaded, and the state of the " +
-                     "transaction gate and save/sync guard. Start here before any other harness tool." + ExitCodeTail)]
+                     "transaction gate and save/sync guard. Start here before any other harness tool. The selected " +
+                     "session also carries \"pendingChange\": the change set a preview left awaiting a human, with " +
+                     "its state, its options (label and added/modified/deleted counts) and the index of the option " +
+                     "currently shown in Revit. After asking the human to click Accept Change or Reject Change, call " +
+                     "this tool again and read pendingChange.state - \"accepted\", \"rejected\", \"stale\" or still " +
+                     "\"awaiting-human\" - instead of re-running the change." + ExitCodeTail)]
         public static CallToolResult HarnessStatus(
             CliToolRunner runner,
             [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
@@ -59,21 +81,224 @@ namespace RvtDevHarness.Mcp
         }
 
         [McpServerTool(Name = "revit_eval")]
-        [Description("Runs a C# snippet that MAY MODIFY the Revit model. This is gated: unless a human has clicked " +
-                     "\"Open Gate\" on the RvtDevHarness ribbon the call is refused with exit code 8 - report that to " +
-                     "the user rather than retrying. " + SnippetContract + ExitCodeTail)]
+        [Description("Runs a C# snippet that MAY MODIFY the Revit model. It has two modes and picks between them " +
+                     "itself, by reading the transaction gate first. APPLY: if a human has clicked \"Open Gate\" on " +
+                     "the RvtDevHarness ribbon and preview=false, the snippet runs for real and the model changes. " +
+                     "PREVIEW: if the gate is closed, or preview=true, the snippet is instead dry-run inside a " +
+                     "harness-owned transaction group that is always rolled back, and its outcome is drawn as a " +
+                     "light-blue overlay in Revit's active 3D view for a human to Accept or Reject from the ribbon. " +
+                     "A preview never consults the gate, so exit code 8 no longer occurs here: a closed gate returns " +
+                     "exit 0 with previewed=true in structuredContent, plus changeSetId and state. Do not retry a " +
+                     "previewed change - ask the human to click Accept Change or Reject Change, then call " +
+                     "harness_status and read pendingChange.state. " + SnippetContract + ExitCodeTail)]
         public static CallToolResult RevitEval(
             CliToolRunner runner,
             [Description("The C# snippet to execute.")] string snippet,
-            [Description("Name of a Revit Transaction to auto-wrap the snippet in (required for any model change).")] string? transaction = null,
+            [Description("Name of a Revit Transaction to auto-wrap the snippet in (required for any model change, and always required for a preview).")] string? transaction = null,
+            [Description("Force the preview path even when the transaction gate is open: dry-run the snippet and let a human accept it, instead of applying it now.")] bool preview = false,
             [Description("Extra namespaces to import, in addition to the defaults.")] string[]? usings = null,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
             [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null,
             [Description(RepoDescription)] string? repo = null)
         {
+            return EvalOrPreview(
+                runner,
+                new StatusCommand(),
+                new EvalCommand(),
+                new PreviewCommand(),
+                snippet, transaction, preview, usings, pid, revitVersion, timeoutSeconds, repo);
+        }
+
+        /// <summary>
+        /// The gate pre-check and the two paths it chooses between, with the three CLI verbs injected so the
+        /// decision is testable without a live Revit session. A failed status probe is reported verbatim:
+        /// guessing the gate state would either apply a change the human never allowed, or preview one they did.
+        /// </summary>
+        public static CallToolResult EvalOrPreview(
+            CliToolRunner runner,
+            ICommand statusCommand,
+            ICommand evalCommand,
+            ICommand previewCommand,
+            string snippet,
+            string? transaction,
+            bool previewRequested,
+            string[]? usings,
+            int? pid,
+            string? revitVersion,
+            int? timeoutSeconds,
+            string? repo)
+        {
+            var status = runner.Run(statusCommand, HarnessToolArgs.Status(pid, revitVersion), repo);
+            if (status.ExitCode != 0)
+            {
+                return CliToolRunner.ToCallToolResult(status);
+            }
+
+            // No readable gateOpen (no session selected, no ping) counts as closed: previewing a change that
+            // could not have been applied anyway is the safe half of the ambiguity.
+            var gateOpen = StatusJson.ReadGateOpen(status.Stdout) ?? false;
+
+            if (EvalPreviewDecision.Decide(gateOpen, previewRequested))
+            {
+                var applied = runner.Run(
+                    evalCommand,
+                    HarnessToolArgs.Eval(snippet, transaction, usings, pid, revitVersion, timeoutSeconds),
+                    repo);
+                return CliToolRunner.ToCallToolResult(
+                    applied, null, PreviewToolShaping.EvalStructured(previewed: false, gateOpen: gateOpen, summary: null));
+            }
+
+            var outcome = runner.Run(
+                previewCommand,
+                HarnessToolArgs.Preview(snippet, transaction, "eval", append: false, usings, pid, revitVersion, timeoutSeconds),
+                repo);
+
+            if (outcome.ExitCode != 0)
+            {
+                return CliToolRunner.ToCallToolResult(outcome);
+            }
+
+            var summary = PreviewSummary.Parse(outcome.Stdout);
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new EvalCommand(), HarnessToolArgs.Eval(snippet, transaction, usings, pid, revitVersion, timeoutSeconds), repo));
+                outcome,
+                PreviewToolShaping.EvalText(summary, outcome.Stdout, gateOpen, previewRequested),
+                PreviewToolShaping.EvalStructured(previewed: true, gateOpen: gateOpen, summary: summary));
+        }
+
+        [McpServerTool(Name = "revit_preview")]
+        [Description("Proposes one or more ALTERNATIVE changes to the Revit model without applying any of them. " +
+                     "Each option's snippet is dry-run inside a harness-owned transaction group that is always " +
+                     "rolled back; the outcome is drawn as a light-blue overlay in Revit's active 3D view and left " +
+                     "pending for a human. The transaction gate is never consulted, so this works while the gate is " +
+                     "closed and never returns exit code 8. The human cycles the overlay between options with " +
+                     "\"◀ Prev Option\" / \"Next ▶ Option\" on the RvtDevHarness ribbon and commits whichever one is " +
+                     "shown with \"Accept Change\" (or discards the set with \"Reject Change\"). After calling this, " +
+                     "ask the human to review, then call harness_status and read pendingChange.state - do not re-run " +
+                     "the options. Use revit_eval for a single change you want applied outright. " + SnippetContract +
+                     ExitCodeTail)]
+        public static CallToolResult RevitPreview(
+            CliToolRunner runner,
+            [Description("The alternatives to propose, in the order the human should see them; at least one, each with a non-empty snippet.")] PreviewOption[] options,
+            [Description("Name of the Revit Transaction each snippet is wrapped in. Required: a preview cannot run without one.")] string? transaction = null,
+            [Description("Extra namespaces to import, in addition to the defaults.")] string[]? usings = null,
+            [Description("Target a specific Revit process id.")] int? pid = null,
+            [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
+            [Description("Timeout in seconds per option (default 120).")] int? timeoutSeconds = null,
+            [Description(RepoDescription)] string? repo = null)
+        {
+            return PreviewOptions(
+                runner, new PreviewCommand(), options, transaction, usings, pid, revitVersion, timeoutSeconds, repo);
+        }
+
+        /// <summary>
+        /// Runs one preview per option through the runner's semaphore, the first replacing whatever was pending
+        /// and the rest appending to it. Stops at the first non-zero exit: the options after it would append to
+        /// a set whose earlier members never landed, and the agent needs to see which one broke.
+        /// </summary>
+        public static CallToolResult PreviewOptions(
+            CliToolRunner runner,
+            ICommand previewCommand,
+            PreviewOption[]? options,
+            string? transaction,
+            string[]? usings,
+            int? pid,
+            string? revitVersion,
+            int? timeoutSeconds,
+            string? repo)
+        {
+            if (options == null || options.Length == 0)
+            {
+                return CliToolRunner.ToCallToolResult(new ToolOutcome(
+                    UsageExitCode,
+                    string.Empty,
+                    "revit_preview needs at least one option: pass options as [{label, snippet}, ...]."));
+            }
+
+            for (var i = 0; i < options.Length; i++)
+            {
+                if (options[i] == null || string.IsNullOrWhiteSpace(options[i].Snippet))
+                {
+                    return CliToolRunner.ToCallToolResult(new ToolOutcome(
+                        UsageExitCode,
+                        string.Empty,
+                        $"revit_preview option {i + 1} has an empty snippet; every option needs one."));
+                }
+            }
+
+            var text = new StringBuilder();
+            var structuredOptions = new List<object?>();
+            ToolOutcome? last = null;
+
+            for (var i = 0; i < options.Length; i++)
+            {
+                var label = string.IsNullOrWhiteSpace(options[i].Label)
+                    ? "option " + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : options[i].Label.Trim();
+
+                last = runner.Run(
+                    previewCommand,
+                    HarnessToolArgs.Preview(
+                        options[i].Snippet, transaction, label, append: i > 0, usings, pid, revitVersion, timeoutSeconds),
+                    repo);
+
+                if (last.ExitCode != 0)
+                {
+                    if (text.Length > 0)
+                    {
+                        text.Append(Environment.NewLine);
+                    }
+                    text.Append($"{i + 1}/{options.Length} {label}: FAILED (exit {last.ExitCode}); " +
+                                $"stopped without previewing the remaining option(s).");
+                    return CliToolRunner.ToCallToolResult(
+                        last,
+                        text.ToString(),
+                        new Dictionary<string, object?>
+                        {
+                            ["options"] = structuredOptions,
+                            ["optionCount"] = options.Length,
+                            ["failedOption"] = i + 1,
+                        });
+                }
+
+                var summary = PreviewSummary.Parse(last.Stdout);
+                structuredOptions.Add(PreviewToolShaping.OptionStructured(label, summary));
+
+                if (text.Length > 0)
+                {
+                    text.Append(Environment.NewLine);
+                }
+                text.Append(PreviewToolShaping.OptionLine(i + 1, options.Length, label, summary));
+            }
+
+            text.Append(Environment.NewLine).Append(Environment.NewLine);
+            text.Append(PreviewToolShaping.OptionsEpilogue(options.Length));
+
+            return CliToolRunner.ToCallToolResult(
+                last!,
+                text.ToString(),
+                new Dictionary<string, object?>
+                {
+                    ["options"] = structuredOptions,
+                    ["optionCount"] = options.Length,
+                });
+        }
+
+        [McpServerTool(Name = "revit_preview_clear")]
+        [Description("Withdraws the pending change set this agent proposed with revit_preview or a previewed " +
+                     "revit_eval, and clears the light-blue overlay from Revit's views. It can only ever remove a " +
+                     "proposal, so it needs no human and never changes the model. Use it when the proposal is " +
+                     "obsolete and you are about to preview something else; a human's Reject Change does the same " +
+                     "thing from the ribbon." + ExitCodeTail)]
+        public static CallToolResult RevitPreviewClear(
+            CliToolRunner runner,
+            [Description("Target a specific Revit process id.")] int? pid = null,
+            [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
+            [Description("Timeout in seconds (default 30).")] int? timeoutSeconds = null,
+            [Description(RepoDescription)] string? repo = null)
+        {
+            return CliToolRunner.ToCallToolResult(
+                runner.Run(new PreviewCommand(), HarnessToolArgs.PreviewClear(pid, revitVersion, timeoutSeconds), repo));
         }
 
         [McpServerTool(Name = "revit_run")]

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Autodesk.Revit.UI;
 using RvtDevHarness.Protocol;
 
@@ -200,6 +201,288 @@ namespace RvtDevHarness.Shim
                 ImplFolder = impl.ImplFolder,
             };
         }
+
+        /// <summary>The wrapper message prefix the CLI emits when Revit itself refused the previewed change (design §5).</summary>
+        private const string RefusedPrefix = "rvtharness-preview-refused:";
+
+        /// <summary>
+        /// The kernel's half of the change-preview loop (design §2). MUST run on the UI thread (from inside
+        /// a <see cref="Dispatch"/> work item).
+        ///
+        /// Load → <see cref="CommandInvoker.InvokePreview"/> (which requires the preview marker, never reads
+        /// the transaction gate, and always rolls its dry-run group back) → dispose → record.
+        ///
+        /// What the core cannot influence, whatever it passes:
+        ///   * whether the dry run is sandboxed. There is no unsandboxed branch on this path at all;
+        ///   * whether an option becomes acceptable. An option is recorded ONLY when the invocation
+        ///     succeeded AND Revit confirmed the rollback AND the wrapper did not report a refusal. A
+        ///     not-rolled-back group registers nothing and is logged as SECURITY, because the human would
+        ///     otherwise be shown an "accept" for a change that is already in the document;
+        ///   * whether a replay may happen. Nothing here issues a replay permit — that is a ribbon click.
+        ///
+        /// The retained bytes (not the assembly path) are what a later Accept replays, so the change-set id
+        /// the human sees identifies exactly the code that ran. Never throws.
+        /// </summary>
+        public PreviewOutcome InvokePreview(string assemblyPath, string fullClassName, object uiApp, IPreviewCapturer capturer, string label, bool append)
+        {
+            try
+            {
+                var app = uiApp as UIApplication;
+                if (app == null)
+                {
+                    return ErrorPreview(Failure(
+                        ErrorCodes.Exception,
+                        "InvokePreview requires the UIApplication from a kernel dispatch work item; got " +
+                        (uiApp == null ? "null" : uiApp.GetType().FullName) + "."));
+                }
+
+                if (string.IsNullOrEmpty(assemblyPath))
+                {
+                    return ErrorPreview(Failure(ErrorCodes.LoadFailed, "no assemblyPath was supplied."));
+                }
+
+                if (capturer == null)
+                {
+                    return ErrorPreview(Failure(ErrorCodes.Exception, "InvokePreview requires an IPreviewCapturer."));
+                }
+
+                LoadedImpl impl;
+                try
+                {
+                    impl = ImplLoader.Load(assemblyPath, LogDelegate);
+                }
+                catch (Exception ex)
+                {
+                    return ErrorPreview(Failure(ErrorCodes.LoadFailed, "Failed to load '" + assemblyPath + "': " + ex.Message, ex.ToString()));
+                }
+
+                PreviewSandboxResult sandbox;
+                byte[] bytes;
+                byte[]? pdbBytes;
+                string? stamp;
+                long alcLeaks;
+                string? implFolder;
+
+                try
+                {
+                    // Read BEFORE the invocation and before the dispose: LoadedImpl clears its assembly
+                    // reference on Dispose (net8 collectible-context hygiene), and these bytes are the
+                    // thing a human-accepted replay re-loads.
+                    bytes = impl.Bytes;
+                    pdbBytes = impl.PdbBytes;
+                    stamp = BuildStamp.TryReadAssemblyMetadata(impl.LoadedAssembly);
+
+                    sandbox = CommandInvoker.InvokePreview(impl.LoadedAssembly, fullClassName, app, capturer);
+                }
+                catch (Exception ex)
+                {
+                    // CommandInvoker.InvokePreview is documented never to throw; belt and braces so a kernel
+                    // bug cannot escape into the core's call stack.
+                    bytes = new byte[0];
+                    pdbBytes = null;
+                    stamp = null;
+                    sandbox = PreviewSandboxResult.Failed(InvokeOutcome.Error(ErrorCodes.Exception, ex.Message, ex.ToString()));
+                }
+                finally
+                {
+                    try
+                    {
+                        impl.Dispose();
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeError("KernelServices: disposing the previewed impl failed.", ex);
+                    }
+
+                    alcLeaks = impl.AlcLeaksAfterDispose;
+                    implFolder = impl.ImplFolder;
+                }
+
+                var outcome = sandbox.Outcome;
+
+                if (!outcome.Success)
+                {
+                    return new PreviewOutcome
+                    {
+                        Invocation = ToHotLoadOutcome(outcome, alcLeaks, implFolder),
+                        State = "error",
+                        Ids = sandbox.Ids,
+                        Capture = SafeCaptureResult(capturer),
+                    };
+                }
+
+                if (!sandbox.RolledBack)
+                {
+                    // The dry run's changes may still be in the document. Registering an option here would
+                    // offer the human an "Accept" for something already applied, and a "Reject" that does
+                    // not undo it. Fail loudly instead.
+                    SafeError(
+                        "SECURITY: the preview transaction group for '" + fullClassName +
+                        "' was not confirmed rolled back; nothing was registered and no option is offered.",
+                        null);
+
+                    return new PreviewOutcome
+                    {
+                        Invocation = Failure(ErrorCodes.Exception, "preview group was not rolled back; nothing registered"),
+                        State = "error",
+                        Ids = sandbox.Ids,
+                        Capture = SafeCaptureResult(capturer),
+                    };
+                }
+
+                var capture = SafeCaptureResult(capturer);
+                var ids = sandbox.Ids;
+                var invocation = ToHotLoadOutcome(outcome, alcLeaks, implFolder);
+
+                // Revit itself refused the change (the wrapper's failure preprocessor rolled the inner
+                // transaction back). Terminal on arrival: there is nothing to accept, so no option is
+                // recorded and the overlay is left exactly as it was.
+                if ((outcome.Message ?? string.Empty).StartsWith(RefusedPrefix, StringComparison.Ordinal))
+                {
+                    return new PreviewOutcome
+                    {
+                        Invocation = invocation,
+                        State = "previewed-refused",
+                        Ids = ids,
+                        Capture = capture,
+                    };
+                }
+
+                var added = ids.Added?.Length ?? 0;
+                var modified = ids.Modified?.Length ?? 0;
+                var deleted = ids.Deleted?.Length ?? 0;
+
+                if (added == 0 && modified == 0 && deleted == 0)
+                {
+                    // The snippet ran and changed nothing. Also nothing to accept.
+                    return new PreviewOutcome
+                    {
+                        Invocation = invocation,
+                        State = "previewed-empty",
+                        Ids = ids,
+                        Capture = capture,
+                    };
+                }
+
+                var option = new PendingOption(
+                    label: string.IsNullOrEmpty(label) ? Ops.Preview : label,
+                    bytes: bytes,
+                    pdbBytes: pdbBytes,
+                    className: fullClassName ?? string.Empty,
+                    stamp: stamp,
+                    summary: capture?.Summary ?? new Dictionary<string, object?>(),
+                    mesh: capture?.Mesh,
+                    added: added,
+                    modified: modified,
+                    deleted: deleted,
+                    createdUtc: DateTime.UtcNow);
+
+                var store = PendingChangeState.Store;
+                var index = append ? store.Append(option) : store.Replace(option);
+
+                // The overlay always shows the SELECTED option, which an append does not change.
+                PreviewOverlayState.Store.Set(store.Selected?.Mesh);
+                RefreshActiveView(app);
+                SafeRefreshRibbon();
+
+                return new PreviewOutcome
+                {
+                    Invocation = invocation,
+                    ChangeSetId = option.Id,
+                    State = PendingChangeStates.AwaitingHuman,
+                    Ids = ids,
+                    Capture = capture,
+                    OptionIndex = index,
+                    OptionCount = store.OptionCount,
+                };
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.InvokePreview failed.", ex);
+                return ErrorPreview(Failure(ErrorCodes.Exception, ex.Message, ex.ToString()));
+            }
+        }
+
+        /// <summary>
+        /// Withdraws the pending change set and clears the overlay. MUST run on the UI thread. This is the
+        /// ONLY pending-change transition a protocol path can drive, and it can only ever make the harness
+        /// LESS permissive — there is no protocol way to create, select or accept an option. Never throws.
+        /// </summary>
+        public bool ClearPendingChange(object uiApp)
+        {
+            try
+            {
+                var had = PendingChangeState.Store.Clear();
+                PreviewOverlayState.Store.Clear();
+                RefreshActiveView(uiApp as UIApplication);
+                SafeRefreshRibbon();
+                return had;
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.ClearPendingChange failed.", ex);
+                return false;
+            }
+        }
+
+        /// <summary>Reads the capturer's result without letting a throwing core property break the preview.</summary>
+        private static PreviewCaptureResult? SafeCaptureResult(IPreviewCapturer? capturer)
+        {
+            try
+            {
+                return capturer?.Result;
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices: reading IPreviewCapturer.Result failed; the preview continues without a capture.", ex);
+                return null;
+            }
+        }
+
+        /// <summary>Redraws the active view so the overlay change is visible. Guarded: no active document is normal.</summary>
+        private static void RefreshActiveView(UIApplication? app)
+        {
+            try
+            {
+                app?.ActiveUIDocument?.RefreshActiveView();
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices: RefreshActiveView failed; the overlay may not redraw until the next view change.", ex);
+            }
+        }
+
+        private static void SafeRefreshRibbon()
+        {
+            try
+            {
+                RibbonState.Refresh();
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices: refreshing the ribbon after a preview transition failed.", ex);
+            }
+        }
+
+        private static PreviewOutcome ErrorPreview(HotLoadOutcome invocation) => new PreviewOutcome
+        {
+            Invocation = invocation,
+            State = "error",
+        };
+
+        private static HotLoadOutcome ToHotLoadOutcome(InvokeOutcome outcome, long alcLeaks, string? implFolder) => new HotLoadOutcome
+        {
+            Success = outcome.Success,
+            ErrorCode = outcome.Success ? null : (outcome.ErrorCode ?? ErrorCodes.Exception),
+            Message = outcome.Message,
+            Stack = outcome.Success ? null : outcome.Stack,
+            Stamp = outcome.Stamp,
+            RevitResultName = outcome.RevitResultName,
+            Ok = outcome.Success && outcome.RawResult == Result.Succeeded,
+            DurationMs = outcome.DurationMs,
+            AlcLeaks = alcLeaks,
+            ImplFolder = implFolder,
+        };
 
         /// <summary>The shim's duck-typed result serializer. Never throws (a failure degrades to a message).</summary>
         public string FormatResult(object? value)

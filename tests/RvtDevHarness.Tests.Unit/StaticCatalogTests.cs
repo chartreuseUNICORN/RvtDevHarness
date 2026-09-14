@@ -8,7 +8,7 @@ namespace RvtDevHarness.Tests.Unit
     /// <summary>
     /// The catalog the stdio bridge advertises while Revit's MCP server is not running. It is generated
     /// from the same attributed types serve mode registers, so these assertions are really a guard against
-    /// the two surfaces drifting apart: <see cref="ServeHostIntegrationTests"/> asserts the same nine names
+    /// the two surfaces drifting apart: <see cref="ServeHostIntegrationTests"/> asserts the same eleven names
     /// over a real Streamable-HTTP connection.
     /// </summary>
     [TestFixture]
@@ -23,12 +23,14 @@ namespace RvtDevHarness.Tests.Unit
             "harness_status",
             "harness_test",
             "revit_eval",
+            "revit_preview",
+            "revit_preview_clear",
             "revit_query",
             "revit_run",
         };
 
         [Test]
-        public void Tools_FromTheAttributedToolType_AreTheNineHarnessTools()
+        public void Tools_FromTheAttributedToolType_AreTheElevenHarnessTools()
         {
             var catalog = new StaticCatalog();
 

@@ -166,27 +166,48 @@ A preview whose inner transaction rolled back is a valid, useful outcome (state
 
 ## 6. The overlay: a shim-owned DirectContext3D server
 
-**Placement.** Since the kernel/core split (design §19), "the shim" is two components with different
-reload behavior, and this feature's pieces land on whichever side each one's lifetime requires:
+**Placement, as actually built.** Since the kernel/core split (design §19), "the shim" is two
+components with different reload behavior. The plan that implemented this feature
+(`crystalline-tinkering-spark.md`, "Architecture decisions") moved the dry-run sandbox and the
+pending change set into the KERNEL, deviating from this section's original all-Core placement below —
+here is why, and where things actually landed:
 
-| Piece | Side | Why |
+- **The dry-run sandbox and the pending change set live in the kernel, not the core.** "A
+  preview-marked type is ALWAYS rolled back, even with the gate open" is a type-based decision, and
+  the only place type-based decisions are enforced is `CommandInvoker` (kernel). Retained bytes plus
+  the pending store must also outlive requests and be replayed by a ribbon command — both kernel-only
+  lifetimes. What stays in Core, as originally designed: geometry/identity capture
+  (`ChangeSetCapture`), op routing and response shaping. The core hands the kernel an `IPreviewCapturer`
+  (a Protocol interface, Revit-free, `object` for `Document`) that the kernel calls at the two capture
+  points; the kernel keeps only the Protocol-typed result (plain arrays: `PreviewCaptureResult`,
+  `PreviewMesh`), never the core object, so nothing pins the core's load context.
+- **Preview-marked types are refused on the ordinary invoke path.** `CommandInvoker.Invoke` (used by
+  `/run`, `/query`, `/eval`, ribbon Re-run) returns `ErrorCodes.PreviewOnly` for a
+  `[RvtDevHarness.HarnessPreview]` type regardless of gate state. Only `CommandInvoker.InvokePreview`
+  (sandboxed, always rolled back) and `CommandInvoker.Replay` (ribbon Accept holding a one-shot permit)
+  may run one. This is what makes "nothing persists from a preview" a kernel guarantee rather than a
+  core convention.
+
+| Piece | Side (as built) | Why |
 |---|---|---|
-| DirectContext3D forwarding server + mesh store (plain arrays) | Kernel | Registered once in `OnStartup` with `ExternalServiceRegistry`; a server object registered from hot-loaded code would dangle the moment that code's load context unloads (net8, every run) or pin every temp copy forever (net48) — the same reasoning §12/§19.2 already give for keeping the ExternalEvent kernel-side. |
-| Pending change set + staleness `DocumentChanged` subscription | Kernel | A subscription that must outlive one request, exactly like the never-hot-reloads list in design §11. |
-| One-shot gate replay token (`TransactionGate`) | Kernel | `TransactionGate` itself is kernel (§19.2); the token is part of its state, has no protocol path, and is flipped only by the human-driven Accept command. |
-| Accept/Reject ribbon commands + `RibbonState` | Kernel | Manifest-loaded ribbon buttons are established at startup (design §11) and are a human-only control surface, same as the existing gate/guard buttons. |
-| Replay entry in `CommandInvoker` | Kernel | `CommandInvoker` is kernel (§19.2); Accept replays through the same gated path everything else uses. |
-| `preview`/`preview-clear` op handling, `PreviewSandbox` orchestration | Core | New request-shaped behavior — exactly the kind of churn the split moved out of the never-reloadable component (§19.1). |
-| `ChangeSetCapture` (geometry, parameters, budgets) | Core | Same reasoning: iterates and evolves with the feature, no reason to force a shim reinstall per tweak. |
-| Mesh push into the kernel's overlay store | Core, via a kernel service | The core computes the mesh; it hands the result to a kernel-owned service (an addition to `IHarnessKernel`, or a narrower service the kernel exposes) rather than touching the store directly, so the store itself stays kernel-owned per the row above. |
-| `DescribeStatus` contribution of `pendingChangeSet` | Core | `IHarnessCore.DescribeStatus()` is the core's own status bag (design §19.3); the pending-change-set summary is core state, copied by the kernel into `ping` like any other `coreStatus` entry (§19.6). |
+| `PreviewSandbox.cs` (dry-run `TransactionGroup`, rollback, capture scoping) | Kernel | The type-based always-rolled-back decision belongs next to `CommandInvoker`; see above. |
+| `PendingChangeStore.cs` (state machine, options, replace/append, prev/next) | Kernel | Outlives one request; replayed by a ribbon command; read by ping on transport threads. |
+| Retained option bytes (`ImplLoader.LoadFromBytes`, `PendingOption.Bytes`/`PdbBytes`) | Kernel | The lifetime a human-accepted replay needs; never re-read from the CLI's shared scratch path. |
+| `PreviewOverlayServer.cs` + `PreviewOverlayStore` (DirectContext3D forwarding server + mesh store, plain arrays) | Kernel | Registered once in `OnStartup` with `ExternalServiceRegistry`; a server object registered from hot-loaded code would dangle the moment that code's load context unloads (net8, every run) or pin every temp copy forever (net48) — the same reasoning §12/§19.2 already give for keeping the ExternalEvent kernel-side. |
+| `PreviewStaleness.cs` (session-long `DocumentChanged`/`DocumentClosing` subscription) | Kernel | A subscription that must outlive one request, exactly like the never-hot-reloads list in design §11. |
+| One-shot replay permit (`TransactionGate.IssueReplayPermit`/`TryConsumeReplayPermit`) | Kernel | `TransactionGate` itself is kernel (§19.2); the permit is part of its state, has no protocol path, and is armed only by the human-driven Accept command. |
+| `AcceptChangeCommand.cs`, `RejectChangeCommand.cs`, `PrevOptionCommand.cs`, `NextOptionCommand.cs` + `RibbonState`'s four buttons | Kernel | Manifest-loaded ribbon buttons are a human-only control surface, same as the existing gate/guard buttons. |
+| `CommandInvoker.Replay` | Kernel | `CommandInvoker` is kernel (§19.2); Accept replays through the same gated path everything else uses. |
+| `PreviewHandler.cs` (`preview`/`preview-clear` op routing and response shaping) | Core | New request-shaped behavior — exactly the kind of churn the split moved out of the never-reloadable component (§19.1). |
+| `ChangeSetCapture.cs` (`IPreviewCapturer`: geometry, identity, budgets), `PreviewCapturerFactory.cs` | Core | Same reasoning: iterates and evolves with the feature, no reason to force a shim reinstall per tweak. |
+| `PreviewMeshBuilder.cs` | Core, but Revit-free (link-compiled into the unit tests, like `RailSnapshot`) | Pure float/int array + bounds math; no reason to touch Revit or the kernel. |
+| Mesh push into the kernel's overlay store (`KernelServices.InvokePreview`) | Kernel service called by Core | The core computes the mesh via `IPreviewCapturer.Result`; `KernelServices` (the `IHarnessKernel` implementation) is what actually calls `PreviewOverlayState.Store.Set(...)`, so the store itself stays kernel-owned per the rows above. |
+| `PendingChange` contribution to `ping` | Kernel | Unlike the original design, this is NOT routed through `IHarnessCore.DescribeStatus()`: `PendingChangeStore.Describe()` is copied directly into `PingResultResponse.PendingChange` by the kernel, because the store itself is kernel-owned (see above), not core state. |
 
 `HttpRouting` stays an explicit allow-list (design §19.6): `/preview` and `/preview/clear` are each a
-one-line addition there — a kernel change, but a trivial and mechanical one, not a sign the feature
-itself lives in the kernel. Hot-loaded code (the snippet) never references a harness assembly (design
-§12), so snippets do not push meshes themselves regardless of which side ends up computing them.
-`RevitAPI.dll` carries the DirectContext3D namespace, so the kernel's zero-dependency rule (repo
-`CLAUDE.md`) holds either way.
+one-line addition there. Hot-loaded code (the snippet) never references a harness assembly (design
+§12), so snippets do not push meshes themselves regardless of which side computes them. `RevitAPI.dll`
+carries the DirectContext3D namespace, so the kernel's zero-dependency rule (repo `CLAUDE.md`) holds.
 
 **Registration.** Once, in `ShimApp.OnStartup`, wrapped like everything else there so a failure
 degrades to "no overlay" and never to a failed startup: get the built-in
@@ -212,9 +233,30 @@ server, activate it. The server implements `IDirectContext3DServer` (and through
 - After the store changes, the shim calls `UIDocument.RefreshActiveView()` from the ExternalEvent
   handler (already on the UI thread) so the frame is redrawn without waiting for user input.
 
-**Batch kinds and colors** (defaults, overridable in `hotreload.json`):
+**Batch kinds and colors, as actually built (v1 deviation from the table originally proposed here).**
+The user asked for a single colour rather than the four-way added/modified/deleted palette below: v1
+draws ONLY the proposed ("pre-commit") geometry — added elements plus the *after* state of modified
+ones — as one uniform light blue, RGB (173, 216, 230), at 80% transparency, always in the transparent
+pass (`PreviewOverlayServer.OverlayRed/Green/Blue` = 173/216/230, `OverlayTransparency` = 0.8,
+`OverlayVertexAlpha` = 51). Deleted elements and the "before" state of modified elements are not drawn
+at all in v1; they appear only in the textual summary (`ChangeSetCapture.CaptureBefore`, identity
+only, no geometry). `PreviewOverlayServer.cs` documents two of these constants as unverified pending
+the live check in §13:
 
-| Kind | Pass | Default |
+- `EffectInstance.SetTransparency`'s accepted range/direction is not recorded in the local API index;
+  `OverlayTransparency = 0.8` assumes 0..1 with 0 = opaque. If the overlay reads nearly invisible
+  instead, the fix is 0.2; if opaque, the API wants a 0..100 range.
+- `ColorWithTransparency`'s fourth (alpha) argument direction is also unclear from the index (its
+  matching getter is `GetTransparency()`, which suggests 0 = opaque, 255 = invisible — the opposite of
+  the assumption baked into `OverlayVertexAlpha = 51`, i.e. `255 * (1 - 0.8)`). If that reading is
+  right, the correct value is 204, not 51. `EffectInstance.SetTransparency` governs the drawn result
+  for `PositionNormalColored` geometry, so this vertex alpha is belt-and-braces; §13 records which
+  reading is correct once observed live.
+
+The original four-kind (added/modified-after/modified-before/deleted, opaque + transparent passes)
+palette below is kept for reference as the phase-D direction, not what v1 draws:
+
+| Kind | Pass | Original v2+ default (not built in v1) |
 |---|---|---|
 | added | opaque | green |
 | modified-after | opaque | amber |
@@ -232,33 +274,62 @@ same triangles; if that reads badly, v2 adds an edge batch per element.
 
 ## 7. Accept, reject, staleness, divergence
 
-**Pending change set.** The shim holds at most one, matching the single work-item slot of
-`HarnessEventHandler`. A new preview replaces a pending one (the agent's latest proposal wins) and
-the replacement is logged. States:
+**Pending change set, as built (`PendingChangeStore`, kernel — see §6 placement table).** The store
+holds one or more `PendingOption`s (multi-option, below), matching the single work-item slot of
+`HarnessEventHandler`. A new preview `Replace`s a pending set (the agent's latest proposal wins,
+logged) unless the request set `append`, in which case it is added to the awaiting-human set instead
+(`Append` on a set that is NOT awaiting-human behaves exactly like `Replace`). States, exactly as
+`PendingChangeStates` declares them and `PendingChangeStore` transitions them:
 
 ```
 awaiting-human -> accepted | accepted-diverged | rejected | cleared | stale | discarded-tamper
-previewed-refused  (terminal on arrival: Revit refused the change; nothing to accept)
+previewed-refused | previewed-empty   (terminal on arrival: nothing to accept, nothing registered)
 ```
 
-**Accept** is an `IExternalCommand` behind a ribbon button, so it runs on the UI thread with no
-request in flight. It:
+`previewed-refused` (Revit refused the change; `SnippetWrapper.RefusedPrefix` matched) and
+`previewed-empty` (the snippet ran but touched nothing) are both decided in
+`KernelServices.InvokePreview` before an option is ever constructed, so neither registers an option
+and the overlay is left exactly as it was — there is nothing pending to accept or reject. A replay
+that fails outright has no dedicated store state either: `AcceptChangeCommand.Resolve` reports it as
+`rejected` with the divergence text `"replay failed: " + <error code>: <message>`, since the honest
+description is that nothing was accepted.
 
-1. refuses if there is no pending set, if its state is not `awaiting-human`, or if it is stale;
-2. takes a **one-shot gate token** from `TransactionGate`: a token that permits exactly one
-   shim-initiated replay and is consumed by it. The global gate's open/closed state is not read and
-   not changed. The token has no protocol path, like the gate itself;
-3. replays the retained bytes with the same class name through `CommandInvoker` on a fresh
-   `ImplLoader` load, in a committed transaction, with `DocumentChanged` capture on;
-4. computes the real diff and compares it to the preview: per category, counts of added, modified
-   and deleted; per element, triangle count and bounding box within a tolerance; the failure list.
-   Match → `accepted`. Mismatch → `accepted-diverged`, with the differences in the status payload
-   and in the log. The change is **not** rolled back on divergence: the human asked for it and it
-   has been made. Divergence is information for the agent's next step, not a veto;
-5. clears the overlay and updates the ribbon text.
+**Multi-option (the "<->" interface).** `PreviewRequest.Append` lets an agent propose several
+alternatives under one pending set: the first call replaces, later calls with `Append = true` add to
+it. `PendingChangeStore.SelectedIndex` tracks which option the overlay currently shows;
+`Next()`/`Prev()` cycle it with wrap-around (a no-op when fewer than two options are pending or the
+store is not awaiting-human). The ribbon's **◀ Prev Option** / **Next ▶ Option** buttons
+(`PrevOptionCommand`/`NextOptionCommand`) drive these, then call `PreviewOverlayState.Store.Set` for
+the newly selected option's mesh and `RefreshActiveView()`. **Accept always commits whichever option
+is currently shown** (`PendingChangeStore.TryBeginAccept` reads `Selected`, not index 0). The
+`revit_preview` MCP tool (§8) is the agent-facing surface for proposing `options: [{label, snippet}]`.
 
-**Reject** clears the overlay and marks the set `rejected`. The agent sees the state on its next
-`status` and moves on.
+**Accept** is an `IExternalCommand` behind a ribbon button (`AcceptChangeCommand`), so it runs on the
+UI thread with no request in flight. It:
+
+1. refuses if `HarnessEventHandler.IsBusy` (a request is mid-flight — replaying underneath it would
+   interleave two writers on the UI thread), if there is no pending set, if its state is not
+   `awaiting-human`, or if `TryBeginAccept` finds no selected option (covers stale/none/resolved);
+2. issues a **one-shot replay permit** from `TransactionGate.IssueReplayPermit()` (§7's "one-shot gate
+   token" below is this permit, not the global gate — see the dedicated subsection): a permit that
+   authorises exactly one shim-initiated replay and is consumed by `CommandInvoker.Replay`. The global
+   gate's open/closed state is neither read nor changed. The permit has no protocol path, like the
+   gate itself;
+3. loads the retained bytes fresh via `ImplLoader.LoadFromBytes` and replays the same class name
+   through `CommandInvoker.Replay`, unsandboxed (so the wrapper's own transaction commits for real),
+   with `DocumentChanged` capture on and `PreviewSandbox.OwnChanges()` held so the replay's own commit
+   does not mark a newly-previewed set stale through `PreviewStaleness`;
+4. computes the real diff (added/modified/deleted COUNTS only — `AcceptChangeCommand.Record`, not
+   per-element geometry/bbox comparison) and compares it to the option's recorded counts. Match →
+   `accepted`. Mismatch → `accepted-diverged`, with the expected/actual counts as the divergence text
+   in the status payload and in the log. The change is **not** rolled back on divergence: the human
+   asked for it and it has been made. Divergence is information for the agent's next step, not a veto;
+5. clears the overlay (`PreviewOverlayState.Store.Clear()`), refreshes the active view and the ribbon
+   text. A permit that nothing consumed (load failure, type refused) is revoked in the `finally` so it
+   cannot survive the click.
+
+**Reject** (`RejectChangeCommand`) clears the overlay and marks the set `rejected`. The agent sees the
+state on its next `status` and moves on.
 
 **Staleness.** A preview shows an outcome against one document state. The shim subscribes to
 `DocumentChanged` for the pending set's lifetime; any commit that is not the shim's own replay
@@ -270,36 +341,84 @@ nudging one pipe while a proposal is pending invalidates the proposal.
 rejected: it puts unaccepted changes in the journal and undo stack, it cannot show a refused change
 safely, and it makes the gate meaningless.
 
+**The one-shot replay permit, as built (`TransactionGate`, kernel).** This is a SEPARATE, single-use
+permission from the global transaction gate, living in the same static class because it shares the
+gate's human-only property:
+
+- issued ONLY by `AcceptChangeCommand`, immediately before the replay it authorises, and consumed by
+  `CommandInvoker.Replay` — there is no protocol op, request field, environment switch or kernel
+  service method that issues one, exactly like the gate itself;
+- a flag, not a counter (`Interlocked.Exchange`, not increment): issuing twice without a consume still
+  leaves exactly one permit armed, so a double click can never buy two replays;
+- never persisted, so it cannot survive a Revit restart;
+- revoked by `TransactionGate.Close()` (closing the gate is the human's "stop" button; a permit left
+  armed across it would be a second, invisible way in) and by the tamper rail
+  (`RailSnapshot.RestoreIfChanged`, which also calls `PendingChangeStore.MarkTamper()` and clears the
+  overlay — design §3's "tamper discards the pending set");
+- the global gate's open/closed state is neither read nor changed by issuing, consuming or revoking a
+  permit — accepting one change must never leave the session more permissive than the human left it.
+
 ## 8. Ribbon and CLI surface
 
-Ribbon (shim panel, human-only, alongside the gate and guard buttons):
+Ribbon (shim panel, human-only, alongside the gate and guard buttons; labels from `RibbonState`):
 
-- **Accept Change** — enabled only in `awaiting-human`. Tooltip: change-set id (short), counts,
-  age, snippet's transaction name.
-- **Reject Change** — enabled in `awaiting-human`; also clears a `stale` overlay if one lingered.
+- **Accept Change** — enabled only in `awaiting-human`. Label shows position and label, e.g.
+  `Accept\nChange (2/3 north)`; `Accept\nChange (none)` when nothing is pending (Revit gives no way to
+  grey a `PushButton` out from here, so the commands themselves refuse and log rather than relying on
+  the label).
+- **Reject Change** — `Reject\nChange`; also clears a `stale` overlay if one lingered.
+- **◀ Prev Option** / **Next ▶ Option** — cycle `SelectedIndex` with wrap-around; label reads
+  `(1 option)` when only one is pending, `(none)` when the store is not awaiting-human.
 
-CLI (additive; `ExitCodes` unchanged, states travel in JSON):
+CLI (additive; `ExitCodes` unchanged, states travel in JSON), as built in `PreviewCommand.cs`:
 
 ```
-rvtharness preview "<C# statements>" [--transaction NAME] [--file P] [--using NS,...]
-    build → POST /preview → print result JSON (change-set id, state, diff summary, failures,
-    overlay status, geometry stats). Exit 0 whether the outcome is awaiting-human or
-    previewed-refused; the state field says which. Exit 8 is NOT used: preview never needs the gate.
+rvtharness preview "<C# statements>" --transaction NAME [--label L] [--append] [--file P]
+    [--using NS,...] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]
+    build → POST /preview → print result JSON (change-set id, state, option i/N, diff summary,
+    failures, overlay status, geometry stats). --transaction is REQUIRED (exit 7 without it — a dry
+    run with nothing to roll back captures nothing). --label names the option on the ribbon;
+    --append adds this option to an already-awaiting-human set instead of replacing it. Exit 0
+    whether the outcome is awaiting-human, previewed-refused or previewed-empty; the state field
+    says which. Exit 8 is NOT used: preview never consults the gate.
 rvtharness preview --clear
-    POST /preview/clear → withdraws the agent's own proposal (state cleared). Safe: it only ever
-    removes a pending set, so it needs no human.
+    POST /preview/clear → withdraws the agent's own proposal (state cleared). Skips preflight and the
+    build entirely: removing a pending set can never change the model, so it needs no human.
 rvtharness status
-    gains pendingChangeSet {id, state, age, counts, divergence?} when one exists or recently resolved
-    (the last resolved set is reported until the next preview, so a resolution is never missed).
-rvtharness snapshot [--view NAME] --out PATH          (phase D)
+    gains pendingChange {state, selectedIndex, optionCount, ageSeconds, options:[{id, label, added,
+    modified, deleted, triangles, overlay}], lastResolved:{id, label, state, divergence?}} when one
+    exists or recently resolved (the last resolved set is reported until the next preview, so a
+    resolution is never missed).
+rvtharness snapshot [--view NAME] --out PATH          (phase D, not built)
     exports the active (or named) view to PNG via Document.ExportImage so the agent can look at
     its own overlay. Whether the exported image includes DirectContext3D geometry is assumption
     A5 in §12; if it does not, this verb falls back to a window capture and says so.
 ```
 
-Protocol (`RvtDevHarness.Protocol`, additive only): `Ops.Preview = "preview"`,
-`Ops.PreviewClear = "preview-clear"`, routes `POST /preview`, `POST /preview/clear`; the ping
-payload gains the optional `pendingChangeSet` object. Unknown fields stay ignored on both sides.
+**MCP fallback, as built (`HarnessTools.RevitEval`/`EvalOrPreview`).** `revit_eval` gains a `preview`
+argument (default `false`) and decides its own path by reading `harness_status --json`'s `gateOpen`
+first — an unreadable gate (no session, no ping) is treated as CLOSED, the safe half of the ambiguity,
+because previewing a change that could not have been applied anyway is harmless while applying one the
+human never opened the gate for is not:
+
+- gate OPEN and `preview=false` → runs `EvalCommand` exactly as before (applies for real);
+- gate CLOSED, or `preview=true` regardless of gate → runs `PreviewCommand` with label `"eval"`,
+  `append=false`, and returns exit 0 (never 8) with `structuredContent.previewed = true`,
+  `changeSetId` and `state`. The tool's response text tells the agent: the change was PREVIEWED, not
+  applied; the proposed geometry is drawn light-blue in Revit's active 3D view; ask the human to click
+  Accept Change or Reject Change on the ribbon; then call `harness_status` and read
+  `pendingChange.state` instead of retrying.
+
+`revit_preview` (new tool) takes `options: [{label, snippet}]` plus the usual target/timeout
+arguments and runs one `PreviewCommand` per option through the runner's semaphore — the first with
+`append=false`, the rest with `append=true` — stopping at the first non-zero exit. Its description
+tells the agent the human cycles the overlay with ◀ Prev / Next ▶ and commits whichever option is
+shown with Accept Change. `revit_preview_clear` is a thin wrapper over `POST /preview/clear`.
+
+Protocol (`RvtDevHarness.Protocol`, additive only, `ContractVersion` 1 → 2): `Ops.Preview = "preview"`,
+`Ops.PreviewClear = "preview-clear"`, routes `POST /preview`, `POST /preview/clear`; the ping payload
+gains the optional `pendingChange` dictionary (kernel-owned, via `PendingChangeStore.Describe()` —
+never `IHarnessCore.DescribeStatus()`, see §6). Unknown fields stay ignored on both sides.
 
 ## 9. Threading and lifetime
 
@@ -395,13 +514,27 @@ phase that depends on it. Do not write code from memory for any of these.
 |---|---|---|---|
 | A1 | DirectContext3D geometry renders in plan and section views, not only 3D views | B | `CanExecute` returning true for a `ViewPlan`; open a plan after a preview |
 | A2 | Registration sequence: get the built-in service as a multi-server service, add the server, set it active; exact member names | B | `Autodesk.Revit.DB.ExternalService.md` (reference) + a startup log line proving registration |
-| A3 | `DocumentChanged` fires for the inner transaction's commit while the shim's `TransactionGroup` is open, and `TransactionGroup.RollBack()` restores modified and deleted elements under their original ids | A | Phase A observables; log the id sets before and after rollback |
+| A3 | `DocumentChanged` fires for the inner transaction's commit while the shim's `TransactionGroup` is open, and `TransactionGroup.RollBack()` restores modified and deleted elements under their original ids | A | Phase A observables; log the id sets before and after rollback. **Addendum (verified against the revit-api reference, 2026-09-14):** the group's OWN rollback separately raises `DocumentChanged` with `UndoOperation.TransactionGroupRolledBack` for the same ids — not just the inner commit's `TransactionCommitted`. Both `PreviewSandbox.Record` and `AcceptChangeCommand.Record` therefore filter `e.Operation == UndoOperation.TransactionCommitted` specifically, or the rollback's own event would double-report every change (and, on the undo of a rollback, invent some). Still unverified live: whether `TransactionGroup.RollBack()`'s return value is reliably `RolledBack` after an inner transaction committed inside it, and whether `DocumentChanged` actually fires for that inner commit while the group is open, on this Revit version. |
 | A4 | An `IFailuresPreprocessor` returning `ProceedWithRollBack` on errors suppresses every dialog, including "unresolvable" errors, on both 2024 and 2025 | A | Snippet that creates an invalid pipe; no modal, request returns |
 | A5 | `Document.ExportImage` includes DirectContext3D geometry in the output | D | Export after a preview; inspect the PNG |
 | A6 | Vertex and index buffers created in one `RenderScene` call stay valid across later frames until disposed | B | Overlay persists after orbiting the view |
 | A7 | Retained assembly bytes replay identically on net48 (fresh temp copy) and net8 (fresh collectible ALC from stream) and the canary (design §3) still passes on replay | C | Canary OK on the replay log line |
 | A8 | Vertex format with position, normal and color, and an effect instance with a color and a transparency, exist under the names the reference lists | B | `Autodesk.Revit.DB.DirectContext3D.md` (reference) |
-| A9 | `SetClearAfterRollback` exists for the group as well as the transaction, or clearing on the inner transaction suffices | A | Reference; Phase A observable "no dialog on rollback" |
+| A9 | ~~`SetClearAfterRollback` exists for the group as well as the transaction, or clearing on the inner transaction suffices~~ **CORRECTED (verified against the revit-api reference, 2026-09-14): `TransactionGroup` has NEITHER `SetClearAfterRollback` NOR `SetFailureHandlingOptions` — those exist only on `Transaction`.** Silent rollback is configured on the INNER `Transaction` only: the CLI-generated preview wrapper (`SnippetWrapper.AppendPreviewBody`) sets `FailureHandlingOptions.SetClearAfterRollback(true)` plus an `IFailuresPreprocessor` (`__Failures`) on its own `Transaction`, which is what actually suppresses the dialog and records failures. This is what makes `TransactionGroup.RollBack()` in `PreviewSandbox` a plain wholesale undo of that already-clean inner commit, with no group-level failure-handling call of its own. | A | Reference (confirmed); Phase A observable "no dialog on rollback" |
+
+**New unverified items surfaced by the implementing agents (not in the original register), all pending
+the live-verification pass in §13:**
+
+| # | Assumption | Depends | How to verify |
+|---|---|---|---|
+| A10 | `TransactionGroup.RollBack()`'s return value is reliably `TransactionStatus.RolledBack` after an inner `Transaction` committed inside the group (not some other status that `PreviewSandbox.RollBack` would then log as SECURITY and refuse to register) | A/B | Live preview that adds an element; check the shim log for "rolled back (confirmed)" vs "NOT CONFIRMED" |
+| A11 | `DocumentChanged` actually fires for the inner transaction's commit while the shim's `TransactionGroup` is still open, on this Revit version (A3's core claim, not just the double-report addendum) | A | Live preview; log the id sets `PreviewSandbox.Record` collects before rollback |
+| A12 | `Document.IsModifiable` reads `false` at the moment `PreviewSandbox.Run`/`AcceptChangeCommand.Replay` execute inside their `Dispatch`/ribbon work item (used to fail closed rather than nest a transaction) | A | Live preview and live Accept; confirm neither ever hits the "a transaction is already open" refusal spuriously |
+| A13 | `Element.get_Geometry(Options)` called WHILE the preview's `TransactionGroup` is still open (i.e. before rollback) returns the PROPOSED ("after") state, not the pre-change state | A/B | Live preview that moves or resizes an element; compare the drawn overlay position to the element's actual pre-change position |
+| A14 | `Solid.Volume > 0` is a correct filter for "has a drawable surface" and does not silently exclude MEP geometry (ducts/pipes/conduit) that legitimately has near-zero or degenerate volume in some representations | B | Live preview that adds a pipe/duct; confirm its solid is not skipped by `ChangeSetCapture.AddSolid`'s volume check |
+| A15 | `ColorWithTransparency`'s fourth constructor argument's direction (0 = opaque vs 0 = invisible) — see the §6 overlay-style note above; duplicated here because it gates `OverlayVertexAlpha`'s correctness independently of `EffectInstance.SetTransparency` | B | Live preview; visually compare drawn transparency to the reference samples' convention |
+| A16 | `EffectInstance.SetTransparency(double)`'s accepted range (0..1 vs 0..100) and direction (0 = opaque vs 0 = invisible) — see the §6 overlay-style note above | B | Live preview; if the overlay reads opaque, switch to a 0..100 range; if nearly invisible, use 0.2 |
+| A17 | `IDirectContext3DServer.GetBoundingBox`'s null-return semantics: whether returning `null` (as `PreviewOverlayServer.GetBoundingBox` does when nothing is pending) means "no bounds, do not cull" rather than being read as an all-zero box that culls everything | B | Live preview; confirm zoom-to-fit and culling behave correctly both with and without a pending overlay |
 
 ## 13. Live-verification log
 
@@ -409,7 +542,16 @@ Extend, never skip (repo `CLAUDE.md`). One row per human-observed behavior.
 
 | Date | Revit | Phase | Observation | Result |
 |---|---|---|---|---|
-| | | | | |
+| | 2024 | A/C | `revit_eval` with `transaction` set, gate CLOSED, snippet creates a wall/pipe: response says PREVIEWED, exit 0; light-blue 80%-transparent shape in the active 3D view; `revit_query` element count unchanged; `harness_logs` shows the group rollback and no SECURITY line | pending (needs shim reinstall) |
+| | 2024 | A | `harness_status` → `pendingChange.state = awaiting-human`, 1 option | pending (needs shim reinstall) |
+| | 2024 | C | Human clicks Accept Change: overlay disappears, element exists, `harness_status` shows `accepted`; a second click is refused (log line, no dialog) | pending (needs shim reinstall) |
+| | 2024 | C | `revit_preview` with two options: Next ▶ switches the overlay, Accept commits the shown one | pending (needs shim reinstall) |
+| | 2024 | C | Preview, then human moves any element: status `stale`, overlay gone, Accept refused | pending (needs shim reinstall) |
+| | 2024 | A | Snippet that posts a Revit error: `previewed-refused` with the message, no modal | pending (needs shim reinstall) |
+| | 2024 | C | Reject Change and `revit_preview_clear` both clear | pending (needs shim reinstall) |
+| | 2024 | A | Same snippet via `/eval` while the gate is OPEN and `preview=false`: applied directly, as today | pending (needs shim reinstall) |
+| | 2024 | B | Overlay in a plan view (A1), transparency reads as ~80% (A15/A16 value-range check), orbit keeps the overlay (A6) | pending (needs shim reinstall) |
+| | 2025 | A/C | Repeat rows 1-3 on Revit 2025 (net8 replay from retained bytes, canary OK on the replay log line, A7) | pending (needs shim reinstall) |
 
 ## 14. Alternatives considered
 

@@ -37,15 +37,18 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// The op a POST to <paramref name="absolutePath"/> dispatches as, or null when the path is not
-        /// one of the four dispatch routes. A trailing slash is tolerated; matching is otherwise
+        /// one of the six dispatch routes. A trailing slash is tolerated; matching is otherwise
         /// ordinal and case-sensitive.
         ///
-        /// This is an explicit ALLOW-LIST, not a pattern: <c>/core/reload</c> is the only route added for
-        /// the kernel/core split, and it is matched whole — <c>/core</c>, <c>/core/Reload</c> and
-        /// <c>/core/reload/x</c> are all "unknown route" (404), exactly like the near misses of the other
-        /// three. Nothing here decides a permission; the transaction gate is still decided type-side in
-        /// <see cref="CommandInvoker.Invoke"/>, and <c>/core/reload</c> reaches
-        /// <c>CoreHost.Reload</c>, which cannot run impl code at all.
+        /// This is an explicit ALLOW-LIST, not a pattern. <c>/core/reload</c> (the kernel/core split) and
+        /// <c>/preview</c> + <c>/preview/clear</c> (change preview) are each matched whole — <c>/core</c>,
+        /// <c>/core/Reload</c>, <c>/core/reload/x</c>, <c>/previews</c>, <c>/preview/Clear</c> and
+        /// <c>/preview/x</c> are all "unknown route" (404), exactly like the near misses of the first
+        /// three. Nothing here decides a permission: the transaction gate is still decided type-side in
+        /// <see cref="CommandInvoker.Invoke"/>; <c>/core/reload</c> reaches <c>CoreHost.Reload</c>, which
+        /// cannot run impl code at all; and <c>/preview</c> reaches <c>CommandInvoker.InvokePreview</c>,
+        /// which refuses any type not carrying the preview marker and always rolls its dry run back. In
+        /// particular NO route here can issue a replay permit or run a replay — Accept is a ribbon click.
         /// </summary>
         public static string? OpForPost(string absolutePath)
         {
@@ -55,6 +58,8 @@ namespace RvtDevHarness.Shim
                 case "/query": return Ops.Query;
                 case "/eval": return Ops.Eval;
                 case "/core/reload": return Ops.CoreReload;
+                case "/preview": return Ops.Preview;
+                case "/preview/clear": return Ops.PreviewClear;
                 default: return null;
             }
         }

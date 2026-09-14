@@ -76,6 +76,14 @@ namespace RvtDevHarness.Shim
             return Interlocked.CompareExchange(ref _slot, item, null) == null;
         }
 
+        /// <summary>
+        /// Whether a work item currently occupies the slot. For human-driven ribbon commands that must not
+        /// run Revit work while a request is in flight (the change-preview Accept, design §9): a click is
+        /// refused with a log line rather than queued, because the ribbon has no slot of its own and no
+        /// dialog is permitted in shim code. Advisory only — never a permission decision.
+        /// </summary>
+        public bool IsBusy => Volatile.Read(ref _slot) != null;
+
         /// <summary>Releases the slot iff <paramref name="item"/> currently occupies it.</summary>
         public void Release(WorkItem item)
         {

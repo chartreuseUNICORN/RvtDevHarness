@@ -41,6 +41,127 @@ namespace RvtDevHarness.Protocol
     }
 
     /// <summary>
+    /// Element ids a preview dry run touched, as observed by the kernel's DocumentChanged capture
+    /// before the dry run was rolled back. Revit-free: ids are carried as plain longs
+    /// (<c>ElementId.Value</c>), never as Revit types.
+    /// </summary>
+    public sealed class PreviewChangeIds
+    {
+        /// <summary>Ids of elements the dry run created.</summary>
+        public long[] Added { get; set; } = new long[0];
+
+        /// <summary>Ids of elements the dry run modified.</summary>
+        public long[] Modified { get; set; } = new long[0];
+
+        /// <summary>Ids of elements the dry run deleted.</summary>
+        public long[] Deleted { get; set; } = new long[0];
+
+        /// <summary>Names of the transactions that committed inside the dry run, for the human-facing summary.</summary>
+        public string[] TransactionNames { get; set; } = new string[0];
+    }
+
+    /// <summary>
+    /// Triangulated geometry for the preview overlay, in plain arrays so the kernel can retain it
+    /// without pinning the core's load context.
+    /// </summary>
+    public sealed class PreviewMesh
+    {
+        /// <summary>Vertex positions as xyz triplets, in Revit internal units (decimal feet).</summary>
+        public float[] Positions { get; set; } = new float[0];
+
+        /// <summary>Per-vertex normals as xyz triplets, parallel to <see cref="Positions"/>.</summary>
+        public float[] Normals { get; set; } = new float[0];
+
+        /// <summary>Vertex indices, three per triangle; each value indexes a VERTEX, not a float.</summary>
+        public int[] Indices { get; set; } = new int[0];
+
+        /// <summary>Lower corner of the mesh bounding box (xyz, decimal feet).</summary>
+        public double[] BoundsMin { get; set; } = new double[0];
+
+        /// <summary>Upper corner of the mesh bounding box (xyz, decimal feet).</summary>
+        public double[] BoundsMax { get; set; } = new double[0];
+
+        /// <summary>Number of triangles, i.e. <see cref="Indices"/>.Length / 3.</summary>
+        public int TriangleCount { get; set; }
+
+        /// <summary>How the geometry was produced: "drawn" | "bbox-only" | "skipped" | "none".</summary>
+        public string OverlayMode { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// What an <see cref="IPreviewCapturer"/> produced for one preview: a wire-ready summary and,
+    /// when there is geometry to draw, the overlay mesh.
+    /// </summary>
+    public sealed class PreviewCaptureResult
+    {
+        /// <summary>Human- and wire-facing description of the change. MUST contain only primitives,
+        /// strings, lists and nested dictionaries: it is copied verbatim into wire responses.</summary>
+        public Dictionary<string, object?> Summary { get; set; } = new Dictionary<string, object?>();
+
+        /// <summary>The overlay geometry; null when nothing is drawable.</summary>
+        public PreviewMesh? Mesh { get; set; }
+    }
+
+    /// <summary>
+    /// The core's geometry/identity capture, handed to the kernel for one preview.
+    /// <para>
+    /// Both methods are called on the UI thread by the kernel, from inside the preview sandbox.
+    /// <c>document</c> is the Revit <c>Document</c> as <see cref="object"/> (the core casts it; the
+    /// Protocol stays Revit-free). <see cref="CaptureAfter"/> runs while the dry-run TransactionGroup is
+    /// still open, so the "after" state is what the document shows; <see cref="CaptureBefore"/> runs once
+    /// the group has been rolled back, so the "before" state is back and deleted elements exist again.
+    /// </para>
+    /// <para>
+    /// The kernel retains only <see cref="Result"/>, never the capturer itself: keeping a reference to a
+    /// core-owned object would pin the core's collectible load context across a reload-core.
+    /// </para>
+    /// </summary>
+    public interface IPreviewCapturer
+    {
+        /// <summary>Captures the post-change state while the dry-run group is still open.</summary>
+        void CaptureAfter(object document, PreviewChangeIds ids);
+
+        /// <summary>Captures the pre-change state after the dry-run group has been rolled back.</summary>
+        void CaptureBefore(object document, PreviewChangeIds ids);
+
+        /// <summary>The accumulated capture. Read by the kernel after both calls; must never be null.</summary>
+        PreviewCaptureResult Result { get; }
+    }
+
+    /// <summary>
+    /// Result of one kernel-run preview: the underlying invocation outcome plus where the option landed
+    /// in the kernel's pending change set.
+    /// </summary>
+    public sealed class PreviewOutcome
+    {
+        /// <summary>The dry run's invocation outcome; <c>Success == false</c> means the preview failed
+        /// and no option was recorded.</summary>
+        public HotLoadOutcome Invocation { get; set; } = new HotLoadOutcome();
+
+        /// <summary>Kernel-assigned id of the pending change set; empty when none was created.</summary>
+        public string ChangeSetId { get; set; } = string.Empty;
+
+        /// <summary>
+        /// "awaiting-human" (previewed and pending a human Accept/Reject), "previewed-refused" (Revit
+        /// refused the change, so no option was recorded), "previewed-empty" (the snippet ran but changed
+        /// nothing). On a failure <see cref="Invocation"/>.Success is false and this carries "error".
+        /// </summary>
+        public string State { get; set; } = string.Empty;
+
+        /// <summary>Ids the dry run touched; null when nothing was captured.</summary>
+        public PreviewChangeIds? Ids { get; set; }
+
+        /// <summary>The capturer's result; null when nothing was captured.</summary>
+        public PreviewCaptureResult? Capture { get; set; }
+
+        /// <summary>Zero-based index of this option within the pending set.</summary>
+        public int OptionIndex { get; set; }
+
+        /// <summary>Total number of options now pending.</summary>
+        public int OptionCount { get; set; }
+    }
+
+    /// <summary>
     /// The services the never-reloadable kernel (the shim) offers to the hot-loaded harness core.
     /// Implemented by the kernel; the core only consumes it.
     /// </summary>
@@ -74,6 +195,32 @@ namespace RvtDevHarness.Protocol
         /// to the impl's load context and keeping a reference to any part of it pins that context.
         /// </summary>
         HotLoadOutcome InvokeHotLoaded(string assemblyPath, string fullClassName, object uiApp, Func<object?, string>? formatReturned);
+
+        /// <summary>
+        /// Dry-runs a preview-marked impl. MUST be called on the UI thread (from inside a
+        /// <see cref="Dispatch"/> work item), with <paramref name="uiApp"/> being the UIApplication that
+        /// work item received.
+        /// <para>
+        /// Loads the assembly, REQUIRES the type to carry the [RvtDevHarness.HarnessPreview] marker, and
+        /// runs it inside a kernel-owned TransactionGroup that is ALWAYS rolled back - regardless of the
+        /// transaction gate's state, which this path neither reads nor changes. The kernel retains the
+        /// assembly bytes so a human can later replay the exact same code from the ribbon, records the
+        /// option in its pending change set (replacing it, or appending when <paramref name="append"/> is
+        /// true) and pushes <paramref name="capturer"/>'s mesh to the overlay.
+        /// </para>
+        /// <paramref name="capturer"/> is called at the two capture points and is NOT retained: only its
+        /// <see cref="IPreviewCapturer.Result"/> crosses back into the kernel.
+        /// <para>Never throws; a failure comes back as a <see cref="PreviewOutcome"/> whose
+        /// <see cref="PreviewOutcome.Invocation"/> is unsuccessful.</para>
+        /// </summary>
+        PreviewOutcome InvokePreview(string assemblyPath, string fullClassName, object uiApp, IPreviewCapturer capturer, string label, bool append);
+
+        /// <summary>
+        /// Withdraws the kernel's pending change set and clears the preview overlay. MUST be called on
+        /// the UI thread (from inside a <see cref="Dispatch"/> work item). Returns whether anything was
+        /// actually pending. Never throws.
+        /// </summary>
+        bool ClearPendingChange(object uiApp);
 
         /// <summary>The kernel's result serializer; never throws.</summary>
         string FormatResult(object? value);

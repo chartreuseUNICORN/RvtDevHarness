@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using RvtDevHarness.Cli.Commands;
@@ -8,7 +9,8 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Cli.Snippets
 {
     /// <summary>
-    /// Everything <c>rvtharness query</c> and <c>rvtharness eval</c> do, shared (design §1):
+    /// Everything <c>rvtharness query</c>, <c>rvtharness eval</c> and <c>rvtharness preview</c> do,
+    /// shared (design §1):
     /// parse args -> textual pre-checks -> generate the wrapper -> compile a scratch project ->
     /// POST it to the shim's HTTP listener -> print -> freshness-canary gate.
     ///
@@ -21,9 +23,27 @@ namespace RvtDevHarness.Cli.Snippets
         private const long DefaultQueryTimeoutMs = 30000;
         private const long DefaultEvalTimeoutMs = 120000;
 
+        /// <summary>Keys copied into the human-readable element table, in column order.</summary>
+        private static readonly string[] ElementColumns = { "id", "kind", "category", "name", "typeName" };
+
+        internal static string VerbFor(SnippetKind kind)
+        {
+            switch (kind)
+            {
+                case SnippetKind.Query: return "query";
+                case SnippetKind.Preview: return "preview";
+                default: return "eval";
+            }
+        }
+
+        private static string? Value(Dictionary<string, string> values, string key)
+        {
+            return values.TryGetValue(key, out var text) ? text : null;
+        }
+
         public static int Run(SnippetKind kind, string[] args, CliEnvironment env, ISnippetCompiler compiler)
         {
-            var verb = kind == SnippetKind.Query ? "query" : "eval";
+            var verb = VerbFor(kind);
 
             string? positional = null;
             var rest = args;
@@ -33,8 +53,10 @@ namespace RvtDevHarness.Cli.Snippets
                 rest = args.Skip(1).ToArray();
             }
 
-            var valueOptions = new[] { "--file", "--using", "--transaction", "--pid", "--revit-version", "--timeout", "--port" };
-            var flagOptions = new[] { "--json" };
+            var valueOptions = kind == SnippetKind.Preview
+                ? new[] { "--file", "--using", "--transaction", "--label", "--pid", "--revit-version", "--timeout", "--port" }
+                : new[] { "--file", "--using", "--transaction", "--pid", "--revit-version", "--timeout", "--port" };
+            var flagOptions = kind == SnippetKind.Preview ? new[] { "--json", "--append" } : new[] { "--json" };
 
             if (!ArgParsing.TryParse(rest, valueOptions, flagOptions, out var values, out var flags, out var parseError))
             {
@@ -47,6 +69,16 @@ namespace RvtDevHarness.Cli.Snippets
             if (kind == SnippetKind.Query && values.ContainsKey("--transaction"))
             {
                 env.Error.WriteLine("--transaction is not valid for 'query' (queries are read-only); use 'rvtharness eval'.");
+                return ExitCodes.UsageOrConfig;
+            }
+
+            // A preview dry-runs inside a shim-owned TransactionGroup and captures what the snippet's own
+            // transaction committed; without a transaction there is nothing to capture. Checked here so the
+            // refusal costs no discovery, no build and no round trip (the wrapper throws for the same reason).
+            if (kind == SnippetKind.Preview && string.IsNullOrWhiteSpace(Value(values, "--transaction")))
+            {
+                env.Error.WriteLine("A preview needs a transaction name: pass --transaction \"<name>\".");
+                PrintUsage(env, verb);
                 return ExitCodes.UsageOrConfig;
             }
 
@@ -117,7 +149,19 @@ namespace RvtDevHarness.Cli.Snippets
             }
 
             values.TryGetValue("--transaction", out var transactionName);
-            var wrapper = SnippetWrapper.Generate(source, kind, ParseUsings(values), transactionName);
+            string wrapper;
+            try
+            {
+                wrapper = SnippetWrapper.Generate(source, kind, ParseUsings(values), transactionName);
+            }
+            catch (ArgumentException ex)
+            {
+                // Belt and braces with the --transaction check above: the wrapper owns the rule, so its
+                // refusal is surfaced as the same usage error rather than an unhandled exception.
+                env.Error.WriteLine(ex.Message);
+                PrintUsage(env, verb);
+                return ExitCodes.UsageOrConfig;
+            }
 
             var build = compiler.Compile(wrapper, effectiveVersion, env, out var compileExit);
             if (compileExit != ExitCodes.Ok)
@@ -156,16 +200,34 @@ namespace RvtDevHarness.Cli.Snippets
                 return ExitCodes.NoShimPipe;
             }
 
-            var request = new RunRequest
+            var id = Guid.NewGuid().ToString("N").Substring(0, 8);
+            RunRequest request;
+            if (kind == SnippetKind.Preview)
             {
-                Id = Guid.NewGuid().ToString("N").Substring(0, 8),
-                Op = kind == SnippetKind.Query ? Ops.Query : Ops.Eval,
-                AssemblyPath = build.AssemblyPath,
-                FullClassName = SnippetWrapper.FullClassName,
-                TimeoutMs = timeoutMs,
-            };
+                var label = Value(values, "--label");
+                request = new PreviewRequest
+                {
+                    Id = id,
+                    AssemblyPath = build.AssemblyPath,
+                    FullClassName = SnippetWrapper.FullClassName,
+                    TimeoutMs = timeoutMs,
+                    Label = string.IsNullOrWhiteSpace(label) ? "preview" : label!,
+                    Append = flags.Contains("--append"),
+                };
+            }
+            else
+            {
+                request = new RunRequest
+                {
+                    Id = id,
+                    Op = kind == SnippetKind.Query ? Ops.Query : Ops.Eval,
+                    AssemblyPath = build.AssemblyPath,
+                    FullClassName = SnippetWrapper.FullClassName,
+                    TimeoutMs = timeoutMs,
+                };
+            }
 
-            var path = kind == SnippetKind.Query ? "/query" : "/eval";
+            var path = kind == SnippetKind.Query ? "/query" : kind == SnippetKind.Preview ? "/preview" : "/eval";
             var clientTimeout = TimeSpan.FromMilliseconds(timeoutMs) + TimeSpan.FromSeconds(15);
             var result = env.HttpTransport.Execute(port, path, request, clientTimeout);
 
@@ -179,14 +241,15 @@ namespace RvtDevHarness.Cli.Snippets
                 WriteHuman(env, verb, target.TargetPid, port, portIsExplicit, result);
             }
 
-            if (result.ExitCode != ExitCodes.Ok || result.Result == null)
+            var answered = result.Result != null || result.Preview != null;
+            if (result.ExitCode != ExitCodes.Ok || !answered)
             {
                 return result.ExitCode;
             }
 
             // Freshness canary, the same gate reload-run applies: the stamp baked into the loaded assembly
             // must match the sidecar the just-finished build wrote, else the shim ran a stale copy.
-            var payloadStamp = result.Result.Stamp;
+            var payloadStamp = result.Result != null ? result.Result.Stamp : result.Preview!.Stamp;
             if (!BuildStamp.IsMatch(build.SidecarStamp, payloadStamp))
             {
                 env.Error.WriteLine(
@@ -290,7 +353,11 @@ namespace RvtDevHarness.Cli.Snippets
                     ? $"Target: http port {port} (explicit)"
                     : $"Target: http port {port}");
 
-            if (result.Result != null)
+            if (result.Preview != null)
+            {
+                WritePreview(env, result.Preview);
+            }
+            else if (result.Result != null)
             {
                 var r = result.Result;
                 env.Out.WriteLine($"Result: {r.RevitResult}");
@@ -334,7 +401,20 @@ namespace RvtDevHarness.Cli.Snippets
                 ["exitCode"] = (long)result.ExitCode,
             };
 
-            if (result.Result != null)
+            if (result.Preview != null)
+            {
+                // The preview response is emitted verbatim (every field the codec produced) so an agent
+                // never has to guess which subset the CLI chose to forward; exitCode rides alongside.
+                if (JsonCodec.Parse(result.Preview.Encode()) is Dictionary<string, object?> raw)
+                {
+                    foreach (var kvp in raw)
+                    {
+                        obj[kvp.Key] = kvp.Value;
+                    }
+                }
+                obj["exitCode"] = (long)result.ExitCode;
+            }
+            else if (result.Result != null)
             {
                 var r = result.Result;
                 obj["ok"] = r.Ok;
@@ -358,12 +438,127 @@ namespace RvtDevHarness.Cli.Snippets
             env.Out.WriteLine(JsonCodec.Serialize(obj));
         }
 
+        /// <summary>
+        /// The preview-specific body of the human output: what the dry run produced before the harness
+        /// rolled it back, and what the human is now expected to do about it.
+        /// </summary>
+        private static void WritePreview(CliEnvironment env, PreviewResultResponse p)
+        {
+            env.Out.WriteLine($"Preview: {p.State}");
+
+            if (!string.IsNullOrEmpty(p.ChangeSetId))
+            {
+                env.Out.WriteLine(
+                    $"Change set: {p.ChangeSetId} (option {p.OptionIndex + 1}/{p.OptionCount}, \"{p.Label}\")");
+            }
+
+            env.Out.WriteLine($"Added {p.Added}  Modified {p.Modified}  Deleted {p.Deleted}");
+
+            if (!string.IsNullOrEmpty(p.Overlay))
+            {
+                env.Out.WriteLine($"Overlay: {p.Overlay} ({p.Triangles} triangles)");
+            }
+
+            if (p.Failures.Count > 0)
+            {
+                env.Out.WriteLine("Failures:");
+                foreach (var failure in p.Failures)
+                {
+                    env.Out.WriteLine($"  {failure}");
+                }
+            }
+
+            if (p.Elements.Count > 0)
+            {
+                env.Out.WriteLine($"Elements ({p.Elements.Count}):");
+                foreach (var element in p.Elements)
+                {
+                    var cells = ElementColumns
+                        .Select(column => element.TryGetValue(column, out var cell) ? Cell(cell) : string.Empty)
+                        .Where(cell => cell.Length > 0);
+                    env.Out.WriteLine("  " + string.Join("  ", cells));
+                }
+            }
+
+            env.Out.WriteLine("Message:");
+            env.Out.WriteLine(p.Message);
+
+            var hint = HintFor(p.State);
+            if (hint != null)
+            {
+                env.Out.WriteLine(hint);
+            }
+        }
+
+        /// <summary>What the agent should do next, per preview state. Null for an unrecognised state.</summary>
+        private static string? HintFor(string state)
+        {
+            switch (state)
+            {
+                case "awaiting-human":
+                    return "Ask the human to review the light-blue overlay in Revit and click Accept Change / " +
+                        "Reject Change on the RvtDevHarness ribbon (Prev/Next cycle options).";
+                case "previewed-refused":
+                    return "Revit refused the change during the dry run; nothing is pending.";
+                case "previewed-empty":
+                    return "The snippet changed nothing; nothing is pending.";
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>One element-table cell: scalars bare, anything nested back through the codec.</summary>
+        private static string Cell(object? value)
+        {
+            switch (value)
+            {
+                case null:
+                    return string.Empty;
+                case string text:
+                    return text;
+                case bool b:
+                    return b ? "true" : "false";
+                case long l:
+                    return l.ToString(CultureInfo.InvariantCulture);
+                case double d:
+                    return d.ToString(CultureInfo.InvariantCulture);
+                default:
+                    return JsonCodec.Serialize(value);
+            }
+        }
+
         private static void PrintUsage(CliEnvironment env, string verb)
         {
+            if (verb == "preview")
+            {
+                PrintPreviewUsage(env.Error);
+                return;
+            }
+
             var transaction = verb == "eval" ? " [--transaction \"name\"]" : string.Empty;
             env.Error.WriteLine(
                 $"Usage: rvtharness {verb} \"<snippet>\" | --file <path> [--using NS,...]{transaction} " +
                 "[--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
+        }
+
+        /// <summary>Both forms of the preview verb; shared with PreviewCommand's --clear and --help paths.</summary>
+        internal static void PrintPreviewUsage(TextWriter writer)
+        {
+            writer.WriteLine(
+                "Usage: rvtharness preview \"<snippet>\" | --file <path> --transaction \"name\" " +
+                "[--using NS,...] [--label L] [--append] [--pid N] [--revit-version V] [--timeout S] " +
+                "[--port N] [--json]");
+            writer.WriteLine(
+                "       rvtharness preview --clear [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
+            writer.WriteLine();
+            writer.WriteLine(
+                "Dry-runs the snippet inside a harness-owned transaction group that is ALWAYS rolled back, draws");
+            writer.WriteLine(
+                "the proposed geometry as a light-blue overlay in Revit, and leaves the change pending until a");
+            writer.WriteLine(
+                "human clicks Accept Change or Reject Change on the RvtDevHarness ribbon. The transaction gate is");
+            writer.WriteLine(
+                "never consulted, so a preview never returns exit 8.");
         }
     }
 }

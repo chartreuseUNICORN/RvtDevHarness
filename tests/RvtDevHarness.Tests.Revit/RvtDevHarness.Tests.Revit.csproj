@@ -74,6 +74,15 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\QuerySandbox.cs" Link="Shim\QuerySandbox.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\RailSnapshot.cs" Link="Shim\RailSnapshot.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs" Link="Shim\SaveSyncGuardState.cs" />
+    <!-- Change-preview kernel additions: CommandInvoker now also dry-runs [RvtDevHarness.HarnessPreview]
+         types through PreviewSandbox (its result type is PreviewSandboxResult), gated by the same
+         name-matched detection pattern as HarnessQueryDetection; RailSnapshot's tamper hook clears
+         PreviewOverlayState.Store (PreviewOverlayStore.cs) and PendingChangeState.Store (needs
+         PendingChangeStore.cs) on every bracketed execution. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewSandbox.cs" Link="Shim\PreviewSandbox.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessPreviewDetection.cs" Link="Shim\HarnessPreviewDetection.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs" Link="Shim\PreviewOverlayStore.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PendingChangeStore.cs" Link="Shim\PendingChangeStore.cs" />
   </ItemGroup>
 
 </Project>

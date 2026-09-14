@@ -9,7 +9,7 @@ namespace RvtDevHarness.Cli
 {
     /// <summary>
     /// The CLI's transport to the shim's loopback HTTP listener (design §4): <c>GET /ping</c> plus the
-    /// <c>POST /run|/query|/eval</c> endpoints, which carry the same request/response JSON shapes as the
+    /// <c>POST /run|/query|/eval|/preview</c> endpoints, which carry the same request/response JSON shapes as the
     /// named pipe. An interface so tests can drive <c>query</c>/<c>eval</c> without a real listener.
     /// </summary>
     public interface IHttpTransport
@@ -108,6 +108,14 @@ namespace RvtDevHarness.Cli
                     {
                         ExitCode = runResult.Ok ? ExitCodes.Ok : ExitCodes.Failure,
                         Result = runResult,
+                    };
+                case PreviewResultResponse previewResult:
+                    // Same rule as the pipe path: a preview's outcome travels in its state field, so the
+                    // request itself is exit 0 whether the dry run was accepted, refused or empty.
+                    return new PipeClientResult
+                    {
+                        ExitCode = ExitCodes.Ok,
+                        Preview = previewResult,
                     };
                 case ErrorResponse error:
                     return new PipeClientResult

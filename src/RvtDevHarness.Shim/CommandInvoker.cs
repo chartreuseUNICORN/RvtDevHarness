@@ -40,15 +40,21 @@ namespace RvtDevHarness.Shim
     /// <see cref="IExternalCommand"/> path (reflection-constructing an <see cref="ExternalCommandData"/>
     /// when one is not supplied — design §9) and the duck-typed <c>Execute(UIApplication)</c> fallback.
     ///
-    /// It is also the single enforcement point every transport shares, and it applies three controls in
-    /// this order, all decided on the resolved TYPE and never on the request's op string:
-    ///   1. the transaction gate — an unmarked type with the gate closed is never constructed at all;
-    ///   2. the query sandbox (<see cref="QuerySandbox"/>) — a <c>[RvtDevHarness.HarnessQuery]</c> type
+    /// It is also the single enforcement point every transport shares, and it applies four controls, all
+    /// decided on the resolved TYPE and never on the request's op string:
+    ///   1. the preview refusal — a <c>[RvtDevHarness.HarnessPreview]</c> type is refused on the ordinary
+    ///      <see cref="Invoke"/> path REGARDLESS of the gate, before anything from the assembly is
+    ///      constructed. Preview-marked code runs only through <see cref="InvokePreview"/> (sandboxed and
+    ///      always rolled back) or <see cref="Replay"/> (a human ribbon Accept holding a one-shot permit);
+    ///   2. the transaction gate — an unmarked type with the gate closed is never constructed at all;
+    ///   3. the query sandbox (<see cref="QuerySandbox"/>) — a <c>[RvtDevHarness.HarnessQuery]</c> type
     ///      running on the gate-exempt path with the gate closed runs inside a Revit transaction that is
     ///      always rolled back, so the caller's self-declared "read-only" claim is enforced by Revit
-    ///      rather than trusted;
-    ///   3. the tamper rail (<see cref="RailSnapshot"/>) — the gate and the save/sync guard are snapshotted
-    ///      before the hot-loaded type runs and restored afterwards if it changed either.
+    ///      rather than trusted; and its preview sibling (<see cref="PreviewSandbox"/>), which is NEVER
+    ///      skipped, whatever the gate says;
+    ///   4. the tamper rail (<see cref="RailSnapshot"/>) — the gate, the save/sync guard and the replay
+    ///      permit are snapshotted before the hot-loaded type runs and restored afterwards if it changed
+    ///      any of them.
     /// </summary>
     public static class CommandInvoker
     {
@@ -100,6 +106,21 @@ namespace RvtDevHarness.Shim
             // half of the tamper check restored in the finally (design sections 2-3).
             var rails = RailSnapshot.Capture();
             var isQuery = HarnessQueryDetection.IsQueryType(type);
+            var isPreview = HarnessPreviewDetection.IsPreviewType(type);
+
+            // THE preview refusal (change-preview design §3). Checked FIRST and independently of the gate:
+            // a preview-marked type's whole contract is "this never persists", and the ordinary invoke path
+            // (/run, /query, /eval, the ribbon Re-run) has no rollback to give it. Letting one through here
+            // with the gate open would apply, permanently, a change the human was only ever shown as a
+            // proposal. Nothing from the hot-loaded assembly is constructed before this returns.
+            if (isPreview)
+            {
+                return InvokeOutcome.Error(
+                    ErrorCodes.PreviewOnly,
+                    "'" + fullClassName + "' is marked [RvtDevHarness.HarnessPreview] and may only run through /preview " +
+                    "(dry run) or be replayed by the human ribbon Accept.",
+                    stamp: stamp);
+            }
 
             // THE transaction gate (design section 2). One decision point for every transport, made on the
             // resolved TYPE - never on the request's op string - so a mislabeled "query" request cannot
@@ -138,6 +159,159 @@ namespace RvtDevHarness.Shim
             {
                 // Tamper check: hot-loaded code can reflect into this assembly and lift either rail for
                 // the rest of the session. Anything it changed is put back and logged at Error.
+                RailSnapshot.RestoreIfChanged(rails, fullClassName);
+            }
+        }
+
+        /// <summary>
+        /// Dry-runs a <c>[RvtDevHarness.HarnessPreview]</c> type inside <see cref="PreviewSandbox"/>: the
+        /// ONLY way an agent-driven request can execute preview-marked code (change-preview design §2/§3).
+        ///
+        /// Security properties, all of which the caller depends on:
+        ///   * the marker is REQUIRED — an unmarked type is refused with <see cref="ErrorCodes.NotAPreview"/>
+        ///     before anything is constructed, so <c>/preview</c> cannot be used as an unsandboxed second
+        ///     <c>/eval</c> by simply posting an ordinary snippet to it;
+        ///   * the transaction gate is NEVER read here, and never changed. A preview is neither permitted
+        ///     nor forbidden by it; the rollback is what makes the operation safe. This is why a preview
+        ///     works with the gate closed and is still rolled back with the gate open;
+        ///   * the sandbox rolls its group back on every exit path and reports whether Revit confirmed it —
+        ///     the caller MUST register nothing when <see cref="PreviewSandboxResult.RolledBack"/> is false;
+        ///   * the rail bracket wraps the whole dry run exactly as it wraps <see cref="Invoke"/>, so a
+        ///     snippet that reflects into the shim to open the gate, lift the save guard or mint itself a
+        ///     replay permit has all three reverted and the pending change discarded.
+        /// Never throws — every failure becomes an unsuccessful <see cref="PreviewSandboxResult"/>.
+        /// </summary>
+        public static PreviewSandboxResult InvokePreview(
+            Assembly assembly,
+            string fullClassName,
+            UIApplication uiApp,
+            IPreviewCapturer capturer)
+        {
+            var stamp = BuildStamp.TryReadAssemblyMetadata(assembly);
+
+            Type? type;
+            try
+            {
+                type = assembly.GetType(fullClassName);
+            }
+            catch (Exception ex)
+            {
+                return PreviewSandboxResult.Failed(InvokeOutcome.Error(
+                    ErrorCodes.Exception, "Failed to resolve type '" + fullClassName + "': " + ex.Message, ex.ToString(), stamp));
+            }
+
+            if (type == null)
+            {
+                return PreviewSandboxResult.Failed(InvokeOutcome.Error(
+                    ErrorCodes.TypeNotFound,
+                    "Type '" + fullClassName + "' not found in assembly. Available public types: " + DescribePublicTypes(assembly),
+                    stamp: stamp));
+            }
+
+            if (!HarnessPreviewDetection.IsPreviewType(type))
+            {
+                return PreviewSandboxResult.Failed(InvokeOutcome.Error(
+                    ErrorCodes.NotAPreview,
+                    "'" + fullClassName + "' is not marked [RvtDevHarness.HarnessPreview]; send it to /eval or /query.",
+                    stamp: stamp));
+            }
+
+            // Captured before anything from the hot-loaded assembly is constructed, and restored in the
+            // finally — the "before" half of the tamper check, identical to Invoke's.
+            var rails = RailSnapshot.Capture();
+
+            try
+            {
+                return PreviewSandbox.Run(
+                    uiApp, fullClassName, stamp, capturer,
+                    () => InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData: null, stamp, formatReturned: null));
+            }
+            catch (Exception ex)
+            {
+                // The sandbox has already rolled its group back by the time an exception reaches here
+                // (its rollback is in a finally INSIDE Run), so the document is clean; we simply lost the
+                // capture. Reported as a failed preview, which registers nothing.
+                var unwrapped = Unwrap(ex);
+                return PreviewSandboxResult.Failed(
+                    InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp));
+            }
+            finally
+            {
+                RailSnapshot.RestoreIfChanged(rails, fullClassName);
+            }
+        }
+
+        /// <summary>
+        /// Replays an already-previewed, human-accepted change for real: the previewed type runs
+        /// UNSANDBOXED, so the transaction its CLI-generated wrapper opens commits (change-preview §7).
+        ///
+        /// This is the one path in the harness where preview-marked code persists anything, and it is
+        /// gated on a permission that only a human can create:
+        ///   * the type must still carry the preview marker — replaying arbitrary code through this entry
+        ///     point is refused with <see cref="ErrorCodes.NotAPreview"/>;
+        ///   * a one-shot replay permit must be available and is CONSUMED here. The permit is issued only
+        ///     by the ribbon Accept command; no protocol op, request field or kernel service can issue one,
+        ///     and a second call without a fresh human click is refused. The permit is consumed BEFORE the
+        ///     rail snapshot is taken, so the bracket below sees no pending permit and a permit that appears
+        ///     during the replay is still treated as tamper;
+        ///   * the global transaction gate is neither read nor changed: accepting one change must not leave
+        ///     the session more permissive than the human left it.
+        /// Never throws.
+        /// </summary>
+        public static InvokeOutcome Replay(Assembly assembly, string fullClassName, UIApplication uiApp)
+        {
+            var stamp = BuildStamp.TryReadAssemblyMetadata(assembly);
+
+            Type? type;
+            try
+            {
+                type = assembly.GetType(fullClassName);
+            }
+            catch (Exception ex)
+            {
+                return InvokeOutcome.Error(
+                    ErrorCodes.Exception, "Failed to resolve type '" + fullClassName + "': " + ex.Message, ex.ToString(), stamp);
+            }
+
+            if (type == null)
+            {
+                return InvokeOutcome.Error(
+                    ErrorCodes.TypeNotFound,
+                    "Type '" + fullClassName + "' not found in assembly. Available public types: " + DescribePublicTypes(assembly),
+                    stamp: stamp);
+            }
+
+            if (!HarnessPreviewDetection.IsPreviewType(type))
+            {
+                return InvokeOutcome.Error(
+                    ErrorCodes.NotAPreview,
+                    "'" + fullClassName + "' is not marked [RvtDevHarness.HarnessPreview]; only a previewed change can be replayed.",
+                    stamp: stamp);
+            }
+
+            // Consumed only after the type checks, so a mistyped class name does not burn a human's permit;
+            // and before the rail capture, so the legitimate replay leaves no permit pending during it.
+            if (!TransactionGate.TryConsumeReplayPermit())
+            {
+                return InvokeOutcome.Error(
+                    ErrorCodes.GateClosed,
+                    "no replay permit: Accept must be clicked on the RvtDevHarness ribbon.",
+                    stamp: stamp);
+            }
+
+            var rails = RailSnapshot.Capture();
+
+            try
+            {
+                return InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData: null, stamp, formatReturned: null);
+            }
+            catch (Exception ex)
+            {
+                var unwrapped = Unwrap(ex);
+                return InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp);
+            }
+            finally
+            {
                 RailSnapshot.RestoreIfChanged(rails, fullClassName);
             }
         }

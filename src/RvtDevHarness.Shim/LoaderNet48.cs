@@ -54,6 +54,16 @@ namespace RvtDevHarness.Shim
         /// <summary>The loaded impl assembly (the copy in <see cref="TempDir"/>).</summary>
         public Assembly LoadedAssembly { get; }
 
+        /// <summary>
+        /// The IL bytes that were loaded, read once from the temp copy BEFORE the LoadFile (so no file
+        /// lock is involved) or supplied directly on the from-bytes path. Retained so a previewed change
+        /// can be replayed from exactly the code that ran. Never null after a successful construction.
+        /// </summary>
+        public byte[] DllBytes { get; } = new byte[0];
+
+        /// <summary>The matching PDB bytes when one was present/supplied; null otherwise.</summary>
+        public byte[]? PdbBytes { get; }
+
         /// <summary>True while this run's scoped resolve handler is hooked; observable for tests.</summary>
         public bool IsResolveHooked { get; private set; }
 
@@ -69,7 +79,7 @@ namespace RvtDevHarness.Shim
 
             _log = log;
 
-            TempDir = Path.Combine(Path.GetTempPath(), "RvtDevHarness", "run-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            TempDir = NewTempDir();
             Directory.CreateDirectory(TempDir);
 
             var copyList = ComputeCopyList(targetDllPath);
@@ -91,6 +101,16 @@ namespace RvtDevHarness.Shim
             try
             {
                 var copiedTarget = Path.Combine(TempDir, Path.GetFileName(targetDllPath));
+
+                // Read the retained bytes BEFORE the LoadFile: afterwards the copy is locked by the load
+                // (net48 cannot unload), and these bytes are what a later human-accepted replay re-loads.
+                DllBytes = File.ReadAllBytes(copiedTarget);
+                var copiedPdb = Path.Combine(TempDir, Path.GetFileNameWithoutExtension(copiedTarget) + ".pdb");
+                if (File.Exists(copiedPdb))
+                {
+                    PdbBytes = File.ReadAllBytes(copiedPdb);
+                }
+
                 LoadedAssembly = Assembly.LoadFile(copiedTarget);
             }
             catch
@@ -99,6 +119,94 @@ namespace RvtDevHarness.Shim
                 Dispose();
                 throw;
             }
+        }
+
+        /// <summary>
+        /// The from-bytes load path (change-preview replay, design §2/§9): writes <paramref name="dllBytes"/>
+        /// (and <paramref name="pdbBytes"/> when supplied) into a FRESH temp folder under the same temp root
+        /// as the path-based constructor and LoadFile-loads that copy, with the same scoped resolve handler,
+        /// the same exclusion rules and the same <see cref="ImplDirEnvVar"/> scoping.
+        ///
+        /// <paramref name="originalDllPath"/> is never read from disk — it only supplies the file name, so
+        /// the replayed assembly keeps the identity it had when it was previewed. No sibling dependencies
+        /// are copied: a CLI-generated snippet assembly references only the Revit API + the BCL, both of
+        /// which are excluded from the temp folder anyway and must unify against the default context.
+        /// </summary>
+        public LoaderNet48(byte[] dllBytes, byte[]? pdbBytes, string originalDllPath, Action<string, Exception?>? log = null)
+        {
+            if (dllBytes == null || dllBytes.Length == 0)
+            {
+                throw new ArgumentException("Impl assembly bytes are required.", nameof(dllBytes));
+            }
+
+            _log = log;
+
+            TempDir = NewTempDir();
+            Directory.CreateDirectory(TempDir);
+
+            var copiedTarget = Path.Combine(TempDir, FileNameFor(originalDllPath));
+            File.WriteAllBytes(copiedTarget, dllBytes);
+            DllBytes = dllBytes;
+
+            if (pdbBytes != null && pdbBytes.Length > 0)
+            {
+                File.WriteAllBytes(Path.Combine(TempDir, Path.GetFileNameWithoutExtension(copiedTarget) + ".pdb"), pdbBytes);
+                PdbBytes = pdbBytes;
+            }
+
+            _priorImplDir = Environment.GetEnvironmentVariable(ImplDirEnvVar);
+            Environment.SetEnvironmentVariable(ImplDirEnvVar, TempDir);
+
+            _resolveHandler = ResolveFromTemp;
+            AppDomain.CurrentDomain.AssemblyResolve += _resolveHandler;
+            IsResolveHooked = true;
+
+            try
+            {
+                LoadedAssembly = Assembly.LoadFile(copiedTarget);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        private static string NewTempDir() =>
+            Path.Combine(Path.GetTempPath(), "RvtDevHarness", "run-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+
+        /// <summary>
+        /// The file name to write the retained bytes under. Deliberately takes only the LEAF name of
+        /// <paramref name="originalDllPath"/> (never its directory, so nothing can be written outside the
+        /// fresh temp folder) and falls back to a fixed name when it is empty or not a <c>.dll</c>.
+        /// </summary>
+        private static string FileNameFor(string originalDllPath)
+        {
+            const string Fallback = "rvtharness-impl.dll";
+
+            if (string.IsNullOrEmpty(originalDllPath))
+            {
+                return Fallback;
+            }
+
+            string leaf;
+            try
+            {
+                leaf = Path.GetFileName(originalDllPath);
+            }
+            catch
+            {
+                return Fallback;
+            }
+
+            if (string.IsNullOrEmpty(leaf) ||
+                !leaf.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                leaf.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return Fallback;
+            }
+
+            return leaf;
         }
 
         /// <summary>True if <paramref name="fileNameOrSimpleName"/> starts with any exclusion prefix (case-insensitive).</summary>

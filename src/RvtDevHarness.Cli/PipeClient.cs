@@ -12,6 +12,10 @@ namespace RvtDevHarness.Cli
     {
         public int ExitCode { get; set; }
         public RunResultResponse? Result { get; set; }
+
+        /// <summary>Set instead of <see cref="Result"/> when the shim answered a <c>preview</c> request.</summary>
+        public PreviewResultResponse? Preview { get; set; }
+
         public ErrorResponse? Error { get; set; }
         public string? TransportProblem { get; set; }
     }
@@ -119,6 +123,14 @@ namespace RvtDevHarness.Cli
                         {
                             ExitCode = runResult.Ok ? ExitCodes.Ok : ExitCodes.Failure,
                             Result = runResult,
+                        };
+                    case PreviewResultResponse previewResult:
+                        // A preview always "succeeded" as a request: the state field (awaiting-human /
+                        // previewed-refused / previewed-empty) carries the outcome, not the exit code.
+                        return new PipeClientResult
+                        {
+                            ExitCode = ExitCodes.Ok,
+                            Preview = previewResult,
                         };
                     case ErrorResponse error:
                         return new PipeClientResult

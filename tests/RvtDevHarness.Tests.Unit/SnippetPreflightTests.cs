@@ -68,6 +68,50 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(problems[0], Does.Contain("SubTransaction"));
         }
 
+        // The harness owns the preview's TransactionGroup; a snippet that opened its own could assimilate
+        // or commit around the rollback that makes a dry run a dry run.
+        [TestCase("var g = new TransactionGroup(doc);")]
+        [TestCase("using (var g = new TransactionGroup(doc, \"x\")) { g.Assimilate(); }")]
+        public void PreviewRefusesTransactionGroup(string source)
+        {
+            var problems = SnippetPreflight.Check(source, SnippetKind.Preview);
+
+            Assert.That(problems, Has.Some.Contains("TransactionGroup"));
+            Assert.That(problems, Has.Some.Contains(
+                "The harness owns the preview's TransactionGroup; a snippet may not open its own."));
+            Assert.That(SnippetPreflight.Check(source, SnippetKind.Eval), Is.Empty);
+        }
+
+        // A preview IS an eval, dry-run: same snippet contract (design §3), so the snippet's own
+        // Transaction is required rather than forbidden, and the query-only refusals do not apply.
+        [TestCase("using (var t = new Transaction(doc, \"x\")) { t.Start(); t.Commit(); }")]
+        [TestCase("var s = new SubTransaction(doc);")]
+        [TestCase("doc.Delete(id);")]
+        [TestCase("var m = typeof(Document).GetMethod(\"Rename\");")]
+        [TestCase("dynamic d = doc;")]
+        public void PreviewAllowsWhatQueryRefuses(string source)
+        {
+            Assert.That(SnippetPreflight.Check(source, SnippetKind.Preview), Is.Empty);
+            Assert.That(SnippetPreflight.Check(source, SnippetKind.Query), Is.Not.Empty);
+        }
+
+        // Saving is never the harness's to do, on any verb — a preview does not get an exception.
+        [TestCase("doc.Save();", "Save(")]
+        [TestCase("doc.SaveAs(path, opts);", "SaveAs(")]
+        [TestCase("doc.SynchronizeWithCentral(a, b);", "SynchronizeWithCentral")]
+        public void PreviewStillRefusesSaveAndSync(string source, string token)
+        {
+            Assert.That(SnippetPreflight.Check(source, SnippetKind.Preview), Has.Some.Contains(token));
+        }
+
+        [Test]
+        public void CleanPreview_HasNoProblems()
+        {
+            Assert.That(
+                SnippetPreflight.Check("Wall.Create(doc, line, levelId, false);", SnippetKind.Preview),
+                Is.Empty);
+        }
+
         [Test]
         public void CaseSensitive_LowercaseSaveIsNotRefused()
         {

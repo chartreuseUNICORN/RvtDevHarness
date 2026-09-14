@@ -81,6 +81,42 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(HttpRouting.OpForPost(path), Is.Null);
         }
 
+        /// <summary>
+        /// Change preview adds exactly TWO routes. Both are matched whole, with the same one-trailing-slash
+        /// tolerance as the rest: <c>/preview</c> must not become a prefix that swallows anything below it,
+        /// and in particular there is no route at all that issues a replay permit or replays an accepted
+        /// change — Accept is a ribbon click with no protocol path.
+        /// </summary>
+        [TestCase("/preview", Ops.Preview)]
+        [TestCase("/preview/", Ops.Preview)]
+        [TestCase("/preview/clear", Ops.PreviewClear)]
+        [TestCase("/preview/clear/", Ops.PreviewClear)]
+        public void OpForPost_MapsTheTwoPreviewRoutes(string path, string expected)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.EqualTo(expected));
+        }
+
+        [TestCase("/previews")]
+        [TestCase("/preview/x")]
+        [TestCase("/preview/Clear")]
+        [TestCase("/preview/CLEAR")]
+        [TestCase("/preview/clears")]
+        [TestCase("/preview/clear/x")]
+        [TestCase("/preview/clear//")]
+        [TestCase("/preview//clear")]
+        [TestCase("/preview//")]
+        [TestCase("/Preview")]
+        [TestCase("/PREVIEW")]
+        [TestCase("/api/preview")]
+        [TestCase("preview")]
+        [TestCase("/preview-clear")]
+        [TestCase("/preview/accept")]
+        [TestCase("/preview/replay")]
+        public void OpForPost_ReturnsNullForPreviewNearMisses(string path)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.Null);
+        }
+
         [TestCase("/ping")]
         [TestCase("/ping/")]
         public void IsPing_MatchesGetPing(string path)
