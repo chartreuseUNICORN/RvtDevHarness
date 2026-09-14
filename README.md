@@ -109,6 +109,8 @@ rvtharness logs --since-run        # what was logged during that run
 
 For **adopting the harness in your own add-in repo**, see `templates\README.md`.
 
+An MCP client can drive the same loop directly — see "MCP" below.
+
 ---
 
 ## Repo layout
@@ -165,6 +167,28 @@ directly (link-compiled), never a blocking round-trip through the pipe from the 
 deadlock).
 
 ---
+
+## MCP
+
+`RvtDevHarness.Mcp.exe` (`src\RvtDevHarness.Mcp`, net8, no Revit references) exposes the same
+`status`/`query`/`eval`/`run`/`build`/`reload-core`/`test`/`logs`/`config` loop as MCP tools. `serve` is
+a loopback Streamable-HTTP server started only by the shim's ribbon "MCP Server" button; `stdio` is an
+MCP server-over-stdio that Claude Code/Desktop launch directly and that itself bridges to `serve` over
+HTTP — nothing MCP-shaped runs inside Revit. This repo's own `.mcp.json` wires the `stdio` bridge in for
+Claude Code. Run `rvtharness install-mcp --print-config` for the Claude Desktop/Code config snippets.
+Use `install-mcp --config-only` when a Claude Code or Claude Desktop session already has the bridge
+open, since the running exe is locked and a redeploy would otherwise be refused.
+Full architecture, security notes, and the live-verification log: design doc §20. Operational details
+(tool→verb table, ribbon labels, client wiring): the `rvtharness` skill's "MCP" section.
+
+This repo's checked-in `.mcp.json` uses Claude Code's documented `${CLAUDE_PROJECT_DIR:-.}` expansion
+for `--repo` (env-var expansion in `.mcp.json` is documented at
+https://code.claude.com/docs/en/mcp; `CLAUDE_PROJECT_DIR` is set in the spawned server's own
+environment rather than Claude Code's, so a project-scoped `.mcp.json` entry must supply the `:-.`
+fallback — which also makes the bridge fall back to its own cwd, matching the bridge's own default),
+so it works unmodified on any machine/clone; only the `${LOCALAPPDATA}` exe path is machine-local,
+expanded the same way. `rvtharness install-mcp --repo <path> --write-mcp-json` regenerates this same
+portable `.mcp.json` entry if it's ever missing or out of date.
 
 ## Verified matrix (live, 2026-07-23)
 

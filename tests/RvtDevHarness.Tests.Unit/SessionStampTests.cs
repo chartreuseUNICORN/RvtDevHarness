@@ -78,6 +78,61 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void SaveAndTryLoad_RoundTripsMcpPort()
+        {
+            var stamp = new SessionStamp
+            {
+                Pid = 5678,
+                RevitVersion = "2024",
+                ShimVersion = "1.0.0",
+                ShimHash = "deadbeef",
+                StartedUtcTicks = 1,
+                CanConstructCommandData = true,
+                McpPort = 51200,
+            };
+
+            stamp.Save();
+            var loaded = SessionStamp.TryLoad(5678);
+
+            Assert.That(loaded, Is.Not.Null);
+            Assert.That(loaded!.McpPort, Is.EqualTo(51200));
+        }
+
+        [Test]
+        public void McpPort_DefaultsToZero_WhenTheFieldIsMissing()
+        {
+            Directory.CreateDirectory(SessionStamp.SessionDir);
+            File.WriteAllText(
+                Path.Combine(SessionStamp.SessionDir, "8081.json"),
+                "{\"pid\":8081,\"revitVersion\":\"2024\",\"shimVersion\":\"1.0\",\"shimHash\":\"aaa\",\"startedUtcTicks\":1,\"canConstructCommandData\":false}");
+
+            var loaded = SessionStamp.TryLoad(8081);
+
+            Assert.That(loaded, Is.Not.Null);
+            Assert.That(loaded!.McpPort, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Save_SerializesMcpPortKey()
+        {
+            var stamp = new SessionStamp
+            {
+                Pid = 9999,
+                RevitVersion = "2024",
+                ShimVersion = "1.0.0",
+                ShimHash = "deadbeef",
+                StartedUtcTicks = 1,
+                CanConstructCommandData = true,
+                McpPort = 51201,
+            };
+
+            stamp.Save();
+            var json = File.ReadAllText(Path.Combine(SessionStamp.SessionDir, "9999.json"));
+
+            Assert.That(json, Does.Contain("\"mcpPort\""));
+        }
+
+        [Test]
         public void HttpPort_DefaultsToZero_WhenTheFieldIsMissing()
         {
             Directory.CreateDirectory(SessionStamp.SessionDir);

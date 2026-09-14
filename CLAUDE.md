@@ -20,7 +20,16 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   `ProtocolConstants.ContractVersion`, checked at `reload-core` time, exit 9 on mismatch). It must stay
   **zero-dependency** (Revit API + `RvtDevHarness.Protocol` only): a live Serilog version conflict from
   another add-in once killed it. Never add a PackageReference to it. No dialogs (`TaskDialog`/
-  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out.
+  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out. It also
+  carries the MCP server's human-ribbon-only launcher (`McpLauncherConfig`, `McpServerLauncher`,
+  `ToggleMcpServerCommand`, `RibbonState`'s "MCP Server" button) — see `src\RvtDevHarness.Mcp` below.
+- `src\RvtDevHarness.Mcp` — net8 console, **no Revit references**. `RvtDevHarness.Mcp.exe serve` hosts a
+  loopback Streamable-HTTP MCP server (spawned only by the shim's ribbon "MCP Server" button, never by a
+  protocol path); `RvtDevHarness.Mcp.exe stdio` is an MCP server-over-stdio that is itself an MCP client
+  of that HTTP server, for Claude Code/Desktop to launch directly. Both verbs are a façade over the
+  `rvtharness` CLI verbs (`HarnessTools`/`HarnessResources` → `CliToolRunner` → `ICommand`, in-process) —
+  nothing MCP-shaped runs inside Revit itself, to avoid a `System.Text.Json`/`Microsoft.Extensions`
+  version conflict with the shim's zero-dependency rule. Design §20.
 - `src\RvtDevHarness.Core` — the hot-loadable **core** (design §19): op routing (`run`/`query`/`eval`)
   and the response shaping that used to live inline in the shim, plus `DescribeStatus()`. References only
   `RvtDevHarness.Protocol` (`Private=false`) + the Revit API — never the shim. Hot-swapped in seconds via
@@ -40,6 +49,9 @@ cycle, a core change needs `reload-core`.**
   defines itself, matched by name `RvtDevHarness.HarnessQueryAttribute`.
 - `tests\RvtDevHarness.Tests.Unit` — Revit-free NUnit; run anytime: `scripts\run-unit-tests.ps1`.
   Revit-free shim sources are link-compiled into it; keep new shim helpers Revit-free where possible.
+  Note: `SkillCommandTests` asserts against a hardcoded fixture, not the real
+  `.claude\skills\rvtharness\SKILL.md` — editing that file is NOT test-protected; check its frontmatter
+  by hand (or via `rvtharness skill`) after any edit.
 - `tests\RvtDevHarness.Tests.Revit` — in-Revit dogfood via ricaun; needs a live Revit 2024 and a
   human. Never send a blocking pipe/HTTP `run` from a test (UI-thread deadlock); `/ping` is safe.
 
@@ -49,7 +61,9 @@ cycle, a core change needs `reload-core`.**
   `-c "Debug R25"` (net8). The `.sln` has no `Debug R24` configuration — do not build the solution
   with it. Always `-p:SkipAddinDeploy=true` for impl builds (the CLI does this for you). Core builds the
   same way: `dotnet build src\RvtDevHarness.Core\RvtDevHarness.Core.csproj -c "Debug R24"` /
-  `-c "Debug R25"`.
+  `-c "Debug R25"`. MCP builds as an ordinary net8 console — one Configuration, no Revit version split:
+  `dotnet build src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj -c Debug`. `rvtharness install-mcp` is
+  Revit-open-safe (unlike `install-shim`, which needs Revit closed).
 - Definition of done for any change: both shim TFMs build clean, both Core TFMs build clean,
   `scripts\run-unit-tests.ps1` green, `tests\RvtDevHarness.Tests.Revit` builds; behavior that needs live
   Revit is listed explicitly for the human to verify (the design doc keeps a live-verification log —
@@ -94,8 +108,8 @@ stash"; shared-assembly rule).
 
 Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGate`,
 `HarnessQueryDetection`, `HttpServer`, `SnippetPreflight`, `CoreHost`, `KernelServices`,
-`CoreHostLogic`, `ProtocolBinder*`, `HarnessEventHandler` or `RequestDispatcher` goes to
-`security-executor`. Mechanical
+`CoreHostLogic`, `ProtocolBinder*`, `HarnessEventHandler`, `RequestDispatcher`, `ServeHost`,
+`BridgeCore`, `McpServerLauncher` or `ToggleMcpServerCommand` goes to `security-executor`. Mechanical
 work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
 Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
 reference files, never from memory.

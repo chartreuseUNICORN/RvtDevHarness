@@ -306,6 +306,26 @@ Anything that outlives `Execute` leaks (net48: for the session; .NET 8: pins the
 
 ---
 
+## MCP (optional)
+
+To let an MCP client (Claude Code, Claude Desktop) drive this repo's harness directly instead of a CLI
+wrapper, from the RvtDevHarness repo run:
+
+```
+rvtharness install-mcp --repo <path to this repo> --write-mcp-json
+```
+
+This deploys `RvtDevHarness.Mcp.exe` to `%LOCALAPPDATA%\RvtDevHarness\mcp\` (machine-wide, same as the
+shim), points its `--repo` default at this repo, and writes this repo's `.mcp.json`. The written project
+`.mcp.json` entry uses `"args": ["stdio", "--repo", "${CLAUDE_PROJECT_DIR:-.}"]`, so it is portable and
+**should be committed** so it travels with the repo; the `claude mcp add ...` command it also prints and
+the Claude Desktop config entry both use absolute, machine-specific paths and are not meant to be
+committed. If a Claude Code or Claude Desktop session already has the bridge open, add
+`--config-only` so `install-mcp` writes configs without redeploying the locked exe. See the
+RvtDevHarness harness repo's
+`.claude\skills\rvtharness\SKILL.md` ("MCP" section) and design doc §20 for the tool surface, ribbon
+labels, and Claude Desktop wiring.
+
 ## References
 
 - **Design doc** (authoritative architecture, session-ownership, exit codes, live-verification logs):

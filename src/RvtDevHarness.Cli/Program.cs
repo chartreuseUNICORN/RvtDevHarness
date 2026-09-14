@@ -88,6 +88,7 @@ namespace RvtDevHarness.Cli
                     new QueryCommand(),
                     new EvalCommand(),
                     new InstallShimCommand(),
+                    new InstallMcpCommand(),
                     new TestCommand(),
                     new LogsCommand(),
                     new SkillCommand(),

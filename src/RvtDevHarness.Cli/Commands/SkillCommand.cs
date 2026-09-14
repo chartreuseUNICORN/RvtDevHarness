@@ -225,6 +225,22 @@ namespace RvtDevHarness.Cli.Commands
         /// </summary>
         private static bool TryValidateFrontmatter(string content, out string error)
         {
+            return TryParseFrontmatter(content, out _, out _, out _, out error);
+        }
+
+        /// <summary>
+        /// Parses YAML frontmatter: the first non-empty line must be exactly <c>---</c>; subsequent lines up to
+        /// the next <c>---</c> line are the frontmatter and must contain non-empty <c>name:</c> and
+        /// <c>description:</c> keys. On success <paramref name="body"/> is everything after the closing
+        /// delimiter. Internal so the unit suite can run the real skill file through the same path
+        /// <c>install</c> uses.
+        /// </summary>
+        internal static bool TryParseFrontmatter(
+            string content, out string name, out string description, out string body, out string error)
+        {
+            name = string.Empty;
+            description = string.Empty;
+            body = string.Empty;
             error = string.Empty;
             var lines = content.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
 
@@ -259,33 +275,36 @@ namespace RvtDevHarness.Cli.Commands
                 return false;
             }
 
-            string? name = null;
-            string? description = null;
+            string? parsedName = null;
+            string? parsedDescription = null;
             foreach (var line in frontmatterLines)
             {
                 var trimmed = line.TrimStart();
                 if (trimmed.StartsWith("name:", StringComparison.Ordinal))
                 {
-                    name = trimmed.Substring("name:".Length).Trim();
+                    parsedName = trimmed.Substring("name:".Length).Trim();
                 }
                 else if (trimmed.StartsWith("description:", StringComparison.Ordinal))
                 {
-                    description = trimmed.Substring("description:".Length).Trim();
+                    parsedDescription = trimmed.Substring("description:".Length).Trim();
                 }
             }
 
-            if (string.IsNullOrEmpty(name))
+            if (string.IsNullOrEmpty(parsedName))
             {
                 error = "Invalid skill file: frontmatter is missing a non-empty 'name:' key.";
                 return false;
             }
 
-            if (string.IsNullOrEmpty(description))
+            if (string.IsNullOrEmpty(parsedDescription))
             {
                 error = "Invalid skill file: frontmatter is missing a non-empty 'description:' key.";
                 return false;
             }
 
+            body = string.Join("\n", lines.Skip(i + 1));
+            name = parsedName;
+            description = parsedDescription;
             return true;
         }
 

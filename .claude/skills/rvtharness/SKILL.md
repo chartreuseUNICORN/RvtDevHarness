@@ -305,6 +305,61 @@ another repo's valid manifest exists). Traps:
 - Unit suite (`scripts\run-unit-tests.ps1`, Revit-free, seconds) is safe anytime; TRX at
   `logs\dev\testresults\unit-latest.trx`.
 
+## MCP
+
+An MCP client (Claude Code, Claude Desktop, or any other MCP host) can drive the same loop through the
+`RvtDevHarness.Mcp.exe` façade instead of shelling out to the CLI. Full architecture and security notes:
+design doc §20.
+
+- **Machine locations:** exe deployed to `%LOCALAPPDATA%\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe`;
+  optional overlay config `%LOCALAPPDATA%\RvtDevHarness\mcp.json` (`exePath`, `port`, `repo`); the
+  server's loopback port is published as `mcpPort` in the session stamp
+  (`%LOCALAPPDATA%\RvtDevHarness\sessions\<pid>.json`), `0` when not running.
+- **Ribbon:** the "MCP Server" button in Revit toggles the HTTP server on/off. Labels: `(N/A)` — no
+  launcher was built at startup (see shim log); `(NOT INSTALLED)` — run `rvtharness install-mcp`;
+  `(OFF)`; `(ON :port)`. Nothing MCP-shaped runs inside Revit itself — the server is a separate process,
+  spawned only by this click, talking back to the shim over the same loopback listeners the CLI uses
+  (so every rail — gate, guard, sandbox — applies to it unchanged).
+- **When not active:** the `stdio` bridge still answers `tools/list`/`resources/list` with the full
+  static catalog, but every tool call returns an error starting "RvtDevHarness MCP server is not active
+  — click 'MCP Server' on the RvtDevHarness ribbon in Revit." Tell the human to click it; the bridge
+  reconnects on its own on the next call — no client restart needed.
+- **Tools** (façade over the CLI verbs; `structuredContent.exitCode` carries the CLI's exit code; text
+  is stdout then `--- stderr ---` then stderr):
+
+  | Tool | CLI verb |
+  |---|---|
+  | `harness_status` | `status` |
+  | `revit_query` | `query` |
+  | `revit_eval` | `eval` (gated) |
+  | `revit_run` | `run` / `reload-run` |
+  | `harness_build` | `build` |
+  | `harness_reload_core` | `reload-core` |
+  | `harness_test` | `test` |
+  | `harness_logs` | `logs` |
+  | `harness_config` | `config` |
+
+  Resources: `rvtharness://skill` (this file), `rvtharness://hotreload.json`, `rvtharness://logs/shim`
+  (last 200 lines).
+- **Client wiring — Claude Code:** the repo's checked-in `.mcp.json` (project scope, stdio transport),
+  or `claude mcp add rvtharness -- "<exe>" stdio --repo "<repo>"`, or (only while ON)
+  `claude mcp add --transport http rvtharness http://127.0.0.1:<port>/mcp` directly.
+- **Client wiring — Claude Desktop:** stdio only, via `%APPDATA%\Claude\claude_desktop_config.json`'s
+  `mcpServers` map — add an `rvtharness` entry with `"command"`/`"args": ["stdio", "--repo", "<repo>"]`
+  beside whatever else is already there. The in-app custom-connector UI is for remote OAuth servers, not
+  this.
+- **Timeouts / output size:** a long tool call (`revit_run` with `rebuild=true`, `harness_test`) can
+  exceed an MCP client's own tool timeout, and MCP tool output is capped by the client (~25k tokens by
+  default in Claude Code) — prefer narrowing flags (`--tail`, `--json`) inside the arguments over
+  dumping full logs.
+- **`install-mcp`:** `rvtharness install-mcp [--source DIR] [--repo DIR] [--port N] [--print-config]
+  [--write-desktop-config] [--write-mcp-json [PATH]] [--config-only]` deploys the exe, merges
+  `--port`/`--repo` into `mcp.json`, prints all three client snippets, and with `--write-*` merges the
+  `rvtharness` key into the target config after a `.bak-<utcstamp>` backup. Revit-open-safe (unlike
+  `install-shim`); refuses only while `RvtDevHarness.Mcp` is already running. Use `--config-only` when
+  a Claude Code or Claude Desktop session already has the bridge open (the exe is locked, so a
+  redeploy is refused).
+
 ## Updating this skill
 
 `rvtharness skill show` prints the active skill file. `rvtharness skill install <file>` validates the
@@ -338,7 +393,8 @@ skill: the backup makes the change reviewable and reversible.
 - Shim deploy: `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\` · manifest:
   `%APPDATA%\Autodesk\Revit\Addins\<V>\RvtDevHarness.Shim.addin`
 - Logs: `%LOCALAPPDATA%\RvtDevHarness\logs\shim.log|shim.clef` · sessions:
-  `…\RvtDevHarness\sessions\<pid>.json` (includes `httpPort`) · last run: `…\RvtDevHarness\last-run.json`
-  · snippet scratch projects: `…\RvtDevHarness\eval\<V>\`
+  `…\RvtDevHarness\sessions\<pid>.json` (includes `httpPort`, `mcpPort`) · last run:
+  `…\RvtDevHarness\last-run.json` · snippet scratch projects: `…\RvtDevHarness\eval\<V>\`
+  · MCP server: `…\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe` + `…\RvtDevHarness\mcp.json` (see "MCP" above)
 - Verified matrix: Revit 2024 (net48) and 2025 (net8) live-proven for the run loop; query/eval,
   HTTP, gate and guard are built and unit-tested — see design §18 for their live-verification status.

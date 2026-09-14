@@ -116,7 +116,7 @@ namespace RvtDevHarness.Cli.Commands
 
             // 4. Deploy the bin payload (overwrite; do not delete extras).
             Directory.CreateDirectory(shimDeployDir);
-            var copied = DeployFiles(sourceDir, shimDeployDir);
+            var copied = DeployHelpers.DeployFiles(sourceDir, shimDeployDir, DeployHelpers.ShimPatterns);
 
             // 5. Write the token-substituted manifest.
             var template = File.ReadAllText(templatePath);
@@ -130,6 +130,14 @@ namespace RvtDevHarness.Cli.Commands
             // 6. Ship the default core next to the shim. A missing core is a warning, never a failure:
             //    the shim install itself succeeded and `reload-core` can supply a core later.
             InstallCore(revitVersion, sourceDir, shimDeployDir, coreSourceArg, noCore, env);
+
+            // 7. The MCP server is deployed separately and is optional; mention it exactly once, and only
+            //    when it is not already there, so the happy path stays quiet.
+            if (!File.Exists(InstallMcpCommand.DeployedExePath(env.LocalAppDataRoot)))
+            {
+                env.Out.WriteLine(
+                    "MCP server not deployed; run `rvtharness install-mcp` to enable the ribbon 'MCP Server' button.");
+            }
 
             env.Out.WriteLine("Start Revit and approve the security dialog once to load the shim.");
             return ExitCodes.Ok;
@@ -272,7 +280,7 @@ namespace RvtDevHarness.Cli.Commands
                 return sourceArg;
             }
 
-            var repoRoot = FindRepoRoot(AppContext.BaseDirectory);
+            var repoRoot = DeployHelpers.FindRepoRoot(AppContext.BaseDirectory);
             if (repoRoot == null)
             {
                 detail = "Could not locate the repo root (no RvtDevHarness.sln found walking up from the CLI location). " +
@@ -369,59 +377,6 @@ namespace RvtDevHarness.Cli.Commands
             }
 
             return false;
-        }
-
-        private static string? FindRepoRoot(string startDir)
-        {
-            var dir = new DirectoryInfo(startDir);
-            while (dir != null)
-            {
-                if (File.Exists(Path.Combine(dir.FullName, "RvtDevHarness.sln")))
-                {
-                    return dir.FullName;
-                }
-                dir = dir.Parent;
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// Copies the whole runtime payload — every *.dll and *.pdb, plus *.json (the .deps.json /
-        /// .runtimeconfig.json a net8 shim build emits for Revit 2025+) EXCEPT freshness-canary
-        /// *.stamp.json sidecars. The Revit API assemblies are ExcludeAssets=runtime so they never
-        /// appear here. Overwrites; does not delete extras. Returns the count copied.
-        /// </summary>
-        private static int DeployFiles(string sourceDir, string destDir)
-        {
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var dll in Directory.EnumerateFiles(sourceDir, "*.dll"))
-            {
-                names.Add(Path.GetFileName(dll));
-            }
-
-            foreach (var pdb in Directory.EnumerateFiles(sourceDir, "*.pdb"))
-            {
-                names.Add(Path.GetFileName(pdb));
-            }
-
-            foreach (var json in Directory.EnumerateFiles(sourceDir, "*.json"))
-            {
-                var fileName = Path.GetFileName(json);
-                if (fileName.EndsWith(".stamp.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-                names.Add(fileName);
-            }
-
-            var count = 0;
-            foreach (var name in names)
-            {
-                File.Copy(Path.Combine(sourceDir, name), Path.Combine(destDir, name), overwrite: true);
-                count++;
-            }
-            return count;
         }
 
         /// <summary>

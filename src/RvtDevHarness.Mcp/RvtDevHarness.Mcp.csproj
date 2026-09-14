@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>RvtDevHarness.Mcp</AssemblyName>
+    <RootNamespace>RvtDevHarness.Mcp</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
+    <ProjectReference Include="..\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
+  </ItemGroup>
+
+</Project>

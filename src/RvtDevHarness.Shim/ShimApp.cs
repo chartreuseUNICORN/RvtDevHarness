@@ -23,6 +23,10 @@ namespace RvtDevHarness.Shim
         private ExternalEvent? _externalEvent;
         private KernelServices? _kernel;
         private CoreHost? _coreHost;
+
+        // The saved stamp instance, kept so the MCP launcher can publish/clear its port in the same
+        // record (rather than writing a second, competing stamp for this pid).
+        private SessionStamp? _stamp;
         private int _pid;
 
         // Captured once at startup and read by BuildPing on pipe/HTTP worker threads. Immutable after
@@ -157,6 +161,8 @@ namespace RvtDevHarness.Shim
                     HttpPort = httpPort,
                 };
 
+                _stamp = stamp;
+
                 try
                 {
                     stamp.Save();
@@ -164,6 +170,24 @@ namespace RvtDevHarness.Shim
                 catch (Exception ex)
                 {
                     ShimLog.Error($"Failed to write session stamp for pid {_pid}.", ex);
+                }
+
+                // The MCP launcher, built (never started) here so the ribbon can report its state from the
+                // first paint. Nothing is spawned until a human clicks "MCP Server": this stage only reads
+                // %LOCALAPPDATA%\RvtDevHarness\mcp.json and wires the seams. Its own try/catch — a missing
+                // or broken MCP install must not cost the session its transports.
+                try
+                {
+                    var mcpConfig = McpLauncherConfig.Load(localAppData, SafeLauncherLog);
+                    McpServerState.Launcher = McpServerLauncher.CreateDefault(mcpConfig, _pid, stamp);
+                    ShimLog.Info(
+                        $"MCP launcher ready (human-ribbon-only): exe={mcpConfig.ExePath}, basePort={mcpConfig.BasePort}, " +
+                        $"config={mcpConfig.ConfigPath}, status={McpServerState.Launcher.Status}.");
+                }
+                catch (Exception ex)
+                {
+                    McpServerState.Launcher = null;
+                    ShimLog.Error("Failed to build the MCP launcher; the ribbon's MCP Server button will read N/A.", ex);
                 }
 
                 try
@@ -180,7 +204,7 @@ namespace RvtDevHarness.Shim
 
                 ShimLog.Info(
                     $"Shim startup summary: pid={_pid}, revit={revitVersion}, pipe={PipeNaming.ForPid(_pid)}, " +
-                    $"httpPort={httpPort}, transactionGateOpen={TransactionGate.IsOpen}, " +
+                    $"httpPort={httpPort}, mcp={McpStatusText()}, transactionGateOpen={TransactionGate.IsOpen}, " +
                     $"saveSyncGuardActive={SaveSyncGuard.Active}, coreLoaded={_coreHost?.IsLoaded ?? false}, " +
                     $"coreAssembly={_coreHost?.AssemblyPath}");
             }
@@ -199,6 +223,25 @@ namespace RvtDevHarness.Shim
             }
 
             return Result.Succeeded;
+        }
+
+        /// <summary>
+        /// The launcher's status word for the startup summary. The MCP server is never running at this
+        /// point — only a human ribbon click starts it — so the interesting fact is whether it is INSTALLED
+        /// (<c>Stopped</c>) or not (<c>NotInstalled</c>); logging the stamp's <c>mcpPort</c> here only ever
+        /// printed 0. <c>N/A</c> means the launcher itself could not be built.
+        /// </summary>
+        private static string McpStatusText()
+        {
+            try
+            {
+                var launcher = McpServerState.Launcher;
+                return launcher == null ? "N/A" : launcher.Status.ToString();
+            }
+            catch (Exception)
+            {
+                return "N/A";
+            }
         }
 
         public Result OnShutdown(UIControlledApplication application)
@@ -239,6 +282,19 @@ namespace RvtDevHarness.Shim
             catch (Exception ex)
             {
                 ShimLog.Error("Failed to stop the harness core.", ex);
+            }
+
+            // The MCP server is a child process, so it would outlive Revit if nobody killed it - and its
+            // published port would then point at a server with no session behind it. Stopped here (after
+            // the core, before the stamp is deleted) in its own try/catch.
+            try
+            {
+                McpServerState.Launcher?.Stop();
+                McpServerState.Launcher = null;
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to stop the MCP server.", ex);
             }
 
             try
@@ -464,6 +520,30 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>
+        /// The (message, exception?) sink handed to <see cref="McpLauncherConfig.Load"/> at startup: an
+        /// exception logs at Error, everything else at Info. Never throws — startup logging must not be
+        /// able to take the stage down.
+        /// </summary>
+        private static void SafeLauncherLog(string message, Exception? ex)
+        {
+            try
+            {
+                if (ex != null)
+                {
+                    ShimLog.Error(message, ex);
+                }
+                else
+                {
+                    ShimLog.Info(message);
+                }
+            }
+            catch (Exception)
+            {
+                // ignore
+            }
+        }
+
 #if !NET
         private static void SafeBinderLog(string message, Exception? ex)
         {
@@ -505,9 +585,11 @@ namespace RvtDevHarness.Shim
                 AddButton(panel, shimPath, "RvtDevHarnessCloseGate", "Close\nGate", "RvtDevHarness.Shim.CloseTransactionGateCommand");
                 RibbonState.SaveGuardButton = AddButton(
                     panel, shimPath, "RvtDevHarnessAllowSaveSync", "Allow\nSave/Sync", "RvtDevHarness.Shim.AllowSaveAndSyncCommand");
+                RibbonState.McpButton = AddButton(
+                    panel, shimPath, "RvtDevHarnessMcpServer", "MCP\nServer", "RvtDevHarness.Shim.ToggleMcpServerCommand");
 
                 RibbonState.Refresh();
-                ShimLog.Info("Ribbon panel 'RvtDevHarness' created: Re-run last, Open Gate, Close Gate, Allow Save/Sync.");
+                ShimLog.Info("Ribbon panel 'RvtDevHarness' created: Re-run last, Open Gate, Close Gate, Allow Save/Sync, MCP Server.");
             }
             catch (Exception ex)
             {
