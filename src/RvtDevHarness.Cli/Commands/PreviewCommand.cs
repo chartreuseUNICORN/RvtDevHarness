@@ -11,8 +11,9 @@ namespace RvtDevHarness.Cli.Commands
     /// [--using NS,...] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]</c> — compiles a
     /// model-mutating snippet marked <c>[RvtDevHarness.HarnessPreview]</c> and sends it to the shim, which
     /// dry-runs it inside a harness-owned transaction group that is always rolled back. Nothing is applied:
-    /// the outcome is drawn as a light-blue overlay and left pending until a human clicks Accept Change or
-    /// Reject Change on the ribbon. The transaction gate is never consulted, so exit 8 cannot happen here.
+    /// the outcome is drawn as a light-blue overlay and left pending until a human clicks Accept or
+    /// Reject on the RvtDevHarness options bar (under the ribbon). The transaction gate is never
+    /// consulted, so exit 8 cannot happen here.
     ///
     /// <c>rvtharness preview --clear</c> withdraws the agent's own pending proposal. It builds nothing and
     /// needs no human (removing a pending set can never change the model), so it skips preflight entirely.

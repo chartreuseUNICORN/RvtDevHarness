@@ -146,7 +146,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(text, Does.Contain("Overlay: drawn (144 triangles)"));
             Assert.That(text, Does.Contain("Basic Wall"));
             Assert.That(text, Does.Contain("created 3 elements"));
-            Assert.That(text, Does.Contain("Accept Change"));
+            Assert.That(text, Does.Contain("options bar"));
             Assert.That(_http.LastPath, Is.EqualTo("/preview"));
         }
 

@@ -48,7 +48,8 @@ namespace RvtDevHarness.Shim
         /// <see cref="CommandInvoker.Invoke"/>; <c>/core/reload</c> reaches <c>CoreHost.Reload</c>, which
         /// cannot run impl code at all; and <c>/preview</c> reaches <c>CommandInvoker.InvokePreview</c>,
         /// which refuses any type not carrying the preview marker and always rolls its dry run back. In
-        /// particular NO route here can issue a replay permit or run a replay — Accept is a ribbon click.
+        /// particular NO route here can issue a replay permit or run a replay — Accept is a human click
+        /// (options bar, or the fallback ribbon button).
         /// </summary>
         public static string? OpForPost(string absolutePath)
         {

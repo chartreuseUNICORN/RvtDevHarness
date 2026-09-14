@@ -496,8 +496,8 @@ namespace RvtDevHarness.Cli.Snippets
             switch (state)
             {
                 case "awaiting-human":
-                    return "Ask the human to review the light-blue overlay in Revit and click Accept Change / " +
-                        "Reject Change on the RvtDevHarness ribbon (Prev/Next cycle options).";
+                    return "Ask the human to review the light-blue overlay in Revit and click Accept / " +
+                        "Reject on the RvtDevHarness options bar, under the ribbon (<< / >> cycle options).";
                 case "previewed-refused":
                     return "Revit refused the change during the dry run; nothing is pending.";
                 case "previewed-empty":
@@ -556,7 +556,7 @@ namespace RvtDevHarness.Cli.Snippets
             writer.WriteLine(
                 "the proposed geometry as a light-blue overlay in Revit, and leaves the change pending until a");
             writer.WriteLine(
-                "human clicks Accept Change or Reject Change on the RvtDevHarness ribbon. The transaction gate is");
+                "human clicks Accept or Reject on the RvtDevHarness options bar (under the ribbon). The transaction gate is");
             writer.WriteLine(
                 "never consulted, so a preview never returns exit 8.");
         }

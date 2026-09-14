@@ -10,6 +10,12 @@ namespace RvtDevHarness.Shim
     /// the shim has for those toggles - the harness never opens a dialog (design: no TaskDialog /
     /// MessageBox anywhere in the shim), so the button text is what tells the human the current state.
     ///
+    /// For change preview the primary surface is NOT a button: <see cref="PreviewOptionsBar"/> — the WPF
+    /// strip in the slot Revit's own Options Bar uses — carries Accept/Reject/cycle (change-preview design
+    /// §8). <see cref="Refresh"/> drives it, and the four preview PushButtons here are the FALLBACK: they
+    /// are hidden once the bar attaches and stay visible, labelled as before, when Revit's visual tree did
+    /// not match and the bar could not attach.
+    ///
     /// Purely cosmetic: nothing here participates in an authorization decision, and every member is
     /// failure-tolerant, because a headless or partially built ribbon must never break the gate.
     /// </summary>
@@ -66,7 +72,21 @@ namespace RvtDevHarness.Shim
                     mcp.ItemText = McpLabel();
                 }
 
-                RefreshPreviewButtons();
+                // The options bar is the PRIMARY change-preview surface; the four ribbon buttons are only
+                // the fallback for a Revit whose visual tree the bar could not find. Refresh the bar first,
+                // then either hide the buttons (bar attached) or label them (bar not attached). Every button
+                // is guarded on its own: a Revit that refuses one Visible setter must not cost the rest.
+                var model = PreviewOptionsBarModel.From(PendingChangeState.Store);
+                PreviewOptionsBar.Refresh(model);
+
+                if (PreviewOptionsBar.IsAttached)
+                {
+                    HidePreviewButtons();
+                }
+                else
+                {
+                    RefreshPreviewButtons();
+                }
             }
             catch (Exception ex)
             {
@@ -75,7 +95,40 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Labels the four change-preview buttons from <see cref="PendingChangeState"/>. The shim opens no
+        /// Hides the four change-preview buttons once <see cref="PreviewOptionsBar"/> has attached, so the
+        /// human has ONE decision surface rather than two that disagree. Each setter is guarded on its own —
+        /// <c>RibbonItem.Visible</c> is a Revit call and a single refusal must not leave the other three
+        /// visible. Purely cosmetic: the commands behind the buttons are unchanged and still refuse on their
+        /// own terms if something reaches them.
+        /// </summary>
+        private static void HidePreviewButtons()
+        {
+            TryHide(AcceptButton);
+            TryHide(RejectButton);
+            TryHide(PrevButton);
+            TryHide(NextButton);
+        }
+
+        private static void TryHide(PushButton? button)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            try
+            {
+                button.Visible = false;
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("RibbonState: hiding a fallback preview button failed; it stays visible.", ex); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>
+        /// Labels the four change-preview buttons from <see cref="PendingChangeState"/>. The FALLBACK path,
+        /// used only while <see cref="PreviewOptionsBar"/> has not attached. The shim opens no
         /// dialogs, so this text is the whole of the human's feedback: how many options are pending, which
         /// one the light-blue overlay is currently showing, and — via "(none)" — that a click would do
         /// nothing. Revit gives no way to grey a PushButton out from here, so "(none)" stands in for

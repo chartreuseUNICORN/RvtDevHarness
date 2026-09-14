@@ -170,6 +170,13 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStyle.cs">
       <Link>Linked\PreviewOverlayStyle.cs</Link>
     </Compile>
+    <!-- Same split again for the change-preview options bar: PreviewOptionsBar.cs is pure WPF against
+         Revit's own ribbon visual tree and cannot be linked, but every decision a human sees (does the bar
+         appear, does it offer cycling, what does the caption claim) lives in this Revit-free, WPF-free
+         model and is dogfooded from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOptionsBarModel.cs">
+      <Link>Linked\PreviewOptionsBarModel.cs</Link>
+    </Compile>
   </ItemGroup>
 
 </Project>

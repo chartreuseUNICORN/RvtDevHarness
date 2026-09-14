@@ -165,7 +165,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(result.IsError, Is.False);
             Assert.That(Text(result), Does.Contain("PREVIEWED, not applied"));
             Assert.That(Text(result), Does.Contain("transaction gate is CLOSED"));
-            Assert.That(Text(result), Does.Contain("Accept Change"));
+            Assert.That(Text(result), Does.Contain("options bar"));
             Assert.That(Text(result), Does.Contain("pendingChange.state"));
             Assert.That(Text(result), Does.Contain("State: awaiting-human"));
             Assert.That(Text(result), Does.Contain("created 2 walls"));
@@ -254,7 +254,7 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(Text(result), Does.Contain("REFUSED"));
             Assert.That(Text(result), Does.Contain("Wall is too short"));
-            Assert.That(Text(result), Does.Not.Contain("Accept Change"));
+            Assert.That(Text(result), Does.Not.Contain("options bar"));
             Assert.That(Structured(result).GetProperty("state").GetString(), Is.EqualTo("previewed-refused"));
         }
 
@@ -289,7 +289,7 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(Text(result), Does.Contain("1/2 narrow: awaiting-human"));
             Assert.That(Text(result), Does.Contain("2/2 wide: awaiting-human"));
-            Assert.That(Text(result), Does.Contain("Next"));
+            Assert.That(Text(result), Does.Contain("options bar"));
             Assert.That(Text(result), Does.Contain("pendingChange.state"));
 
             var options = Structured(result).GetProperty("options");

@@ -186,7 +186,8 @@ A third mode sits between `query` (always rolled back) and `eval` (applies immed
 is open): **preview** dry-runs a model-mutating snippet inside a harness-owned transaction group that
 is ALWAYS rolled back — regardless of the gate — captures what Revit actually produced, and draws it
 as a light-blue, 80%-transparent overlay in the active 3D view. Nothing persists until a human clicks
-**Accept Change** on the ribbon. Full design: `docs\change-preview-design.md`.
+**Accept** on the RvtDevHarness options bar (the strip under the ribbon that appears while a change is
+pending). Full design: `docs\change-preview-design.md`.
 
 **When to use `revit_eval` vs `revit_preview`:** `revit_eval` picks its own path — it reads the gate
 first, and with the gate OPEN and `preview` not requested it applies the change exactly as before;
@@ -197,16 +198,17 @@ and never applies anything.
 
 **The gate-closed fallback, concretely:** a `revit_eval` call with the gate closed does NOT return exit
 8 any more. It returns exit 0 with `structuredContent.previewed = true`, `changeSetId` and `state`, and
-its text tells you to ask the human to review the light-blue overlay and click **Accept Change** or
-**Reject Change**, then call `harness_status` and read `pendingChange.state` — do not retry the call.
+its text tells you to ask the human to review the light-blue overlay and click **Accept** or
+**Reject**, then call `harness_status` and read `pendingChange.state` — do not retry the call.
 
-**Human ribbon buttons** (RvtDevHarness panel, alongside Open Gate / Allow Save/Sync):
+**Human options bar** (appears under the ribbon while a change is pending; the ribbon's four buttons
+remain only as a fallback if the bar cannot attach):
 
 | Button | Enabled | Does |
 |---|---|---|
-| **Accept Change** | one option is `awaiting-human` | Replays the exact previewed bytes for real, in a committed transaction; resolves `accepted` or `accepted-diverged` |
-| **Reject Change** | one option is `awaiting-human` | Discards the pending set; resolves `rejected` |
-| **◀ Prev Option** / **Next ▶ Option** | 2+ options pending | Cycles which option's overlay is shown; Accept always commits whichever one is currently shown |
+| **Accept** | one option is `awaiting-human` | Replays the exact previewed bytes for real, in a committed transaction; resolves `accepted` or `accepted-diverged` |
+| **Reject** | one option is `awaiting-human` | Discards the pending set; resolves `rejected` |
+| `<<` `>>` | shown only when 2+ options are pending | Cycles which option's overlay is shown; Accept always commits whichever one is currently shown |
 
 **Reading `pendingChange.state` via `harness_status`:** the status payload's `pendingChange` object
 carries `state`, `selectedIndex`, `optionCount`, `ageSeconds`, the `options` list (each with `id`,

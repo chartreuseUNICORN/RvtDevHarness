@@ -15,6 +15,12 @@
     <!-- install-shim copies the whole bin output (Shim + Protocol only now — no Serilog), so lock
          the transitive closure into the output folder. -->
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- WPF, for PreviewOptionsBar only: the change-preview options bar is a WPF strip injected into
+         Revit's own ribbon root grid (change-preview design §8). This pulls in PresentationFramework /
+         PresentationCore / WindowsBase, which are FRAMEWORK references on both TFMs (the .NET Framework
+         reference assemblies on net48, the Microsoft.WindowsDesktop.App shared framework on net8) — no
+         DLL is copied to bin, so the zero-dependency rule still holds. -->
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
 
   <!-- Revit 2024 / net48 (the LoaderNet48 path). -->
@@ -52,6 +58,15 @@
     <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2024.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- Reference-only: AdWindows.dll is the Autodesk.Windows ribbon assembly Revit itself ships and
+         loads; PreviewOptionsBar needs exactly one member of it (ComponentManager.Ribbon) to find the
+         ribbon's root grid. ExcludeAssets=runtime keeps it out of bin, so it is NOT a runtime dependency
+         and the zero-dependency rule is intact. UIFramework.dll is deliberately NOT referenced: Revit's
+         built-in options bar is matched by type NAME ("DialogBarControl") so a renamed internal degrades
+         to "could not attach" instead of a TypeLoadException. -->
+    <PackageReference Include="Nice3point.Revit.Api.AdWindows" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
   <ItemGroup Condition="'$(RevitVersion)' == '2025'">
     <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2025.0.*">
@@ -60,12 +75,30 @@
     <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- Reference-only: AdWindows.dll is the Autodesk.Windows ribbon assembly Revit itself ships and
+         loads; PreviewOptionsBar needs exactly one member of it (ComponentManager.Ribbon) to find the
+         ribbon's root grid. ExcludeAssets=runtime keeps it out of bin, so it is NOT a runtime dependency
+         and the zero-dependency rule is intact. UIFramework.dll is deliberately NOT referenced: Revit's
+         built-in options bar is matched by type NAME ("DialogBarControl") so a renamed internal degrades
+         to "could not attach" instead of a TypeLoadException. -->
+    <PackageReference Include="Nice3point.Revit.Api.AdWindows" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
   <ItemGroup Condition="'$(RevitVersion)' == '2026'">
     <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2026.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
     <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <!-- Reference-only: AdWindows.dll is the Autodesk.Windows ribbon assembly Revit itself ships and
+         loads; PreviewOptionsBar needs exactly one member of it (ComponentManager.Ribbon) to find the
+         ribbon's root grid. ExcludeAssets=runtime keeps it out of bin, so it is NOT a runtime dependency
+         and the zero-dependency rule is intact. UIFramework.dll is deliberately NOT referenced: Revit's
+         built-in options bar is matched by type NAME ("DialogBarControl") so a renamed internal degrades
+         to "could not attach" instead of a TypeLoadException. -->
+    <PackageReference Include="Nice3point.Revit.Api.AdWindows" Version="2026.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
   </ItemGroup>

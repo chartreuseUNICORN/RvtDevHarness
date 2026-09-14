@@ -123,7 +123,7 @@ namespace RvtDevHarness.Mcp
             return
                 $"This change was PREVIEWED, not applied, because {reason}. The proposed geometry is drawn " +
                 "light blue at 80% transparency in Revit's active 3D view. Ask the human to review it and " +
-                "click **Accept Change** or **Reject Change** on the RvtDevHarness ribbon, then call " +
+                "click **Accept** or **Reject** on the RvtDevHarness options bar (under the ribbon), then call " +
                 "harness_status and read pendingChange.state. Do not retry revit_eval for this change." +
                 (gateOpen ? string.Empty : " Exit code 8 is not used here: a preview never consults the gate.");
         }
@@ -188,14 +188,14 @@ namespace RvtDevHarness.Mcp
         public static string OptionsEpilogue(int optionCount)
         {
             var cycling = optionCount > 1
-                ? "The human can cycle between the options with **◀ Prev Option** / **Next ▶ Option** on the " +
-                  "RvtDevHarness ribbon; **Accept Change** commits whichever option is shown. "
+                ? "The human can cycle between the options with **<<** / **>>** on the " +
+                  "RvtDevHarness options bar (under the ribbon); **Accept** commits whichever option is shown. "
                 : string.Empty;
 
             return
                 "Nothing has been applied to the model. The selected option is drawn light blue at 80% " +
                 "transparency in Revit's active 3D view. " + cycling +
-                "Ask the human to review and click **Accept Change** or **Reject Change**, then call " +
+                "Ask the human to review and click **Accept** or **Reject**, then call " +
                 "harness_status and read pendingChange.state.";
         }
 

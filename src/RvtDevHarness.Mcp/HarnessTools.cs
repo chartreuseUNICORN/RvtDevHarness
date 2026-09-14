@@ -50,7 +50,8 @@ namespace RvtDevHarness.Mcp
                      "transaction gate and save/sync guard. Start here before any other harness tool. The selected " +
                      "session also carries \"pendingChange\": the change set a preview left awaiting a human, with " +
                      "its state, its options (label and added/modified/deleted counts) and the index of the option " +
-                     "currently shown in Revit. After asking the human to click Accept Change or Reject Change, call " +
+                     "currently shown in Revit. After asking the human to click Accept or Reject on the options bar " +
+                     "(under the ribbon), call " +
                      "this tool again and read pendingChange.state - \"accepted\", \"rejected\", \"stale\" or still " +
                      "\"awaiting-human\" - instead of re-running the change." + ExitCodeTail)]
         public static CallToolResult HarnessStatus(
@@ -86,10 +87,11 @@ namespace RvtDevHarness.Mcp
                      "the RvtDevHarness ribbon and preview=false, the snippet runs for real and the model changes. " +
                      "PREVIEW: if the gate is closed, or preview=true, the snippet is instead dry-run inside a " +
                      "harness-owned transaction group that is always rolled back, and its outcome is drawn as a " +
-                     "light-blue overlay in Revit's active 3D view for a human to Accept or Reject from the ribbon. " +
+                     "light-blue overlay in Revit's active 3D view for a human to Accept or Reject on the options " +
+                     "bar (under the ribbon). " +
                      "A preview never consults the gate, so exit code 8 no longer occurs here: a closed gate returns " +
                      "exit 0 with previewed=true in structuredContent, plus changeSetId and state. Do not retry a " +
-                     "previewed change - ask the human to click Accept Change or Reject Change, then call " +
+                     "previewed change - ask the human to click Accept or Reject on the options bar, then call " +
                      "harness_status and read pendingChange.state. " + SnippetContract + ExitCodeTail)]
         public static CallToolResult RevitEval(
             CliToolRunner runner,
@@ -172,8 +174,8 @@ namespace RvtDevHarness.Mcp
                      "rolled back; the outcome is drawn as a light-blue overlay in Revit's active 3D view and left " +
                      "pending for a human. The transaction gate is never consulted, so this works while the gate is " +
                      "closed and never returns exit code 8. The human cycles the overlay between options with " +
-                     "\"◀ Prev Option\" / \"Next ▶ Option\" on the RvtDevHarness ribbon and commits whichever one is " +
-                     "shown with \"Accept Change\" (or discards the set with \"Reject Change\"). After calling this, " +
+                     "\"<<\" / \">>\" on the RvtDevHarness options bar (under the ribbon) and commits whichever one is " +
+                     "shown with \"Accept\" (or discards the set with \"Reject\"). After calling this, " +
                      "ask the human to review, then call harness_status and read pendingChange.state - do not re-run " +
                      "the options. Use revit_eval for a single change you want applied outright. " + SnippetContract +
                      ExitCodeTail)]
@@ -288,8 +290,8 @@ namespace RvtDevHarness.Mcp
         [Description("Withdraws the pending change set this agent proposed with revit_preview or a previewed " +
                      "revit_eval, and clears the light-blue overlay from Revit's views. It can only ever remove a " +
                      "proposal, so it needs no human and never changes the model. Use it when the proposal is " +
-                     "obsolete and you are about to preview something else; a human's Reject Change does the same " +
-                     "thing from the ribbon." + ExitCodeTail)]
+                     "obsolete and you are about to preview something else; a human's Reject does the same " +
+                     "thing from the options bar." + ExitCodeTail)]
         public static CallToolResult RevitPreviewClear(
             CliToolRunner runner,
             [Description("Target a specific Revit process id.")] int? pid = null,
