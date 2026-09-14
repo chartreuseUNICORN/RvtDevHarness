@@ -425,6 +425,14 @@ design doc §20.
   `install-shim`); refuses only while `RvtDevHarness.Mcp` is already running. Use `--config-only` when
   a Claude Code or Claude Desktop session already has the bridge open (the exe is locked, so a
   redeploy is refused).
+- **After adding or changing tools:** the ribbon spawns the DEPLOYED exe, and every client's stdio
+  bridge is that same exe, so new tools are invisible until it is redeployed: ribbon MCP Server OFF →
+  close every Claude Code / Claude Desktop session that has the bridge open → `rvtharness install-mcp`
+  → MCP Server ON → reconnect the client (its tool list is read once per connection). `status` does
+  NOT detect a stale MCP exe; compare hashes of
+  `src\RvtDevHarness.Mcp\bin\Debug\net8.0\RvtDevHarness.Mcp.dll`
+  and `%LOCALAPPDATA%\RvtDevHarness\mcp\RvtDevHarness.Mcp.dll` (2026-09-14: a 09:53 deploy hid the
+  preview tools for the whole verification session).
 
 ## Updating this skill
 
@@ -453,6 +461,7 @@ skill: the backup makes the change reviewable and reversible.
 | status lists 2 sessions, everything exits 7 | Expected. Route with `--revit-version` or `--pid`. |
 | install-shim exit 1 "Revit is running" | By design. Close ALL Revit versions first. |
 | Log file shows 0 bytes | NTFS metadata lag while Revit holds it open. Read the file anyway. |
+| Preview overlay "vanished" during a human check (orbit, view switch) | Before blaming the renderer, check the log for a `preview --clear`, Reject, Accept or `stale` line between your question and the human's answer. Rule for live checks: never clear, replace or re-preview the pending set between asking the human for an observation and receiving it — one pending set per round-trip (2026-09-14: a `--clear` issued right after "looks great" produced a false "does not survive orbiting"). |
 
 ## Machine locations
 
