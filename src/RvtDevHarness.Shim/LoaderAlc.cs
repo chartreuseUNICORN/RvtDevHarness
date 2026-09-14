@@ -55,6 +55,16 @@ namespace RvtDevHarness.Shim
         public Assembly LoadedAssembly { get; private set; }
 
         /// <summary>
+        /// The IL bytes this loader stream-loaded, retained so a previewed change can later be replayed
+        /// from exactly the code that ran (design §2/§9). Never null after a successful construction.
+        /// A plain byte[]: retaining it pins nothing.
+        /// </summary>
+        public byte[] DllBytes { get; private set; } = new byte[0];
+
+        /// <summary>The matching PDB bytes when one was present/supplied; null otherwise.</summary>
+        public byte[]? PdbBytes { get; private set; }
+
+        /// <summary>
         /// Creates a fresh collectible ALC named after the target, stream-loads the target DLL (+ its .pdb
         /// if present) into it with ZERO file locks, and sets <see cref="LoaderNet48.ImplDirEnvVar"/> to the
         /// target's directory for the load's duration. Throws if the target does not exist or cannot be
@@ -81,7 +91,14 @@ namespace RvtDevHarness.Shim
 
             try
             {
-                LoadedAssembly = LoadFromDisk(_context, full);
+                DllBytes = File.ReadAllBytes(full);
+                var pdbPath = Path.Combine(ImplDir, Path.GetFileNameWithoutExtension(full) + ".pdb");
+                if (File.Exists(pdbPath))
+                {
+                    PdbBytes = File.ReadAllBytes(pdbPath);
+                }
+
+                LoadedAssembly = LoadFromBytesInto(_context, DllBytes, PdbBytes);
             }
             catch
             {
@@ -89,6 +106,77 @@ namespace RvtDevHarness.Shim
                 Dispose();
                 throw;
             }
+        }
+
+        /// <summary>
+        /// The from-bytes load path (change-preview replay, design §2/§9): stream-loads bytes already held
+        /// in memory into a FRESH collectible ALC, so a human-accepted replay runs exactly the code whose
+        /// SHA-256 they accepted rather than whatever now sits in the CLI's shared scratch folder.
+        ///
+        /// <paramref name="originalDllPath"/> is never read from disk and need not exist: its DIRECTORY
+        /// becomes <see cref="ImplDir"/>, used only as the dependency-resolution fallback and the scoped
+        /// <see cref="LoaderNet48.ImplDirEnvVar"/> value, and its file name only names the context.
+        /// </summary>
+        public LoaderAlc(byte[] dllBytes, byte[]? pdbBytes, string originalDllPath, Action<string, Exception?>? log = null)
+        {
+            if (dllBytes == null || dllBytes.Length == 0)
+            {
+                throw new ArgumentException("Impl assembly bytes are required.", nameof(dllBytes));
+            }
+
+            _log = log;
+
+            var simpleName = "impl";
+            ImplDir = string.Empty;
+            if (!string.IsNullOrEmpty(originalDllPath))
+            {
+                try
+                {
+                    var full = Path.GetFullPath(originalDllPath);
+                    ImplDir = Path.GetDirectoryName(full) ?? string.Empty;
+                    var leaf = Path.GetFileNameWithoutExtension(full);
+                    if (!string.IsNullOrEmpty(leaf))
+                    {
+                        simpleName = leaf;
+                    }
+                }
+                catch
+                {
+                    // A malformed original path costs us only the resolve fallback and a nicer context name.
+                    ImplDir = string.Empty;
+                }
+            }
+
+            var contextName = "RvtDevHarness-" + simpleName + "-replay-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            _context = new ImplAlc(contextName, ImplDir);
+
+            _priorImplDir = Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar);
+            Environment.SetEnvironmentVariable(LoaderNet48.ImplDirEnvVar, ImplDir);
+
+            try
+            {
+                DllBytes = dllBytes;
+                PdbBytes = pdbBytes != null && pdbBytes.Length > 0 ? pdbBytes : null;
+                LoadedAssembly = LoadFromBytesInto(_context, DllBytes, PdbBytes);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>Stream-loads in-memory IL (+ optional PDB) into <paramref name="ctx"/>. Takes no file lock, by construction.</summary>
+        private static Assembly LoadFromBytesInto(AssemblyLoadContext ctx, byte[] dllBytes, byte[]? pdbBytes)
+        {
+            using var dllStream = new MemoryStream(dllBytes);
+            if (pdbBytes != null && pdbBytes.Length > 0)
+            {
+                using var pdbStream = new MemoryStream(pdbBytes);
+                return ctx.LoadFromStream(dllStream, pdbStream);
+            }
+
+            return ctx.LoadFromStream(dllStream);
         }
 
         /// <summary>

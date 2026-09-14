@@ -119,6 +119,7 @@ namespace RvtDevHarness.Cli.Commands
                 env.Out.WriteLine(
                     $"Gate: {(probe.Ping.GateOpen ? "OPEN" : "CLOSED")}   " +
                     $"Save/Sync guard: {(probe.Ping.SaveGuardActive ? "ON" : "OFF")}");
+                WritePendingChange(env, probe.Ping);
                 WriteCore(env, probe.Ping);
             }
             else if (probe.Problem != null)
@@ -144,6 +145,82 @@ namespace RvtDevHarness.Cli.Commands
                 {
                     env.Out.WriteLine($"  - {problem}");
                 }
+            }
+        }
+
+        /// <summary>
+        /// Reports the kernel's pending change set: the state, and — while a human's decision is
+        /// outstanding — each proposed option with its counts (the selected one marked <c>*</c>) and the
+        /// set's age. The last resolved change is reported whenever the kernel still remembers one, so an
+        /// Accept or Reject that happened between two status calls is never missed. A shim with no preview
+        /// support omits the dictionary entirely, which prints as "(n/a)" rather than a state.
+        /// </summary>
+        private static void WritePendingChange(CliEnvironment env, PingResultResponse ping)
+        {
+            var pending = ping.PendingChange;
+            if (pending == null)
+            {
+                env.Out.WriteLine("Pending change: (n/a)");
+                return;
+            }
+
+            var state = Text(Get(pending, "state"));
+            env.Out.WriteLine($"Pending change: {(state.Length == 0 ? "none" : state)}");
+
+            if (state == "awaiting-human")
+            {
+                var options = Get(pending, "options") as List<object?> ?? new List<object?>();
+                var selectedIndex = Number(Get(pending, "selectedIndex"));
+                var optionCount = options.Count > 0 ? options.Count : (int)Number(Get(pending, "optionCount"));
+
+                for (var i = 0; i < options.Count; i++)
+                {
+                    if (!(options[i] is Dictionary<string, object?> option))
+                    {
+                        continue;
+                    }
+
+                    var mark = i == selectedIndex ? "*" : " ";
+                    env.Out.WriteLine(
+                        $"  {mark} option {i + 1}/{optionCount}: \"{Text(Get(option, "label"))}\" " +
+                        $"(+{Number(Get(option, "added"))} ~{Number(Get(option, "modified"))} " +
+                        $"-{Number(Get(option, "deleted"))}) [{Text(Get(option, "id"))}]");
+                }
+
+                env.Out.WriteLine($"  age: {Number(Get(pending, "ageSeconds"))}s");
+            }
+
+            if (Get(pending, "lastResolved") is Dictionary<string, object?> last)
+            {
+                var divergence = Text(Get(last, "divergence"));
+                env.Out.WriteLine(
+                    $"  last: {Text(Get(last, "label"))} -> {Text(Get(last, "state"))}" +
+                    (divergence.Length > 0 ? $" [{divergence}]" : string.Empty));
+            }
+        }
+
+        private static object? Get(Dictionary<string, object?> bag, string key)
+        {
+            return bag.TryGetValue(key, out var value) ? value : null;
+        }
+
+        /// <summary>A decoded JSON scalar as text; empty for null.</summary>
+        private static string Text(object? value)
+        {
+            return value == null ? string.Empty : FormatStatusValue(value);
+        }
+
+        /// <summary>A decoded JSON number as a long (the codec hands back long or double).</summary>
+        private static long Number(object? value)
+        {
+            switch (value)
+            {
+                case long l:
+                    return l;
+                case double d:
+                    return (long)d;
+                default:
+                    return 0;
             }
         }
 
@@ -225,6 +302,9 @@ namespace RvtDevHarness.Cli.Commands
                     selected["coreContractVersion"] = probe.Ping.CoreContractVersion;
                     selected["coreAlcLeaks"] = probe.Ping.CoreAlcLeaks;
                     selected["coreStatus"] = probe.Ping.CoreStatus;
+                    // Verbatim: the kernel owns this shape, and an agent reads pendingChange.state from it.
+                    // Always present (null when the shim sent none) so absence is unambiguous.
+                    selected["pendingChange"] = probe.Ping.PendingChange;
                 }
                 else if (probe.Problem != null)
                 {

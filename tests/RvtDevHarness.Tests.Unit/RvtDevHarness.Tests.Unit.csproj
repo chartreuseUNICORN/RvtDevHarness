@@ -79,6 +79,24 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\CoreStatus.cs">
       <Link>Linked\CoreStatus.cs</Link>
     </Compile>
+    <!-- Same link-compile pattern for the core's change-preview half: the op routing / response shaping
+         and the mesh accumulator behind the overlay budgets. ChangeSetCapture.cs and
+         PreviewCapturerFactory.cs are deliberately NOT linked - they are the only core sources that name
+         Autodesk.Revit.DB types, and PreviewCapturerFactory exists precisely so PreviewHandler does not.
+         This project compiles its own Revit-free stand-in of that factory (in PreviewHandlerTests.cs). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\PreviewHandler.cs">
+      <Link>Linked\PreviewHandler.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs">
+      <Link>Linked\PreviewMeshBuilder.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern: PreviewGeometryPolicy is the Revit-free half of the "what may the
+         overlay draw" decision - the category exclusion (non-model, room-like, unnamed) and the
+         before/after geometry comparison that keeps side-effect modifications out of the mesh.
+         ChangeSetCapture feeds it plain strings, longs and doubles, so the rules are dogfooded here. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs">
+      <Link>Linked\PreviewGeometryPolicy.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
@@ -131,6 +149,39 @@
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\McpServerLauncher.cs">
       <Link>Linked\McpServerLauncher.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern for the three new Revit-free change-preview kernel types (plan
+         crystalline-tinkering-spark, step 2): the preview marker detection (mirrors
+         HarnessQueryDetection), the pending-change state machine, and the overlay mesh holder. All three
+         touch no Revit types, so their state-machine behaviour is dogfooded Revit-free from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessPreviewDetection.cs">
+      <Link>Linked\HarnessPreviewDetection.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PendingChangeStore.cs">
+      <Link>Linked\PendingChangeStore.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs">
+      <Link>Linked\PreviewOverlayStore.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern again for the overlay's live style override. PreviewOverlayServer.cs
+         itself cannot be linked (it is all Revit DirectContext3D types), but the file parsing, clamping
+         and fallback rules that decide what the overlay looks like are Revit-free and split out here on
+         purpose, so a human hand-editing preview-overlay.json mid-session is dogfooded from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStyle.cs">
+      <Link>Linked\PreviewOverlayStyle.cs</Link>
+    </Compile>
+    <!-- And again for the edge extractor: turning a triangle list into unique undirected lines is pure
+         arithmetic with no Revit type in sight, so the dedupe, the index-range guard and the cap are
+         dogfooded from net8 rather than only being observable in a live Revit frame. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewEdgeExtractor.cs">
+      <Link>Linked\PreviewEdgeExtractor.cs</Link>
+    </Compile>
+    <!-- Same split again for the change-preview options bar: PreviewOptionsBar.cs is pure WPF against
+         Revit's own ribbon visual tree and cannot be linked, but every decision a human sees (does the bar
+         appear, does it offer cycling, what does the caption claim) lives in this Revit-free, WPF-free
+         model and is dogfooded from net8. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOptionsBarModel.cs">
+      <Link>Linked\PreviewOptionsBarModel.cs</Link>
     </Compile>
   </ItemGroup>
 

@@ -110,6 +110,48 @@ namespace RvtDevHarness.Tests.Unit
                 $"Collectible ALC(s) were not collected after 20 GC passes (still alive: {alive}); a genuine leak would pin stale memory.");
         }
 
+        /// <summary>
+        /// The replay half of change preview (design §2/§9): a human accepts a change-set id that is the
+        /// SHA-256 of specific bytes, and the CLI's scratch path will have been overwritten by then. Proven
+        /// by DELETING the DLL before loading — if the loader still reached disk this could not pass.
+        /// </summary>
+        [Test]
+        public void LoadFromBytes_LoadsRetainedBytes_WithTheOriginalDllGone()
+        {
+            var bytes = File.ReadAllBytes(_scratchDll);
+            File.Delete(_scratchDll);
+            Assert.That(File.Exists(_scratchDll), Is.False, "the previewed DLL is gone, exactly as it would be on a real replay");
+
+            Assert.That(LoadFromBytesInvokePing(bytes, _scratchDll), Is.EqualTo("ping=counter=1;retained=True"));
+        }
+
+        [Test]
+        public void Load_RetainsTheBytesItLoaded()
+        {
+            Assert.That(LoadAndDescribeBytes(_scratchDll), Is.EqualTo("bytes=True;pdb=True"));
+        }
+
+        /// <summary>Loads from memory in a fresh collectible ALC and returns only a plain string (no ALC reference escapes).</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string LoadFromBytesInvokePing(byte[] dllBytes, string originalDllPath)
+        {
+            using var impl = ImplLoader.LoadFromBytes(dllBytes, null, originalDllPath, null);
+            var retained = ReferenceEquals(impl.Bytes, dllBytes);
+            var type = impl.LoadedAssembly.GetType(HotTargetTypeName, throwOnError: true)!;
+            var instance = Activator.CreateInstance(type)!;
+            var ping = (string)type.GetMethod("Ping")!.Invoke(instance, null)!;
+            return $"ping={ping};retained={retained}";
+        }
+
+        /// <summary>Path-based load; reports whether the DLL and PDB bytes were retained, as plain strings.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string LoadAndDescribeBytes(string dll)
+        {
+            using var impl = ImplLoader.Load(dll, null);
+            var expectedPdb = File.Exists(Path.ChangeExtension(dll, ".pdb"));
+            return $"bytes={impl.Bytes.Length > 0};pdb={(impl.PdbBytes != null) == expectedPdb}";
+        }
+
         [Test]
         public void Scratch_DoesNotContainProtocolDll()
         {
@@ -128,7 +170,7 @@ namespace RvtDevHarness.Tests.Unit
             // boundary. The proof is a real cast to IHarnessCore (not reflection over a same-named type)
             // plus a callback that hands the loaded core an IHarnessKernel instance from THIS context and
             // gets the very same instance back.
-            Assert.That(LoadCoreStubAndProbe(_scratchDll), Is.EqualTo("assignable=True;cast=True;kernel=same;contract=1;stopped=True"));
+            Assert.That(LoadCoreStubAndProbe(_scratchDll), Is.EqualTo("assignable=True;cast=True;kernel=same;contract=" + ProtocolConstants.ContractVersion + ";stopped=True"));
         }
 
         /// <summary>

@@ -8,8 +8,12 @@ namespace RvtDevHarness.Protocol
     {
         public const int Version = 1;
 
-        /// <summary>Version the contract here, never the assembly version - see the csproj pin.</summary>
-        public const int ContractVersion = 1;
+        /// <summary>
+        /// Version the contract here, never the assembly version - see the csproj pin.
+        /// <para>1 = the original kernel/core split (design §19.3).</para>
+        /// <para>2 = change preview (InvokePreview/ClearPendingChange on IHarnessKernel, 2026-09-14).</para>
+        /// </summary>
+        public const int ContractVersion = 2;
     }
 
     /// <summary>Request operation names.</summary>
@@ -28,6 +32,16 @@ namespace RvtDevHarness.Protocol
         /// <summary>Hot-loads (or swaps) the harness core assembly. Carries an "assemblyPath" like a run
         /// request; "fullClassName" is empty - the shim discovers the single IHarnessCore type itself.</summary>
         public const string CoreReload = "core-reload";
+
+        /// <summary>Dry-run of a model-mutating snippet. The kernel runs a
+        /// [RvtDevHarness.HarnessPreview]-marked type inside an always-rolled-back TransactionGroup,
+        /// captures what Revit produced and draws it as an overlay for a human to Accept or Reject.
+        /// Like every other op this is NOT a permission input - the decision is made on the loaded type.</summary>
+        public const string Preview = "preview";
+
+        /// <summary>Withdraws the kernel's pending change set and clears the preview overlay.
+        /// Carries no payload beyond the base request fields.</summary>
+        public const string PreviewClear = "preview-clear";
     }
 
     /// <summary>Response type discriminators.</summary>
@@ -59,6 +73,15 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>No harness core is loaded, so the request cannot be served; run "rvtharness reload-core".</summary>
         public const string NoCore = "no-core";
+
+        /// <summary>A [RvtDevHarness.HarnessPreview]-marked type was sent down the ordinary run/query/eval
+        /// path. Preview-marked types run only through the sandboxed preview path (or a human-driven
+        /// replay), regardless of the gate, so nothing a preview builds can persist by accident.</summary>
+        public const string PreviewOnly = "preview-only";
+
+        /// <summary>The /preview path received a type that does not carry the
+        /// [RvtDevHarness.HarnessPreview] marker; only marked types may be previewed.</summary>
+        public const string NotAPreview = "not-a-preview";
     }
 
     /// <summary>
@@ -96,6 +119,13 @@ namespace RvtDevHarness.Protocol
                 return RunRequest.FromRaw(raw);
             }
 
+            if (op == Ops.Preview)
+            {
+                // Same payload as a run request plus the preview-only "label"/"append" fields.
+                return PreviewRequest.FromPreviewRaw(raw);
+            }
+
+            // "preview-clear" carries no payload and rides the bare-request branch below.
             return new PipeRequest
             {
                 V = GetInt(raw, "v", ProtocolConstants.Version),
@@ -187,6 +217,48 @@ namespace RvtDevHarness.Protocol
     }
 
     /// <summary>
+    /// Request to dry-run a preview-marked type: the same load/construct/invoke payload as a
+    /// <see cref="RunRequest"/>, plus how the resulting option joins the kernel's pending change set.
+    /// </summary>
+    public class PreviewRequest : RunRequest
+    {
+        public PreviewRequest()
+        {
+            Op = Ops.Preview;
+        }
+
+        /// <summary>Human-facing name for this option, shown on the ribbon; empty when unlabelled.</summary>
+        public string Label { get; set; } = string.Empty;
+
+        /// <summary>True to add this option alongside the ones already pending; false (the default)
+        /// replaces the pending change set with this single option.</summary>
+        public bool Append { get; set; }
+
+        protected override Dictionary<string, object?> ToJsonObject()
+        {
+            var obj = base.ToJsonObject();
+            obj["label"] = Label;
+            obj["append"] = Append;
+            return obj;
+        }
+
+        internal static PreviewRequest FromPreviewRaw(Dictionary<string, object?> raw)
+        {
+            return new PreviewRequest
+            {
+                V = GetInt(raw, "v", ProtocolConstants.Version),
+                Op = GetString(raw, "op") ?? Ops.Preview,
+                Id = GetString(raw, "id") ?? string.Empty,
+                AssemblyPath = GetString(raw, "assemblyPath") ?? string.Empty,
+                FullClassName = GetString(raw, "fullClassName") ?? string.Empty,
+                TimeoutMs = GetLong(raw, "timeoutMs", 120000),
+                Label = GetString(raw, "label") ?? string.Empty,
+                Append = GetBool(raw, "append", false),
+            };
+        }
+    }
+
+    /// <summary>
     /// Base pipe response. "result" responses reply to either a "ping" or a "run" request; the
     /// concrete subclass (<see cref="PingResultResponse"/> / <see cref="RunResultResponse"/>)
     /// is distinguished on the wire by an "op" field carried alongside "type":"result".
@@ -222,7 +294,9 @@ namespace RvtDevHarness.Protocol
                     return ErrorResponse.FromRaw(raw);
                 case ResponseTypes.Result:
                     var op = PipeRequest.GetString(raw, "op");
-                    return op == Ops.Ping ? PingResultResponse.FromRaw(raw) : RunResultResponse.FromRaw(raw);
+                    if (op == Ops.Ping) return PingResultResponse.FromRaw(raw);
+                    if (op == Ops.Preview) return PreviewResultResponse.FromRaw(raw);
+                    return RunResultResponse.FromRaw(raw);
                 default:
                     throw new FormatException($"Unknown response type '{type}'.");
             }
@@ -295,6 +369,137 @@ namespace RvtDevHarness.Protocol
         }
     }
 
+    /// <summary>
+    /// Result of a "preview" request: what the dry run produced before it was rolled back, and where
+    /// the resulting option landed in the kernel's pending change set. Rides "type":"result" with
+    /// "op":"preview", the same discriminator pair ping and run use.
+    /// </summary>
+    public class PreviewResultResponse : PipeResponse
+    {
+        public override string Type => ResponseTypes.Result;
+
+        /// <summary>Kernel-assigned id of the pending change set this preview belongs to; empty when none was created.</summary>
+        public string ChangeSetId { get; set; } = string.Empty;
+
+        /// <summary>"awaiting-human" | "previewed-refused" | "previewed-empty"; "error" on a failure.</summary>
+        public string State { get; set; } = string.Empty;
+
+        /// <summary>The option's human-facing label, echoed from the request.</summary>
+        public string Label { get; set; } = string.Empty;
+
+        /// <summary>Zero-based index of this option within the pending set.</summary>
+        public long OptionIndex { get; set; }
+
+        /// <summary>Total number of options now pending.</summary>
+        public long OptionCount { get; set; }
+
+        /// <summary>Elements the dry run added, before rollback.</summary>
+        public long Added { get; set; }
+
+        /// <summary>Elements the dry run modified, before rollback.</summary>
+        public long Modified { get; set; }
+
+        /// <summary>Elements the dry run deleted, before rollback.</summary>
+        public long Deleted { get; set; }
+
+        /// <summary>Revit failure messages the dry run posted (severity + description); empty when clean.</summary>
+        public List<string> Failures { get; set; } = new List<string>();
+
+        /// <summary>How the geometry was drawn: "drawn" | "bbox-only" | "skipped" | "none".</summary>
+        public string Overlay { get; set; } = string.Empty;
+
+        /// <summary>Triangle count of the overlay mesh; 0 when nothing was drawn.</summary>
+        public long Triangles { get; set; }
+
+        /// <summary>Capped per-element identity list, each a flat bag such as {id, kind, category, name}.</summary>
+        public List<Dictionary<string, object?>> Elements { get; set; } = new List<Dictionary<string, object?>>();
+
+        /// <summary>The impl's own output message.</summary>
+        public string Message { get; set; } = string.Empty;
+
+        /// <summary>Build stamp read from the previewed assembly; empty when unreadable.</summary>
+        public string Stamp { get; set; } = string.Empty;
+
+        /// <summary>Wall-clock duration of the dry run in milliseconds.</summary>
+        public long DurationMs { get; set; }
+
+        /// <summary>Alive-but-unloaded impl load contexts after the dry run (net8 only); 0 on net48.</summary>
+        public long AlcLeaks { get; set; }
+
+        protected override void WriteFields(Dictionary<string, object?> obj)
+        {
+            obj["op"] = Ops.Preview;
+            obj["changeSetId"] = ChangeSetId;
+            obj["state"] = State;
+            obj["label"] = Label;
+            obj["optionIndex"] = OptionIndex;
+            obj["optionCount"] = OptionCount;
+            obj["added"] = Added;
+            obj["modified"] = Modified;
+            obj["deleted"] = Deleted;
+            obj["failures"] = Failures;
+            obj["overlay"] = Overlay;
+            obj["triangles"] = Triangles;
+            obj["elements"] = Elements;
+            obj["message"] = Message;
+            obj["stamp"] = Stamp;
+            obj["durationMs"] = DurationMs;
+            obj["alcLeaks"] = AlcLeaks;
+        }
+
+        internal static PreviewResultResponse FromRaw(Dictionary<string, object?> raw)
+        {
+            return new PreviewResultResponse
+            {
+                Id = PipeRequest.GetString(raw, "id") ?? string.Empty,
+                ChangeSetId = PipeRequest.GetString(raw, "changeSetId") ?? string.Empty,
+                State = PipeRequest.GetString(raw, "state") ?? string.Empty,
+                Label = PipeRequest.GetString(raw, "label") ?? string.Empty,
+                OptionIndex = PipeRequest.GetLong(raw, "optionIndex", 0),
+                OptionCount = PipeRequest.GetLong(raw, "optionCount", 0),
+                Added = PipeRequest.GetLong(raw, "added", 0),
+                Modified = PipeRequest.GetLong(raw, "modified", 0),
+                Deleted = PipeRequest.GetLong(raw, "deleted", 0),
+                Failures = ReadStringList(raw, "failures"),
+                Overlay = PipeRequest.GetString(raw, "overlay") ?? string.Empty,
+                Triangles = PipeRequest.GetLong(raw, "triangles", 0),
+                Elements = ReadObjectList(raw, "elements"),
+                Message = PipeRequest.GetString(raw, "message") ?? string.Empty,
+                Stamp = PipeRequest.GetString(raw, "stamp") ?? string.Empty,
+                DurationMs = PipeRequest.GetLong(raw, "durationMs", 0),
+                AlcLeaks = PipeRequest.GetLong(raw, "alcLeaks", 0),
+            };
+        }
+
+        /// <summary>JsonCodec parses every array as List&lt;object?&gt;; keep only the strings in it.</summary>
+        private static List<string> ReadStringList(Dictionary<string, object?> raw, string key)
+        {
+            var result = new List<string>();
+            if (raw.TryGetValue(key, out var value) && value is List<object?> items)
+            {
+                foreach (var item in items)
+                {
+                    if (item is string s) result.Add(s);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Same as <see cref="ReadStringList"/>, for an array of flat objects.</summary>
+        private static List<Dictionary<string, object?>> ReadObjectList(Dictionary<string, object?> raw, string key)
+        {
+            var result = new List<Dictionary<string, object?>>();
+            if (raw.TryGetValue(key, out var value) && value is List<object?> items)
+            {
+                foreach (var item in items)
+                {
+                    if (item is Dictionary<string, object?> obj) result.Add(obj);
+                }
+            }
+            return result;
+        }
+    }
+
     /// <summary>Result of a "ping" request.</summary>
     public class PingResultResponse : PipeResponse
     {
@@ -334,6 +539,12 @@ namespace RvtDevHarness.Protocol
         /// Null when no core is loaded; the key is then omitted from the wire payload entirely.</summary>
         public Dictionary<string, object?>? CoreStatus { get; set; }
 
+        /// <summary>The kernel's pending change set, as described by the kernel-owned store: state,
+        /// selected option, option list, age and the last resolved change. Null when the kernel has no
+        /// preview support or nothing has ever been previewed; the key is then omitted from the wire
+        /// payload entirely, exactly like <see cref="CoreStatus"/>.</summary>
+        public Dictionary<string, object?>? PendingChange { get; set; }
+
         protected override void WriteFields(Dictionary<string, object?> obj)
         {
             obj["op"] = Ops.Ping;
@@ -355,6 +566,12 @@ namespace RvtDevHarness.Protocol
             {
                 // Omitted entirely when null so an absent core is indistinguishable from an older shim.
                 obj["coreStatus"] = CoreStatus;
+            }
+            if (PendingChange != null)
+            {
+                // Omitted entirely when null so a kernel without preview support is indistinguishable
+                // from one that simply has nothing pending.
+                obj["pendingChange"] = PendingChange;
             }
         }
 
@@ -379,6 +596,9 @@ namespace RvtDevHarness.Protocol
                 CoreAlcLeaks = PipeRequest.GetLong(raw, "coreAlcLeaks", 0),
                 CoreStatus = raw.TryGetValue("coreStatus", out var coreStatus)
                     ? coreStatus as Dictionary<string, object?>
+                    : null,
+                PendingChange = raw.TryGetValue("pendingChange", out var pendingChange)
+                    ? pendingChange as Dictionary<string, object?>
                     : null,
             };
         }

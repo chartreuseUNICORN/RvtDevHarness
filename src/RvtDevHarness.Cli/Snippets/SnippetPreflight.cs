@@ -11,6 +11,12 @@ namespace RvtDevHarness.Cli.Snippets
 
         /// <summary>Model-mutating snippet; gated by the shim's human-controlled transaction gate.</summary>
         Eval,
+
+        /// <summary>
+        /// Model-mutating snippet dry-run inside a shim-owned, always-rolled-back
+        /// <c>TransactionGroup</c>; the wrapper carries <c>[RvtDevHarness.HarnessPreview]</c>.
+        /// </summary>
+        Preview,
     }
 
     /// <summary>
@@ -24,6 +30,11 @@ namespace RvtDevHarness.Cli.Snippets
     /// on the literal text would wave it through. They do NOT try to defeat escapes or reflection by
     /// pattern — for a query the answer to reflection is a blanket refusal (below), and for anything
     /// cleverer the shim-side controls, not this file, are what actually hold.
+    ///
+    /// A <see cref="SnippetKind.Preview"/> is checked exactly like an <see cref="SnippetKind.Eval"/> —
+    /// same snippet contract, so the same text must survive both verbs (design §3) — plus one refusal:
+    /// the harness owns the preview's <c>TransactionGroup</c>, and a snippet that opened its own could
+    /// assimilate or commit around the shim's rollback. That group, not this pattern, is the control.
     /// </summary>
     public static class SnippetPreflight
     {
@@ -58,6 +69,15 @@ namespace RvtDevHarness.Cli.Snippets
             (@"\bdynamic\b", "dynamic", ReflectionAdvice),
         };
 
+        // Preview-only refusals. A preview is an eval that is dry-run inside a harness-owned
+        // TransactionGroup and always rolled back; the snippet's OWN Transaction is still required (it is
+        // what commits inside the group), so only the group is off limits.
+        private static readonly (string Pattern, string What, string Advice)[] PreviewForbidden =
+        {
+            (@"\bTransactionGroup\b", "TransactionGroup",
+                "The harness owns the preview's TransactionGroup; a snippet may not open its own."),
+        };
+
         /// <summary>Returns one problem string per forbidden token found; empty when the snippet is acceptable.</summary>
         public static IList<string> Check(string source, SnippetKind kind)
         {
@@ -84,6 +104,17 @@ namespace RvtDevHarness.Cli.Snippets
                     if (Regex.IsMatch(source, rule.Pattern))
                     {
                         problems.Add($"Query snippet refused: it contains '{rule.What}'. {rule.Advice}");
+                    }
+                }
+            }
+
+            if (kind == SnippetKind.Preview)
+            {
+                foreach (var rule in PreviewForbidden)
+                {
+                    if (Regex.IsMatch(source, rule.Pattern))
+                    {
+                        problems.Add($"Preview snippet refused: it contains '{rule.What}'. {rule.Advice}");
                     }
                 }
             }

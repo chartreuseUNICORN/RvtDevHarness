@@ -250,6 +250,107 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(coreStatus!["coreVersion"], Is.EqualTo("1.0.0"));
         }
 
+        /// <summary>The kernel-owned pendingChange bag, as the ping codec hands it back (longs, lists, bags).</summary>
+        private static Dictionary<string, object?> AwaitingHumanPendingChange()
+        {
+            return new Dictionary<string, object?>
+            {
+                ["state"] = "awaiting-human",
+                ["selectedIndex"] = 1L,
+                ["optionCount"] = 2L,
+                ["ageSeconds"] = 12L,
+                ["options"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["id"] = "cs-1", ["label"] = "north wall", ["added"] = 3L, ["modified"] = 0L, ["deleted"] = 0L,
+                    },
+                    new Dictionary<string, object?>
+                    {
+                        ["id"] = "cs-2", ["label"] = "south wall", ["added"] = 1L, ["modified"] = 2L, ["deleted"] = 1L,
+                    },
+                },
+                ["lastResolved"] = new Dictionary<string, object?>
+                {
+                    ["id"] = "cs-0", ["label"] = "first try", ["state"] = "accepted-diverged", ["divergence"] = "+1 added",
+                },
+            };
+        }
+
+        [Test]
+        public void PendingChange_PrintsEachOptionTheSelectionMarkerAgeAndLastResolved()
+        {
+            _processLister.Pids.Add(111);
+            _pipeProber.PidsWithPipe.Add(111);
+            SaveStamp(111, 55001);
+            _http.PingResult = new PingResultResponse
+            {
+                Ok = true,
+                Pid = 111,
+                PendingChange = AwaitingHumanPendingChange(),
+            };
+
+            new StatusCommand().Run(Array.Empty<string>(), _env);
+
+            var output = _out.ToString();
+            Assert.That(output, Does.Contain("Pending change: awaiting-human"));
+            Assert.That(output, Does.Contain("    option 1/2: \"north wall\" (+3 ~0 -0) [cs-1]"));
+            Assert.That(output, Does.Contain("  * option 2/2: \"south wall\" (+1 ~2 -1) [cs-2]"));
+            Assert.That(output, Does.Contain("  age: 12s"));
+            Assert.That(output, Does.Contain("  last: first try -> accepted-diverged [+1 added]"));
+        }
+
+        [Test]
+        public void PendingChange_MissingFromAnOlderShim_PrintsNotAvailable()
+        {
+            _processLister.Pids.Add(111);
+            _pipeProber.PidsWithPipe.Add(111);
+            SaveStamp(111, 55001);
+            _http.PingResult = new PingResultResponse { Ok = true, Pid = 111 };
+
+            new StatusCommand().Run(Array.Empty<string>(), _env);
+
+            Assert.That(_out.ToString(), Does.Contain("Pending change: (n/a)"));
+        }
+
+        [Test]
+        public void Json_CarriesPendingChangeVerbatimAndNullWhenAbsent()
+        {
+            _processLister.Pids.Add(111);
+            _pipeProber.PidsWithPipe.Add(111);
+            SaveStamp(111, 55001);
+            _http.PingResult = new PingResultResponse
+            {
+                Ok = true,
+                Pid = 111,
+                PendingChange = AwaitingHumanPendingChange(),
+            };
+
+            new StatusCommand().Run(new[] { "--json" }, _env);
+
+            var parsed = JsonCodec.Parse(_out.ToString().Trim()) as Dictionary<string, object?>;
+            var selected = parsed!["selected"] as Dictionary<string, object?>;
+            var pending = selected!["pendingChange"] as Dictionary<string, object?>;
+            Assert.That(pending, Is.Not.Null);
+            Assert.That(pending!["state"], Is.EqualTo("awaiting-human"));
+            Assert.That(pending["selectedIndex"], Is.EqualTo(1L));
+
+            _out = new StringWriter();
+            _env = new CliEnvironment(_processLister, _pipeProber, new FakeFileHasher(), new FakeShimLocator(),
+                _out, _err, _tempDir)
+            {
+                HttpTransport = _http,
+            };
+            _http.PingResult = new PingResultResponse { Ok = true, Pid = 111 };
+
+            new StatusCommand().Run(new[] { "--json" }, _env);
+
+            var second = JsonCodec.Parse(_out.ToString().Trim()) as Dictionary<string, object?>;
+            var secondSelected = second!["selected"] as Dictionary<string, object?>;
+            Assert.That(secondSelected!.ContainsKey("pendingChange"), Is.True);
+            Assert.That(secondSelected["pendingChange"], Is.Null);
+        }
+
         [Test]
         public void PidSelector_SelectsMatchingSession()
         {

@@ -143,7 +143,7 @@ namespace RvtDevHarness.Tests.Unit
             try
             {
                 Assert.That(LoadCoreStubAndProbe(target),
-                    Is.EqualTo("assignable=True;cast=True;kernel=same;contract=1;stopped=True"));
+                    Is.EqualTo("assignable=True;cast=True;kernel=same;contract=" + ProtocolConstants.ContractVersion + ";stopped=True"));
             }
             finally
             {
@@ -179,6 +179,52 @@ namespace RvtDevHarness.Tests.Unit
             var stopped = field.GetValue(null) == null;
 
             return $"assignable={assignable};cast=True;kernel={same};contract={contract};stopped={stopped}";
+        }
+
+        /// <summary>
+        /// The net48 replay path (change preview, design §2/§9): the retained bytes are written into a
+        /// FRESH temp folder and LoadFile'd from there, with no read of the original path — proven by
+        /// pointing <c>originalDllPath</c> at a file that does not exist.
+        /// </summary>
+        [Test]
+        public void LoadFromBytes_WritesAFreshTempCopy_AndNeverReadsTheOriginalPath()
+        {
+            var srcDll = Path.Combine(AppContext.BaseDirectory, "RvtDevHarness.Tests.HotLoadTarget.dll");
+            Assert.That(File.Exists(srcDll), Is.True, $"Hot-load target DLL not found in test bin: {srcDll}");
+            var bytes = File.ReadAllBytes(srcDll);
+
+            var vanishedPath = Path.Combine(_srcDir, "RvtDevHarness.Tests.HotLoadTarget.dll");
+            Assert.That(File.Exists(vanishedPath), Is.False, "the previewed DLL is gone, exactly as it would be on a real replay");
+
+            var prior = Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar);
+            try
+            {
+                using var loader = new LoaderNet48(bytes, null, vanishedPath);
+
+                Assert.That(loader.LoadedAssembly, Is.Not.Null);
+                Assert.That(loader.DllBytes, Is.SameAs(bytes), "the loader must retain exactly the bytes it was handed");
+                Assert.That(loader.IsResolveHooked, Is.True, "the from-bytes path keeps the same scoped resolve hook");
+                Assert.That(Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar), Is.EqualTo(loader.TempDir));
+
+                var copied = Path.Combine(loader.TempDir, "RvtDevHarness.Tests.HotLoadTarget.dll");
+                Assert.That(File.Exists(copied), Is.True, "the bytes must be materialised in this run's own temp folder");
+                Assert.That(File.ReadAllBytes(copied), Is.EqualTo(bytes));
+                Assert.That(File.Exists(vanishedPath), Is.False, "nothing may be written back to the original location");
+
+                var type = loader.LoadedAssembly.GetType("RvtDevHarness.Tests.HotLoadTarget.HotTarget", throwOnError: true)!;
+                Assert.That(type.GetMethod("Ping")!.Invoke(Activator.CreateInstance(type), null), Is.EqualTo("counter=1"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(LoaderNet48.ImplDirEnvVar, prior);
+            }
+        }
+
+        [Test]
+        public void LoadFromBytes_RejectsEmptyBytes()
+        {
+            Assert.Throws<ArgumentException>(() => new LoaderNet48(new byte[0], null, "x.dll"));
+            Assert.Throws<ArgumentException>(() => new LoaderNet48(null!, null, "x.dll"));
         }
 
         [Test]

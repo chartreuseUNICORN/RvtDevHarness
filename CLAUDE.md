@@ -14,12 +14,31 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   loaders + `ImplLoader` (the loading mechanism itself); `CommandInvoker` (gate decision), `QuerySandbox`,
   `TransactionGate`, `SaveSyncGuard`(+State), `RailSnapshot`, `HarnessQueryDetection`, `ResultSerializer`
   (trust boundary / startup-bound); the ribbon commands (human-only control, no protocol path can reach
-  them); `ShimLog`; both transports (`PipeServer`, `HttpServer`, `HttpRouting`); the session stamp. Any
+  them); `ShimLog`; both transports (`PipeServer`, `HttpServer`, `HttpRouting`); the session stamp. The
+  change-preview feature's kernel-owned pieces also stay here, for the same reasons: `PreviewSandbox`
+  (the always-rolled-back type-based decision belongs next to `CommandInvoker`), `PendingChangeStore`
+  (outlives one request, replayed by a ribbon command), `PreviewOverlayServer`/`PreviewOverlayStore`
+  (a DirectContext3D server registered once at startup), `PreviewStaleness` (session-long
+  `DocumentChanged`/`DocumentClosing` subscription), and the four preview ribbon commands
+  (`AcceptChangeCommand`, `RejectChangeCommand`, `PrevOptionCommand`, `NextOptionCommand`) alongside the
+  existing gate/guard ones — these four are now a fallback only, hidden once the options bar attaches.
+  Also kernel, for the same human-only-control-surface reason: `PreviewOptionsBar`/`PreviewOptionsBarModel`
+  (the WPF strip injected into Revit's ribbon root grid in the slot Revit's own Options Bar uses; the
+  model is Revit-free and link-compiled into the unit tests), `PreviewDecisions` (the shared Accept/
+  Reject/Cycle bodies used by both the options bar and the fallback ribbon commands), and
+  `PreviewDecisionEvent` (a SECOND, kernel-private long-lived `ExternalEvent` created once in
+  `ShimApp.OnStartup`, because a modeless WPF click handler cannot call the Revit API directly and
+  hot-loaded code cannot own an `ExternalEvent`). `ChangeSetCapture`/`PreviewHandler` (geometry/identity
+  capture, op routing and shaping for `preview`/`preview-clear`) are Core, per the usual rule below. Full
+  placement reasoning: `docs\change-preview-design.md` §6/§11. Any
   change here needs a shim reinstall with Revit closed plus a human restart — and a **Protocol** change
   also needs a shim reinstall (the contract-version rule: shim and core must agree on
   `ProtocolConstants.ContractVersion`, checked at `reload-core` time, exit 9 on mismatch). It must stay
   **zero-dependency** (Revit API + `RvtDevHarness.Protocol` only): a live Serilog version conflict from
-  another add-in once killed it. Never add a PackageReference to it. No dialogs (`TaskDialog`/
+  another add-in once killed it. Never add a PackageReference to it — the shim may reference
+  Revit-shipped `AdWindows.dll` via the reference-only `Nice3point.Revit.Api.AdWindows` package
+  (`ExcludeAssets=runtime`), which is not a runtime dependency and copies nothing into bin; still never
+  a PackageReference that copies anything into bin. No dialogs (`TaskDialog`/
   `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out. It also
   carries the MCP server's human-ribbon-only launcher (`McpLauncherConfig`, `McpServerLauncher`,
   `ToggleMcpServerCommand`, `RibbonState`'s "MCP Server" button) — see `src\RvtDevHarness.Mcp` below.
@@ -88,6 +107,13 @@ cycle, a core change needs `reload-core`.**
   `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection (`GetMethod(`,
   `Invoke(`, `dynamic`). Preflight is defense-in-depth; the shim-side rails are the real controls.
 - Loopback only: the shim's HTTP listener binds `http://127.0.0.1:<port>/` and nothing else.
+- **Preview sandbox + replay permit** (`PreviewSandbox`, `PendingChangeStore`, `TransactionGate`'s
+  one-shot permit): a `[RvtDevHarness.HarnessPreview]`-marked type is refused on `/run`, `/query` and
+  `/eval` regardless of gate state (`ErrorCodes.PreviewOnly`) — only `/preview` (dry-run inside a
+  harness-owned `TransactionGroup` that is ALWAYS rolled back, gate never consulted) or
+  the human's **Accept** (options bar, or the fallback ribbon button; one-shot replay permit, issued
+  only by that human decision, consumed by `CommandInvoker.Replay`) may run one. No protocol path
+  issues a permit or opens the gate for a replay.
 - **Trust boundary (design §19.4):** the core is harness code INSIDE the trust boundary — long-lived,
   runs on transport threads, not subject to the type-based gate decision. What still holds: no protocol
   path opens the gate or lifts the guard; impls the core invokes still go through `CommandInvoker`
@@ -109,7 +135,9 @@ stash"; shared-assembly rule).
 Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGate`,
 `HarnessQueryDetection`, `HttpServer`, `SnippetPreflight`, `CoreHost`, `KernelServices`,
 `CoreHostLogic`, `ProtocolBinder*`, `HarnessEventHandler`, `RequestDispatcher`, `ServeHost`,
-`BridgeCore`, `McpServerLauncher` or `ToggleMcpServerCommand` goes to `security-executor`. Mechanical
+`BridgeCore`, `McpServerLauncher`, `ToggleMcpServerCommand`, `PreviewSandbox`, `PendingChangeStore`,
+`HarnessPreviewDetection`, `AcceptChangeCommand`, `PreviewDecisions`, `PreviewDecisionEvent`,
+`PreviewOptionsBar` or `PreviewStaleness` goes to `security-executor`. Mechanical
 work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
 Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
 reference files, never from memory.

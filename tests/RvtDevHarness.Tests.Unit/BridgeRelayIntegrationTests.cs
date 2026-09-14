@@ -172,7 +172,7 @@ namespace RvtDevHarness.Tests.Unit
         // ---- relay ---------------------------------------------------------------------------------
 
         [Test]
-        public async Task ListToolsAsync_WithALiveServer_ReturnsTheNineToolsFromUpstream()
+        public async Task ListToolsAsync_WithALiveServer_ReturnsTheElevenToolsFromUpstream()
         {
             PointAt(await StartHostAsync());
             await using var bridge = BuildBridge();
@@ -190,6 +190,8 @@ namespace RvtDevHarness.Tests.Unit
                     "harness_status",
                     "harness_test",
                     "revit_eval",
+                    "revit_preview",
+                    "revit_preview_clear",
                     "revit_query",
                     "revit_run",
                 }));

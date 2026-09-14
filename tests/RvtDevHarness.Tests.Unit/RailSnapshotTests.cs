@@ -1,4 +1,7 @@
+using System;
+using System.Collections.Generic;
 using NUnit.Framework;
+using RvtDevHarness.Protocol;
 using RvtDevHarness.Shim;
 
 namespace RvtDevHarness.Tests.Unit
@@ -23,8 +26,37 @@ namespace RvtDevHarness.Tests.Unit
 
         private static void RestoreDefaults()
         {
+            // Close() also revokes any unconsumed replay permit, so this restores all three rails.
             TransactionGate.Close();
             SaveSyncGuardState.Set(true);
+
+            // The pending-change store is a process-wide singleton too; leave it withdrawn so a later
+            // test cannot inherit an "acceptable" proposal from this fixture.
+            PendingChangeState.Store.Clear();
+            PreviewOverlayState.Store.Clear();
+        }
+
+        private static PendingOption MakeOption() => new PendingOption(
+            "north wall",
+            new byte[] { 1, 2, 3 },
+            null,
+            "Snippet.Impl",
+            "stamp",
+            new Dictionary<string, object?>(),
+            new PreviewMesh { TriangleCount = 2, OverlayMode = "drawn" },
+            added: 1,
+            modified: 0,
+            deleted: 0,
+            createdUtc: DateTime.UtcNow);
+
+        /// <summary>Puts the process-wide stores into the "a human is being asked to accept something" state.</summary>
+        private static void ArmPendingChange()
+        {
+            PendingChangeState.Store.Replace(MakeOption());
+            PreviewOverlayState.Store.Set(new PreviewMesh { TriangleCount = 2, OverlayMode = "drawn" });
+
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.AwaitingHuman));
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.True);
         }
 
         [Test]
@@ -118,6 +150,122 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(RailSnapshot.RestoreIfChanged(snapshot, string.Empty), Is.True);
             Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // The replay permit is the third rail (change preview, design §7), and a restored rail now
+        // also discards the pending previewed change (design §3).
+        // -----------------------------------------------------------------------------------------
+
+        [Test]
+        public void Capture_ReadsTheReplayPermit()
+        {
+            Assert.That(RailSnapshot.Capture().ReplayPermitPending, Is.False);
+
+            TransactionGate.IssueReplayPermit();
+
+            Assert.That(RailSnapshot.Capture().ReplayPermitPending, Is.True);
+        }
+
+        [Test]
+        public void RestoreIfChanged_PermitArmedDuringExecution_IsRevokedAndReported()
+        {
+            var snapshot = RailSnapshot.Capture();
+
+            // The hot-loaded type reflects into the shim and mints itself a replay permit.
+            TransactionGate.IssueReplayPermit();
+
+            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
+
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "a self-minted permit must be revoked");
+            Assert.That(TransactionGate.TryConsumeReplayPermit(), Is.False, "and must buy nothing afterwards");
+            Assert.That(TransactionGate.IsOpen, Is.False, "the gate was untouched");
+        }
+
+        [Test]
+        public void RestoreIfChanged_PermitConsumedDuringExecution_IsReportedButNeverReissued()
+        {
+            TransactionGate.IssueReplayPermit();
+            var snapshot = RailSnapshot.Capture();
+
+            // Something other than the replay this bracket wraps took the permit.
+            Assert.That(TransactionGate.TryConsumeReplayPermit(), Is.True);
+
+            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
+
+            Assert.That(changed, Is.True, "a permit disappearing under the bracket is a tamper signal");
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False,
+                "'restoring' a permit would be GRANTING a permission, which this rail must never do");
+        }
+
+        [Test]
+        public void RestoreIfChanged_NoPermitEitherSide_IsNotReportedAsAChange()
+        {
+            // The legitimate replay consumes its permit BEFORE capturing, so the bracket must see nothing.
+            TransactionGate.IssueReplayPermit();
+            Assert.That(TransactionGate.TryConsumeReplayPermit(), Is.True);
+
+            var snapshot = RailSnapshot.Capture();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Replayed.Command"), Is.False);
+        }
+
+        [Test]
+        public void RestoreIfChanged_GateTampered_AlsoDiscardsThePendingChangeAndOverlay()
+        {
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.DiscardedTamper),
+                "a proposal reviewed under tampered rails must not stay acceptable");
+            Assert.That(PendingChangeState.Store.OptionCount, Is.EqualTo(0));
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.False, "the overlay must not keep showing a discarded proposal");
+        }
+
+        [Test]
+        public void RestoreIfChanged_SaveGuardTampered_AlsoDiscardsThePendingChange()
+        {
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            SaveSyncGuardState.Set(false);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.DiscardedTamper));
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.False);
+        }
+
+        [Test]
+        public void RestoreIfChanged_PermitTampered_AlsoDiscardsThePendingChange()
+        {
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.IssueReplayPermit();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.DiscardedTamper));
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.False);
+        }
+
+        [Test]
+        public void RestoreIfChanged_NothingTampered_LeavesThePendingChangeAlone()
+        {
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Honest.Command"), Is.False);
+
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.AwaitingHuman),
+                "an untampered execution must not discard a pending proposal");
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.True);
         }
     }
 }

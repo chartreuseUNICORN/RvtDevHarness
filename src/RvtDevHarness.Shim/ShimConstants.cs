@@ -18,8 +18,13 @@ namespace RvtDevHarness.Shim
         /// <summary>Human-readable vendor description for the manifest.</summary>
         public const string VendorDescription = "RvtDevHarness developer hot-reload harness";
 
-        /// <summary>Shim build version, reported in the session stamp and ping reply.</summary>
-        public const string ShimVersion = "0.1.0";
+        /// <summary>
+        /// Shim build version, reported in the session stamp and ping reply. Bumped to 0.2.0 for change
+        /// preview: the kernel now owns the preview sandbox, the pending change set, the replay permit,
+        /// the DirectContext3D overlay and the four human-only Accept/Reject/Prev/Next ribbon commands, so
+        /// an older installed shim is materially different from this one and a human must reinstall.
+        /// </summary>
+        public const string ShimVersion = "0.2.0";
 
         /// <summary>Pipe protocol version this shim speaks.</summary>
         public const int PipeProtocolVersion = ProtocolConstants.Version;

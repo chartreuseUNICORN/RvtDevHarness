@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace RvtDevHarness.Shim
 {
@@ -13,6 +14,10 @@ namespace RvtDevHarness.Shim
     ///
     /// State is process-wide and deliberately not persisted: it is a gate, not a setting, and must
     /// re-close on every Revit restart. Revit-free (link-compiled into the unit tests).
+    ///
+    /// It also holds the change-preview feature's ONE-SHOT REPLAY PERMIT (design §7) — a separate,
+    /// single-use permission with the same human-only property. See the permit region below for why it is
+    /// not simply "open the gate for a moment".
     /// </summary>
     public static class TransactionGate
     {
@@ -29,11 +34,78 @@ namespace RvtDevHarness.Shim
             SafeLog("TransactionGate opened by the ribbon: model-modifying commands are now allowed.");
         }
 
-        /// <summary>Closes the gate. Called only from the human-driven ribbon command.</summary>
+        /// <summary>
+        /// Closes the gate. Called only from the human-driven ribbon command. Also REVOKES any replay
+        /// permit that has not been consumed: closing the gate is the human's "stop" button, and a permit
+        /// left armed across it would be a second, invisible way in.
+        /// </summary>
         public static void Close()
         {
             _isOpen = false;
+            RevokeReplayPermit("the gate was closed");
             SafeLog("TransactionGate closed: only [RvtDevHarness.HarnessQuery] types may run.");
+        }
+
+        // ---------------------------------------------------------------------------------------------
+        // One-shot replay permit (change preview, design §7)
+        //
+        // A permit is a SEPARATE, single-use permission that lets exactly one shim-initiated replay of an
+        // already-previewed change run its own committed transaction. It is deliberately NOT the gate:
+        //   * the global open/closed state is neither read nor changed by a replay, so accepting one
+        //     change never leaves the session more permissive than it was;
+        //   * it is issued ONLY by the human-driven ribbon Accept command, immediately before the replay
+        //     it authorises, and consumed by CommandInvoker.Replay. There is no protocol op, request
+        //     field, environment switch or kernel-service method that issues one — exactly like the gate;
+        //   * it is never persisted, so it cannot survive a Revit restart;
+        //   * it is revoked by Close() and by the tamper rail (RailSnapshot), so a permit that appears
+        //     while hot-loaded code is running is destroyed rather than honoured.
+        // Interlocked, because it is armed on the UI thread and read/consumed there too, while
+        // ReplayPermitPending is read from transport threads for status and logging.
+        // ---------------------------------------------------------------------------------------------
+
+        private const int PermitAbsent = 0;
+        private const int PermitPending = 1;
+
+        private static int _replayPermit = PermitAbsent;
+
+        /// <summary>Whether an unconsumed replay permit is currently armed. Diagnostics/tests only — never a decision input.</summary>
+        public static bool ReplayPermitPending => Interlocked.CompareExchange(ref _replayPermit, PermitAbsent, PermitAbsent) == PermitPending;
+
+        /// <summary>
+        /// Arms the one-shot replay permit. Called ONLY from the human-driven ribbon Accept command,
+        /// immediately before the replay it authorises. Issuing twice without a consume leaves exactly one
+        /// permit (it is a flag, not a counter), so a double click can never buy two replays.
+        /// </summary>
+        public static void IssueReplayPermit()
+        {
+            Interlocked.Exchange(ref _replayPermit, PermitPending);
+            SafeLog("TransactionGate: one-shot replay permit ISSUED by the ribbon (Accept); it authorises exactly one replay and is not the gate.");
+        }
+
+        /// <summary>
+        /// Atomically consumes the permit. Returns true for exactly ONE caller per
+        /// <see cref="IssueReplayPermit"/>; every later call returns false until a human issues another.
+        /// </summary>
+        public static bool TryConsumeReplayPermit()
+        {
+            var consumed = Interlocked.Exchange(ref _replayPermit, PermitAbsent) == PermitPending;
+            SafeLog(consumed
+                ? "TransactionGate: replay permit CONSUMED by a replay."
+                : "TransactionGate: replay refused — no replay permit was armed.");
+            return consumed;
+        }
+
+        /// <summary>
+        /// Destroys an unconsumed permit. Used by <see cref="Close"/> and by the tamper rail; a no-op
+        /// (and silent) when no permit was armed. Never grants anything.
+        /// </summary>
+        public static void RevokeReplayPermit(string reason)
+        {
+            if (Interlocked.Exchange(ref _replayPermit, PermitAbsent) == PermitPending)
+            {
+                SafeLog("TransactionGate: unconsumed replay permit REVOKED (" +
+                        (string.IsNullOrEmpty(reason) ? "no reason given" : reason) + ").");
+            }
         }
 
         private static void SafeLog(string message)

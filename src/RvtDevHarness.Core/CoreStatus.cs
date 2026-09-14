@@ -18,7 +18,7 @@ namespace RvtDevHarness.Core
     internal sealed class CoreStatus
     {
         /// <summary>The core's own version, independent of the contract version. Bump by hand.</summary>
-        internal const string CoreVersion = "0.1.0";
+        internal const string CoreVersion = "0.2.0";
 
         private long _requestsHandled;
         private string _lastOp = string.Empty;

@@ -180,6 +180,70 @@ impl assembly, `namespace RvtDevHarness { [AttributeUsage(AttributeTargets.Class
 and decorating the type `[RvtDevHarness.HarnessQuery]` — it is matched by name; never reference a
 harness assembly from an impl (design §12).
 
+## Change preview — `preview`, Accept/Reject, and the `revit_eval` fallback
+
+A third mode sits between `query` (always rolled back) and `eval` (applies immediately when the gate
+is open): **preview** dry-runs a model-mutating snippet inside a harness-owned transaction group that
+is ALWAYS rolled back — regardless of the gate — captures what Revit actually produced, and draws it
+as a light-blue, 80%-transparent overlay in the active 3D view. Nothing persists until a human clicks
+**Accept** on the RvtDevHarness options bar (the strip under the ribbon that appears while a change is
+pending). Full design: `docs\change-preview-design.md`.
+
+**When to use `revit_eval` vs `revit_preview`:** `revit_eval` picks its own path — it reads the gate
+first, and with the gate OPEN and `preview` not requested it applies the change exactly as before;
+with the gate CLOSED, or `preview: true`, it previews instead. Use `revit_eval` for a single change you
+would apply outright if the gate happened to be open. Use `revit_preview` (`options: [{label,
+snippet}]`) when you want to show the human several alternatives at once — it never consults the gate
+and never applies anything.
+
+**The gate-closed fallback, concretely:** a `revit_eval` call with the gate closed does NOT return exit
+8 any more. It returns exit 0 with `structuredContent.previewed = true`, `changeSetId` and `state`, and
+its text tells you to ask the human to review the light-blue overlay and click **Accept** or
+**Reject**, then call `harness_status` and read `pendingChange.state` — do not retry the call.
+
+**Human options bar** (appears under the ribbon while a change is pending; the ribbon's four buttons
+remain only as a fallback if the bar cannot attach):
+
+| Button | Enabled | Does |
+|---|---|---|
+| **Accept** | one option is `awaiting-human` | Replays the exact previewed bytes for real, in a committed transaction; resolves `accepted` or `accepted-diverged` |
+| **Reject** | one option is `awaiting-human` | Discards the pending set; resolves `rejected` |
+| `<<` `>>` | shown only when 2+ options are pending | Cycles which option's overlay is shown; Accept always commits whichever one is currently shown |
+
+**Reading `pendingChange.state` via `harness_status`:** the status payload's `pendingChange` object
+carries `state`, `selectedIndex`, `optionCount`, `ageSeconds`, the `options` list (each with `id`,
+`label`, `added`/`modified`/`deleted` counts, `overlay` mode) and `lastResolved`. States: `none`,
+`awaiting-human` (pending a human decision), `accepted`, `accepted-diverged` (applied, but the replay's
+counts differed from the preview — read as information, not a failure), `rejected`, `cleared`,
+`stale` (the model changed outside the harness while a set was pending — Accept will refuse it;
+re-preview), `discarded-tamper` (a tamper rail fired). `previewed-refused` (Revit itself refused the
+change) and `previewed-empty` (the snippet touched nothing) show up only in the preview response
+itself, not as a `pendingChange.state` — neither registers an option, so there is nothing to accept.
+
+**`rvtharness preview` CLI usage:**
+
+```
+rvtharness preview "<C# statements>" --transaction NAME [--label L] [--append] [--file P]
+    [--using NS,...] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]
+rvtharness preview --clear
+```
+
+`--transaction` is REQUIRED — a dry run with nothing to roll back captures nothing. `--label` names
+the option on the ribbon; `--append` adds this option to an already-pending set instead of replacing
+it (the multi-option `revit_preview` tool uses this to send several alternatives in one round of
+calls). `preview --clear` needs no build and no human — it can only ever remove a pending set.
+
+**Exit codes for `preview`:** 0 for `awaiting-human`, `previewed-refused` and `previewed-empty` alike —
+the `state` field in the JSON says which, so check that instead of the exit code to tell them apart.
+7 for a missing `--transaction` or a preflight refusal (the same forbidden tokens as `eval`, plus
+`TransactionGroup` — the shim owns the group, so a snippet opening its own is refused before it
+builds). **Preview never returns exit 8**: it does not consult the gate at all, open or closed.
+
+**Do not retry a previewed change.** A preview is not a failed attempt to apply something — it is the
+whole point of calling `revit_preview`/a closed-gate `revit_eval`. Re-running the same snippet doubles
+the pending options rather than fixing anything; ask the human to Accept or Reject the one that is
+already there, or call `revit_preview_clear` first if the proposal is now obsolete.
+
 ## Gates — what the shim refuses, and who can change it
 
 | Rail | Default | Who changes it | What you see |
@@ -331,7 +395,9 @@ design doc §20.
   |---|---|
   | `harness_status` | `status` |
   | `revit_query` | `query` |
-  | `revit_eval` | `eval` (gated) |
+  | `revit_eval` | `eval` (gated, previews itself when the gate is closed or `preview:true`) |
+  | `revit_preview` | `preview` (multiple options) |
+  | `revit_preview_clear` | `preview --clear` |
   | `revit_run` | `run` / `reload-run` |
   | `harness_build` | `build` |
   | `harness_reload_core` | `reload-core` |
@@ -359,6 +425,14 @@ design doc §20.
   `install-shim`); refuses only while `RvtDevHarness.Mcp` is already running. Use `--config-only` when
   a Claude Code or Claude Desktop session already has the bridge open (the exe is locked, so a
   redeploy is refused).
+- **After adding or changing tools:** the ribbon spawns the DEPLOYED exe, and every client's stdio
+  bridge is that same exe, so new tools are invisible until it is redeployed: ribbon MCP Server OFF →
+  close every Claude Code / Claude Desktop session that has the bridge open → `rvtharness install-mcp`
+  → MCP Server ON → reconnect the client (its tool list is read once per connection). `status` does
+  NOT detect a stale MCP exe; compare hashes of
+  `src\RvtDevHarness.Mcp\bin\Debug\net8.0\RvtDevHarness.Mcp.dll`
+  and `%LOCALAPPDATA%\RvtDevHarness\mcp\RvtDevHarness.Mcp.dll` (2026-09-14: a 09:53 deploy hid the
+  preview tools for the whole verification session).
 
 ## Updating this skill
 
@@ -387,6 +461,7 @@ skill: the backup makes the change reviewable and reversible.
 | status lists 2 sessions, everything exits 7 | Expected. Route with `--revit-version` or `--pid`. |
 | install-shim exit 1 "Revit is running" | By design. Close ALL Revit versions first. |
 | Log file shows 0 bytes | NTFS metadata lag while Revit holds it open. Read the file anyway. |
+| Preview overlay "vanished" during a human check (orbit, view switch) | Before blaming the renderer, check the log for a `preview --clear`, Reject, Accept or `stale` line between your question and the human's answer. Rule for live checks: never clear, replace or re-preview the pending set between asking the human for an observation and receiving it — one pending set per round-trip (2026-09-14: a `--clear` issued right after "looks great" produced a false "does not survive orbiting"). |
 
 ## Machine locations
 

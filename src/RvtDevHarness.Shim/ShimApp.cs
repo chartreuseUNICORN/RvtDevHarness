@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -81,10 +82,15 @@ namespace RvtDevHarness.Shim
                     $"Harness gates at startup: transactionGateOpen={TransactionGate.IsOpen}, saveSyncGuardActive={SaveSyncGuard.Active}. " +
                     "Both are human-only: use the RvtDevHarness ribbon to change them.");
 
-                // Startup order matters: the ONE handler + ExternalEvent, then the ONE dispatcher that
-                // owns them, then the HTTP listener (so its bound port is known), then the session
-                // stamp that publishes that port, then the pipe, then the ribbon. Each stage keeps its
-                // own try/catch so a failure degrades that stage only.
+                // Startup order matters: the ONE handler + ExternalEvent, then the SECOND, kernel-private
+                // ExternalEvent that carries a human's options-bar click into API context (it is not a
+                // request path — it reaches only the same PreviewDecisions bodies the ribbon buttons run),
+                // then the ONE dispatcher that owns the first pair, then the HTTP listener (so its bound
+                // port is known), then the session stamp that publishes that port, then the pipe, then the
+                // change-preview stage (overlay server + staleness subscription, both ribbon-independent),
+                // then the ribbon — which is last because it labels itself from the state every earlier
+                // stage has settled. Each stage keeps its own try/catch so a failure degrades that stage
+                // only.
 
                 // Create the ONE long-lived handler + ExternalEvent here, in valid API context. If Create
                 // throws (unexpected on 2024), degrade: both transports still answer ping, and every
@@ -93,13 +99,40 @@ namespace RvtDevHarness.Shim
                 {
                     _eventHandler = new HarnessEventHandler();
                     _externalEvent = ExternalEvent.Create(_eventHandler);
+
+                    // Published so the ribbon's Accept can see whether a request holds the single work-item
+                    // slot. Read-only from there: the holder exposes the handler, never a way to dispatch.
+                    HarnessEventHandlerState.Handler = _eventHandler;
                     ShimLog.Info("HarnessEventHandler + ExternalEvent created.");
                 }
                 catch (Exception ex)
                 {
                     _eventHandler = null;
                     _externalEvent = null;
+                    HarnessEventHandlerState.Handler = null;
                     ShimLog.Error("Failed to create the ExternalEvent; run requests will be denied (degraded).", ex);
+                }
+
+                // The SECOND ExternalEvent, kernel-private (change-preview design §7/§9). It exists only so
+                // a human's click on the modeless preview options bar runs in valid API context — a WPF
+                // click handler is outside it, where every Revit API call throws. It is deliberately NOT
+                // handed to the dispatcher, to KernelServices or to IHarnessKernel: no protocol op, request
+                // field or hot-loaded core can reach it, and the decisions it schedules are the same
+                // PreviewDecisions bodies the ribbon buttons run, under the same rails. A failure here is
+                // not fatal: the ribbon buttons remain the decision surface.
+                try
+                {
+                    var previewDecisionHandler = new PreviewDecisionHandler();
+                    var previewDecisionEvent = ExternalEvent.Create(previewDecisionHandler);
+                    PreviewDecisionEvents.Initialize(previewDecisionEvent, previewDecisionHandler);
+                    ShimLog.Info("PreviewDecisionHandler + ExternalEvent created (human decision surface only).");
+                }
+                catch (Exception ex)
+                {
+                    PreviewDecisionEvents.Initialize(null, null);
+                    ShimLog.Error(
+                        "Failed to create the preview decision ExternalEvent; the options bar will be unavailable (ribbon buttons remain).",
+                        ex);
                 }
 
                 // The single dispatch path shared by every transport (design §6): one work-item slot,
@@ -200,6 +233,37 @@ namespace RvtDevHarness.Shim
                     ShimLog.Error("Failed to start the pipe server.", ex);
                 }
 
+                // Change preview (design §7/§9), before the ribbon so the buttons label themselves from a
+                // settled state. Both halves are optional: with no overlay server the preview still runs
+                // and still reports its diff, it just draws nothing; with no staleness subscription a
+                // pending set is not invalidated by outside edits. Each failure is logged in those terms.
+                try
+                {
+                    if (PreviewOverlayRegistration.TryRegister())
+                    {
+                        ShimLog.Info("Preview overlay server registered with the DirectContext3D service.");
+                    }
+                    else
+                    {
+                        ShimLog.Info("Preview overlay server NOT registered; previews will run with no overlay drawn.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error("Failed to register the preview overlay server; previews will run with no overlay drawn.", ex);
+                }
+
+                try
+                {
+                    PreviewStaleness.Attach(application);
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error(
+                        "Failed to attach the preview staleness subscription; a pending preview will NOT be marked stale by outside edits.",
+                        ex);
+                }
+
                 TryBuildRibbon(application);
 
                 ShimLog.Info(
@@ -246,6 +310,58 @@ namespace RvtDevHarness.Shim
 
         public Result OnShutdown(UIControlledApplication application)
         {
+            // Change preview first, and before logging is torn down: the staleness subscription must stop
+            // before documents start closing, and the retained bytes of an un-accepted proposal must not
+            // outlive the session that a human was shown it in. Each step is guarded on its own.
+            // The options bar first of all: it holds a row it inserted into Revit's OWN ribbon grid and a
+            // height it zeroed on Revit's built-in options bar. Give both back before anything else tears
+            // down, so a failure further along cannot leave Revit's UI permanently altered.
+            try
+            {
+                PreviewOptionsBar.Detach();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to detach the preview options bar.", ex);
+            }
+
+            try
+            {
+                PreviewStaleness.Detach();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to detach the preview staleness subscription.", ex);
+            }
+
+            try
+            {
+                PendingChangeState.Store.Clear();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to clear the pending change set.", ex);
+            }
+
+            try
+            {
+                PreviewOverlayState.Store.Clear();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to clear the preview overlay.", ex);
+            }
+
+            try
+            {
+                PreviewOverlayRegistration.TryUnregister();
+                PreviewOverlayRegistration.Server?.Reset();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to unregister the preview overlay server.", ex);
+            }
+
             try
             {
                 SaveSyncGuard.Detach(application);
@@ -297,8 +413,20 @@ namespace RvtDevHarness.Shim
                 ShimLog.Error("Failed to stop the MCP server.", ex);
             }
 
+            // The kernel-private preview decision event, before the harness event: an options-bar click
+            // arriving during teardown must find no event to raise rather than a half-torn-down session.
             try
             {
+                PreviewDecisionEvents.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to dispose the preview decision external event.", ex);
+            }
+
+            try
+            {
+                HarnessEventHandlerState.Handler = null;
                 _externalEvent?.Dispose();
             }
             catch (Exception ex)
@@ -359,7 +487,30 @@ namespace RvtDevHarness.Shim
             CoreContractVersion = _coreHost?.ContractVersion ?? 0,
             CoreAlcLeaks = _coreHost?.AlcLeaks ?? 0,
             CoreStatus = _coreHost?.DescribeStatusSafe(),
+
+            // Kernel-owned, read live for the same reason the rails are: a human's ribbon click resolves a
+            // pending set between two pings. Describe() hands back primitives only — never the retained
+            // bytes and never the mesh.
+            PendingChange = SafeDescribePendingChange(),
         };
+
+        /// <summary>
+        /// <see cref="PendingChangeStore.Describe"/> without letting a store failure cost the session its
+        /// ping — the call a human uses to diagnose the harness must answer even when preview state is
+        /// broken. A failure degrades to "no pending change", logged.
+        /// </summary>
+        private static Dictionary<string, object?>? SafeDescribePendingChange()
+        {
+            try
+            {
+                return PendingChangeState.Store.Describe();
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("Failed to describe the pending change for ping.", ex); } catch { /* ignore */ }
+                return null;
+            }
+        }
 
         /// <summary>
         /// THE request router, shared by both transports (they own bytes; this owns where a request goes).
@@ -566,9 +717,11 @@ namespace RvtDevHarness.Shim
 #endif
 
         /// <summary>
-        /// Builds the "RvtDevHarness" ribbon panel: "Re-run last" (design §4) plus the human-only gate and
-        /// save/sync-guard controls (design sections 2 and 3). Those three buttons are the ONLY way to change
-        /// either switch - there is no protocol op for them - so the ribbon is a security control, not just UI.
+        /// Builds the "RvtDevHarness" ribbon panel: "Re-run last" (design §4), the human-only gate and
+        /// save/sync-guard controls (design sections 2 and 3), the MCP server toggle, and the four
+        /// change-preview controls (change-preview design §7/§8). Those buttons are the ONLY way to change
+        /// either switch or to accept a previewed change - there is no protocol op for any of them - so the
+        /// ribbon is a security control, not just UI.
         /// Headless-safe: any failure is logged and swallowed so the pipe/stamp remain usable, and a missing
         /// ribbon leaves both switches in their safe defaults (gate closed, guard armed).
         /// </summary>
@@ -588,8 +741,28 @@ namespace RvtDevHarness.Shim
                 RibbonState.McpButton = AddButton(
                     panel, shimPath, "RvtDevHarnessMcpServer", "MCP\nServer", "RvtDevHarness.Shim.ToggleMcpServerCommand");
 
+                // The change-preview controls (design §7/§8). Like the gate buttons these are a security
+                // control, not decoration: Accept is the only thing in the process that can issue a replay
+                // permit, and it is reachable by a human click and nothing else.
+                //
+                // They are the FALLBACK surface, though, not the primary one: PreviewOptionsBar puts the
+                // same four decisions in the slot Revit's own Options Bar uses, and RibbonState hides these
+                // buttons the moment that bar attaches. They are still created here so a Revit whose visual
+                // tree the bar cannot find keeps a working decision surface.
+                RibbonState.AcceptButton = AddButton(
+                    panel, shimPath, "RvtDevHarnessAcceptChange", "Accept\nChange", "RvtDevHarness.Shim.AcceptChangeCommand");
+                RibbonState.RejectButton = AddButton(
+                    panel, shimPath, "RvtDevHarnessRejectChange", "Reject\nChange", "RvtDevHarness.Shim.RejectChangeCommand");
+                RibbonState.PrevButton = AddButton(
+                    panel, shimPath, "RvtDevHarnessPrevOption", "◀ Prev\nOption", "RvtDevHarness.Shim.PrevOptionCommand");
+                RibbonState.NextButton = AddButton(
+                    panel, shimPath, "RvtDevHarnessNextOption", "Next ▶\nOption", "RvtDevHarness.Shim.NextOptionCommand");
+
                 RibbonState.Refresh();
-                ShimLog.Info("Ribbon panel 'RvtDevHarness' created: Re-run last, Open Gate, Close Gate, Allow Save/Sync, MCP Server.");
+                ShimLog.Info(
+                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Open Gate, Close Gate, Allow Save/Sync, MCP Server, " +
+                    "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK: " +
+                    "they are hidden once the preview options bar attaches under the ribbon.");
             }
             catch (Exception ex)
             {
@@ -599,7 +772,7 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// Adds one always-available push button to <paramref name="panel"/> and returns it (null when Revit
-        /// hands back something other than a PushButton). All four harness buttons share
+        /// hands back something other than a PushButton). Every harness button shares
         /// <see cref="AlwaysAvailable"/> so they still work in the zero-document state.
         /// </summary>
         private static PushButton? AddButton(RibbonPanel panel, string shimPath, string name, string text, string className)
@@ -678,5 +851,20 @@ namespace RvtDevHarness.Shim
             using var p = Process.GetCurrentProcess();
             return p.Id;
         }
+    }
+
+    /// <summary>
+    /// Process-wide holder for the ONE <see cref="HarnessEventHandler"/>, so a manifest-loaded ribbon
+    /// command can ask whether a request currently holds the single work-item slot. Same shape as
+    /// <c>RibbonState</c>/<c>McpServerState</c>.
+    ///
+    /// Deliberately read-only in spirit: the ribbon uses only <see cref="HarnessEventHandler.IsBusy"/>.
+    /// Nothing here dispatches work — the ONE dispatch path stays <see cref="RequestDispatcher"/>, and a
+    /// second way to raise the external event is exactly what design §6 forbids.
+    /// </summary>
+    public static class HarnessEventHandlerState
+    {
+        /// <summary>The session's handler, or null when startup could not create one (degraded shim).</summary>
+        public static HarnessEventHandler? Handler { get; set; }
     }
 }

@@ -2,13 +2,22 @@ using System;
 
 namespace RvtDevHarness.Shim
 {
-    /// <summary>The two safety rails' state at one instant: the transaction gate and the save/sync guard.</summary>
+    /// <summary>
+    /// The safety rails' state at one instant: the transaction gate, the save/sync guard, and whether an
+    /// unconsumed one-shot replay permit was armed.
+    /// </summary>
     public readonly struct RailState
     {
         public RailState(bool gateOpen, bool saveGuardActive)
+            : this(gateOpen, saveGuardActive, false)
+        {
+        }
+
+        public RailState(bool gateOpen, bool saveGuardActive, bool replayPermitPending)
         {
             GateOpen = gateOpen;
             SaveGuardActive = saveGuardActive;
+            ReplayPermitPending = replayPermitPending;
         }
 
         /// <summary>Whether <see cref="TransactionGate"/> was open.</summary>
@@ -16,6 +25,9 @@ namespace RvtDevHarness.Shim
 
         /// <summary>Whether the save/sync guard was armed.</summary>
         public bool SaveGuardActive { get; }
+
+        /// <summary>Whether an unconsumed one-shot replay permit was armed (design §7).</summary>
+        public bool ReplayPermitPending { get; }
     }
 
     /// <summary>
@@ -46,6 +58,13 @@ namespace RvtDevHarness.Shim
     /// unwritable from outside a human-driven call stack, which the CLR does not give us for a static
     /// in the same assembly. The rails' primary defence remains that they are default-safe and that
     /// nothing on the wire can open them; this rail catches the straightforward in-band attempt.
+    /// The same instant-comparison limit applies to the replay permit: code that both ISSUES and CONSUMES
+    /// a permit inside one bracket leaves the flag exactly as it found it and is invisible here by design —
+    /// which costs nothing, because reaching <see cref="TransactionGate"/> at all requires hot-loaded code
+    /// to resolve the <c>RvtDevHarness.Shim</c> assembly, and both loaders refuse to answer for that name
+    /// (net48: <see cref="LoaderNet48.ExclusionPrefixes"/> via the scoped resolve handler; net8: the
+    /// collectible <c>LoaderAlc.ImplAlc.Load</c> override, which defers on the same
+    /// <see cref="LoaderNet48.IsExcluded"/> list).
     ///
     /// SECOND RESIDUAL RISK, new with the kernel/core split and accepted by design: harness CORE code
     /// also runs UNBRACKETED on transport threads (<c>IHarnessCore.HandleRequest</c> before it dispatches,
@@ -58,16 +77,20 @@ namespace RvtDevHarness.Shim
     /// </summary>
     public static class RailSnapshot
     {
-        /// <summary>Reads both rails. Cheap; safe to call on the UI thread.</summary>
+        /// <summary>Reads all three rails. Cheap; safe to call on the UI thread.</summary>
         public static RailState Capture()
         {
-            return new RailState(TransactionGate.IsOpen, SaveSyncGuardState.IsActive);
+            return new RailState(TransactionGate.IsOpen, SaveSyncGuardState.IsActive, TransactionGate.ReplayPermitPending);
         }
 
         /// <summary>
         /// Compares the live rails against <paramref name="snapshot"/>, restoring and logging any that
         /// changed. Returns true when at least one rail had to be restored. Never throws — it runs in a
         /// <c>finally</c> on the Revit UI thread.
+        ///
+        /// When anything WAS restored the pending previewed change is additionally discarded (design §3:
+        /// a proposal reviewed under tampered rails must not remain acceptable) and the overlay cleared.
+        /// Both are no-ops when nothing is pending.
         /// </summary>
         public static bool RestoreIfChanged(RailState snapshot, string typeName)
         {
@@ -108,6 +131,48 @@ namespace RvtDevHarness.Shim
             catch (Exception ex)
             {
                 SafeError("SECURITY: could not restore the save/sync guard after '" + name + "' changed it.", ex);
+            }
+
+            try
+            {
+                // The one-shot replay permit is human-only in exactly the way the gate is, so a permit that
+                // APPEARED while hot-loaded code ran can only have been minted by that code reflecting into
+                // the shim. It is destroyed, never honoured. A permit that DISAPPEARED was consumed by
+                // something other than the replay this bracket wraps (the legitimate replay consumes its
+                // permit BEFORE capturing rails) — that is equally a tamper signal, but "restoring" it would
+                // mean ISSUING one, which is a permission grant and therefore never done here.
+                if (TransactionGate.ReplayPermitPending != snapshot.ReplayPermitPending)
+                {
+                    changed = true;
+                    if (TransactionGate.ReplayPermitPending)
+                    {
+                        TransactionGate.RevokeReplayPermit("tamper rail: it appeared during '" + name + "'");
+                        SafeError("SECURITY: hot-loaded '" + name + "' armed a replay permit during execution; revoked.");
+                    }
+                    else
+                    {
+                        SafeError("SECURITY: the replay permit armed before '" + name + "' ran was consumed during its execution; not reissued.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SafeError("SECURITY: could not evaluate the replay permit after '" + name + "' ran.", ex);
+            }
+
+            if (changed)
+            {
+                // A previewed change the human is being asked to accept was reviewed under the rails as
+                // they were BEFORE the tamper. Discard it rather than leave an acceptable proposal behind.
+                try
+                {
+                    PendingChangeState.Store.MarkTamper();
+                    PreviewOverlayState.Store.Clear();
+                }
+                catch (Exception ex)
+                {
+                    SafeError("SECURITY: could not discard the pending previewed change after restoring a rail for '" + name + "'.", ex);
+                }
             }
 
             return changed;

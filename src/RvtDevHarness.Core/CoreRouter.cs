@@ -12,6 +12,11 @@ namespace RvtDevHarness.Core
     /// loaded TYPE inside the kernel's CommandInvoker. Branching on the op string here would be the start
     /// of a second, string-based permission model, which is exactly what the design forbids.
     ///
+    /// "preview" and "preview-clear" have a handler of their own only because their payload and response
+    /// shapes differ. That is still not a permission: whether a dry run happens is decided by the
+    /// [RvtDevHarness.HarnessPreview] marker on the loaded TYPE inside the kernel, which refuses a marked
+    /// type on the ordinary run/query/eval path and an unmarked one on the preview path.
+    ///
     /// <see cref="Route"/> never throws. A core that let an exception escape onto a transport thread would
     /// leave the client with a dropped connection instead of an error response.
     /// </summary>
@@ -42,6 +47,18 @@ namespace RvtDevHarness.Core
                     string.Equals(opLabel, Ops.Eval, StringComparison.Ordinal))
                 {
                     return RunHandler.Handle(_kernel, opLabel, requestJson, onQueued);
+                }
+
+                // "preview" and "preview-clear" go to their own handler because they carry a different
+                // payload and a different response shape - NOT because the op grants anything. The rule
+                // above is unchanged: a preview is only ever a preview because the loaded TYPE carries
+                // the [RvtDevHarness.HarnessPreview] marker, which the kernel's CommandInvoker checks;
+                // an unmarked type sent down this path is refused there, and a marked one sent down the
+                // run/query/eval path above is refused there. Neither decision is made from this string.
+                if (string.Equals(opLabel, Ops.Preview, StringComparison.Ordinal) ||
+                    string.Equals(opLabel, Ops.PreviewClear, StringComparison.Ordinal))
+                {
+                    return PreviewHandler.Handle(_kernel, opLabel, requestJson, onQueued);
                 }
 
                 return new ErrorResponse

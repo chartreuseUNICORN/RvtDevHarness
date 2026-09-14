@@ -61,6 +61,79 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Route_Preview_ReachesThePreviewHandler()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+            var body = new PreviewRequest
+            {
+                Id = "p1",
+                AssemblyPath = @"C:\impl\Preview.dll",
+                FullClassName = "Preview.Command",
+                TimeoutMs = 9000,
+                Label = "north",
+            }.Encode();
+
+            var response = core.HandleRequest(Ops.Preview, body, null);
+
+            Assert.That(kernel.LastOpLabel, Is.EqualTo(Ops.Preview));
+            Assert.That(kernel.PreviewCalls, Is.EqualTo(1));
+            Assert.That(kernel.InvokeCalls, Is.Zero, "a preview is a dry run, never the ordinary invoke path");
+            Assert.That(response, Is.InstanceOf<PreviewResultResponse>(), "got: " + response.Encode());
+        }
+
+        [Test]
+        public void Route_PreviewClear_ReachesThePreviewHandler()
+        {
+            var kernel = new FakeHarnessKernel { ClearResult = true };
+            var core = StartedCore(kernel);
+            var body = new PipeRequest { Op = Ops.PreviewClear, Id = "c1" }.Encode();
+
+            var response = core.HandleRequest(Ops.PreviewClear, body, null);
+
+            Assert.That(kernel.LastOpLabel, Is.EqualTo(Ops.PreviewClear));
+            Assert.That(kernel.ClearCalls, Is.EqualTo(1));
+            Assert.That(kernel.PreviewCalls, Is.Zero);
+            Assert.That(response, Is.InstanceOf<RunResultResponse>(), "got: " + response.Encode());
+        }
+
+        /// <summary>
+        /// Companion to the transport-side regression in <c>HttpRoutingTests</c>: the body the CLI
+        /// actually posts for <c>preview --clear</c> is RUN-shaped (empty assembly fields) with
+        /// op "preview-clear". The core has to serve that byte-for-byte body, whether Parse hands it
+        /// back bare or as a RunRequest - both are a <see cref="PipeRequest"/>, and a clear only ever
+        /// needs its id.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public void Route_PreviewClear_ServesTheRunShapedBodyTheCliPosts(bool somethingWasPending)
+        {
+            var kernel = new FakeHarnessKernel { ClearResult = somethingWasPending };
+            var core = StartedCore(kernel);
+            var body = new RunRequest
+            {
+                Id = "abcd1234",
+                Op = Ops.PreviewClear,
+                AssemblyPath = string.Empty,
+                FullClassName = string.Empty,
+                TimeoutMs = 30000,
+            }.Encode();
+
+            var raw = core.HandleRequest(Ops.PreviewClear, body, null);
+            var response = raw as RunResultResponse;
+
+            Assert.That(response, Is.Not.Null, "got: " + raw.Encode());
+            Assert.That(response!.Ok, Is.True);
+            Assert.That(response.Op, Is.EqualTo(Ops.PreviewClear));
+            Assert.That(kernel.ClearCalls, Is.EqualTo(1));
+            Assert.That(
+                response.Message,
+                Is.EqualTo(somethingWasPending ? "pending change set cleared" : "nothing was pending"));
+            Assert.That(kernel.InvokeCalls, Is.Zero, "a clear loads nothing");
+            Assert.That(kernel.PreviewCalls, Is.Zero);
+        }
+
+        [Test]
         public void Route_PassesThroughTheRequestsPathClassAndTimeout()
         {
             var kernel = new FakeHarnessKernel();
@@ -221,7 +294,7 @@ namespace RvtDevHarness.Tests.Unit
             {
                 "coreVersion", "startedUtc", "requestsHandled", "lastOp", "contractVersion",
             }));
-            Assert.That(status["coreVersion"], Is.EqualTo("0.1.0"));
+            Assert.That(status["coreVersion"], Is.EqualTo("0.2.0"));
             Assert.That(status["contractVersion"], Is.EqualTo((long)ProtocolConstants.ContractVersion));
             Assert.That(status["startedUtc"], Is.Not.EqualTo(string.Empty));
             Assert.That(DateTime.Parse((string)status["startedUtc"]!).Kind, Is.Not.EqualTo(DateTimeKind.Unspecified));

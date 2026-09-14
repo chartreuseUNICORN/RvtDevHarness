@@ -430,6 +430,179 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void PreviewRequest_RoundTrips()
+        {
+            var request = new PreviewRequest
+            {
+                Id = "req-30",
+                AssemblyPath = @"C:\build\Preview.dll",
+                FullClassName = "My.Namespace.PreviewCommand",
+                TimeoutMs = 9000,
+                Label = "north wall",
+                Append = true,
+            };
+            var json = request.Encode();
+
+            var parsed = PipeRequest.Parse(json) as PreviewRequest;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(Ops.Preview));
+            Assert.That(parsed.Id, Is.EqualTo("req-30"));
+            Assert.That(parsed.AssemblyPath, Is.EqualTo(@"C:\build\Preview.dll"));
+            Assert.That(parsed.FullClassName, Is.EqualTo("My.Namespace.PreviewCommand"));
+            Assert.That(parsed.TimeoutMs, Is.EqualTo(9000L));
+            Assert.That(parsed.Label, Is.EqualTo("north wall"));
+            Assert.That(parsed.Append, Is.True);
+        }
+
+        [Test]
+        public void PreviewRequest_LabelAndAppend_DefaultWhenFieldsMissing()
+        {
+            var json = "{\"v\":1,\"op\":\"preview\",\"id\":\"req-31\",\"assemblyPath\":\"a.dll\",\"fullClassName\":\"T\"}";
+
+            var parsed = PipeRequest.Parse(json) as PreviewRequest;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Label, Is.Empty);
+            Assert.That(parsed.Append, Is.False);
+            Assert.That(parsed.TimeoutMs, Is.EqualTo(120000L));
+        }
+
+        [Test]
+        public void PreviewClearRequest_ParsesAsBarePipeRequest()
+        {
+            // "preview-clear" carries no payload, so it must NOT come back as a RunRequest.
+            var json = "{\"v\":1,\"op\":\"preview-clear\",\"id\":\"req-32\"}";
+
+            var parsed = PipeRequest.Parse(json);
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed, Is.Not.InstanceOf<RunRequest>());
+            Assert.That(parsed.Op, Is.EqualTo(Ops.PreviewClear));
+            Assert.That(parsed.Id, Is.EqualTo("req-32"));
+        }
+
+        [Test]
+        public void PreviewResultResponse_RoundTrips_IncludingFailuresAndElements()
+        {
+            var response = new PreviewResultResponse
+            {
+                Id = "req-33",
+                ChangeSetId = "cs-abc",
+                State = "awaiting-human",
+                Label = "option A",
+                OptionIndex = 1,
+                OptionCount = 3,
+                Added = 4,
+                Modified = 2,
+                Deleted = 1,
+                Failures = new List<string> { "Warning: walls overlap", "Error: join failed" },
+                Overlay = "drawn",
+                Triangles = 1234,
+                Elements = new List<Dictionary<string, object?>>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["id"] = 987654L,
+                        ["kind"] = "added",
+                        ["category"] = "Walls",
+                        ["name"] = "Generic - 8\"",
+                    },
+                },
+                Message = "created 4 walls",
+                Stamp = "2026-09-14T12:00:00Z",
+                DurationMs = 321,
+                AlcLeaks = 0,
+            };
+            var json = response.Encode();
+
+            var parsed = PipeResponse.Parse(json) as PreviewResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Type, Is.EqualTo(ResponseTypes.Result));
+            Assert.That(parsed.Id, Is.EqualTo("req-33"));
+            Assert.That(parsed.ChangeSetId, Is.EqualTo("cs-abc"));
+            Assert.That(parsed.State, Is.EqualTo("awaiting-human"));
+            Assert.That(parsed.Label, Is.EqualTo("option A"));
+            Assert.That(parsed.OptionIndex, Is.EqualTo(1L));
+            Assert.That(parsed.OptionCount, Is.EqualTo(3L));
+            Assert.That(parsed.Added, Is.EqualTo(4L));
+            Assert.That(parsed.Modified, Is.EqualTo(2L));
+            Assert.That(parsed.Deleted, Is.EqualTo(1L));
+            Assert.That(parsed.Failures, Is.EqualTo(new List<string> { "Warning: walls overlap", "Error: join failed" }));
+            Assert.That(parsed.Overlay, Is.EqualTo("drawn"));
+            Assert.That(parsed.Triangles, Is.EqualTo(1234L));
+            Assert.That(parsed.Elements, Has.Count.EqualTo(1));
+            Assert.That(parsed.Elements[0]["id"], Is.EqualTo(987654L));
+            Assert.That(parsed.Elements[0]["kind"], Is.EqualTo("added"));
+            Assert.That(parsed.Elements[0]["category"], Is.EqualTo("Walls"));
+            Assert.That(parsed.Elements[0]["name"], Is.EqualTo("Generic - 8\""));
+            Assert.That(parsed.Message, Is.EqualTo("created 4 walls"));
+            Assert.That(parsed.Stamp, Is.EqualTo("2026-09-14T12:00:00Z"));
+            Assert.That(parsed.DurationMs, Is.EqualTo(321L));
+            Assert.That(parsed.AlcLeaks, Is.EqualTo(0L));
+        }
+
+        [Test]
+        public void PipeResponse_Parse_DispatchesResultWithPreviewOpToPreviewResult()
+        {
+            // The "result" discriminator is shared; only "op" separates ping / preview / run.
+            var json = "{\"type\":\"result\",\"op\":\"preview\",\"id\":\"req-34\",\"state\":\"previewed-empty\"}";
+
+            var parsed = PipeResponse.Parse(json);
+
+            Assert.That(parsed, Is.InstanceOf<PreviewResultResponse>());
+            Assert.That(((PreviewResultResponse)parsed).State, Is.EqualTo("previewed-empty"));
+            Assert.That(((PreviewResultResponse)parsed).Failures, Is.Empty);
+            Assert.That(((PreviewResultResponse)parsed).Elements, Is.Empty);
+        }
+
+        [Test]
+        public void PingResultResponse_PendingChange_RoundTrips()
+        {
+            var response = new PingResultResponse
+            {
+                Id = "req-35",
+                Ok = true,
+                PendingChange = new Dictionary<string, object?>
+                {
+                    ["state"] = "awaiting-human",
+                    ["selectedIndex"] = 0L,
+                    ["optionCount"] = 2L,
+                    ["options"] = new List<object?>
+                    {
+                        new Dictionary<string, object?> { ["id"] = "opt-1", ["label"] = "north" },
+                    },
+                },
+            };
+            var json = response.Encode();
+
+            var parsed = PipeResponse.Parse(json) as PingResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.PendingChange, Is.Not.Null);
+            Assert.That(parsed.PendingChange!["state"], Is.EqualTo("awaiting-human"));
+            Assert.That(parsed.PendingChange["selectedIndex"], Is.EqualTo(0L));
+            Assert.That(parsed.PendingChange["optionCount"], Is.EqualTo(2L));
+            var options = parsed.PendingChange["options"] as List<object?>;
+            Assert.That(options, Is.Not.Null);
+            Assert.That(((Dictionary<string, object?>)options![0]!)["label"], Is.EqualTo("north"));
+        }
+
+        [Test]
+        public void PingResultResponse_NullPendingChange_IsOmittedFromTheWire()
+        {
+            var response = new PingResultResponse { Id = "req-36", Ok = true, PendingChange = null };
+
+            var json = response.Encode();
+
+            Assert.That(json, Does.Not.Contain("pendingChange"));
+            var parsed = PipeResponse.Parse(json) as PingResultResponse;
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.PendingChange, Is.Null);
+        }
+
+        [Test]
         public void PipeResponse_Parse_IgnoresUnknownFields()
         {
             var json = "{\"type\":\"ack\",\"id\":\"req-9\",\"status\":\"queued\",\"extra\":123,\"more\":{\"a\":[1,2,3]}}";
