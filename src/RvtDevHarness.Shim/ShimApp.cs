@@ -21,6 +21,8 @@ namespace RvtDevHarness.Shim
         private RequestDispatcher? _dispatcher;
         private HarnessEventHandler? _eventHandler;
         private ExternalEvent? _externalEvent;
+        private KernelServices? _kernel;
+        private CoreHost? _coreHost;
         private int _pid;
 
         // Captured once at startup and read by BuildPing on pipe/HTTP worker threads. Immutable after
@@ -100,11 +102,40 @@ namespace RvtDevHarness.Shim
                 // one raise, one gate decision. Transports own bytes; this owns the sequence.
                 _dispatcher = new RequestDispatcher(_eventHandler, _externalEvent);
 
+                // The kernel/core split (design §19). KernelServices is the ONLY surface a hot-loaded core
+                // gets — read-only rail visibility, the one dispatcher, the one impl loader — and CoreHost
+                // owns the core's lifetime. Both are created BEFORE any transport starts, so a request can
+                // never arrive at a half-built host.
+                _kernel = new KernelServices(_dispatcher, revitVersion, _pid);
+                var localAppData = SafeLocalAppData();
+                _coreHost = new CoreHost(_kernel, localAppData, revitVersion);
+
+#if !NET
+                // MUST come before the autoload: on net48 a LoadFile'd core can bind RvtDevHarness.Protocol
+                // ONLY through AppDomain.AssemblyResolve (design §7/§12), and without this the very first
+                // core load fails to resolve the contract assembly. Answers that one simple name and
+                // nothing else - RvtDevHarness.Shim deliberately stays unresolvable.
+                try
+                {
+                    ProtocolBinder.Register(SafeBinderLog);
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error(
+                        "Failed to register the session-wide Protocol resolver; a hot-loaded core may not bind RvtDevHarness.Protocol.",
+                        ex);
+                }
+#endif
+
+                // Autoload the core before the transports accept anything, so 'ping' never reports
+                // coreLoaded:false during a startup race. Hash-verified; never throws.
+                _coreHost.AutoLoad(null, localAppData, revitVersion);
+
                 // Before the stamp: the stamp publishes BoundPort, and a failure here must leave
                 // HttpPort at 0 rather than advertise a port nothing is listening on.
                 try
                 {
-                    _httpServer = new HttpServer(_dispatcher, BuildPing);
+                    _httpServer = new HttpServer(BuildPing, RouteRequest);
                     _httpServer.Start();
                 }
                 catch (Exception ex)
@@ -137,7 +168,7 @@ namespace RvtDevHarness.Shim
 
                 try
                 {
-                    _pipeServer = new PipeServer(_pid, _dispatcher, BuildPing);
+                    _pipeServer = new PipeServer(_pid, BuildPing, RouteRequest);
                     _pipeServer.Start();
                 }
                 catch (Exception ex)
@@ -150,7 +181,8 @@ namespace RvtDevHarness.Shim
                 ShimLog.Info(
                     $"Shim startup summary: pid={_pid}, revit={revitVersion}, pipe={PipeNaming.ForPid(_pid)}, " +
                     $"httpPort={httpPort}, transactionGateOpen={TransactionGate.IsOpen}, " +
-                    $"saveSyncGuardActive={SaveSyncGuard.Active}");
+                    $"saveSyncGuardActive={SaveSyncGuard.Active}, coreLoaded={_coreHost?.IsLoaded ?? false}, " +
+                    $"coreAssembly={_coreHost?.AssemblyPath}");
             }
             catch (Exception ex)
             {
@@ -196,6 +228,17 @@ namespace RvtDevHarness.Shim
             catch (Exception ex)
             {
                 ShimLog.Error("Failed to stop the pipe server.", ex);
+            }
+
+            // After both transports are stopped (no new requests can reach the core) and BEFORE the
+            // ExternalEvent is disposed, so a core that dispatches from Stop still has a live path out.
+            try
+            {
+                _coreHost?.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to stop the harness core.", ex);
             }
 
             try
@@ -249,7 +292,198 @@ namespace RvtDevHarness.Shim
             GateOpen = TransactionGate.IsOpen,
             SaveGuardActive = SaveSyncGuard.Active,
             HttpPort = _httpServer?.BoundPort ?? 0,
+
+            // Core state, read live for the same reason the rails are: 'reload-core' swaps it mid-session,
+            // and a cached copy would let 'rvtharness status' claim a core that is no longer there.
+            // CoreStatus is the core's own bag, DEEP-COPIED and sanitised by CoreHost (never the core's own
+            // instances, never a type JsonCodec cannot write) and null when no core is loaded.
+            CoreLoaded = _coreHost?.IsLoaded ?? false,
+            CoreStamp = _coreHost?.Stamp ?? string.Empty,
+            CoreAssembly = _coreHost?.AssemblyPath ?? string.Empty,
+            CoreContractVersion = _coreHost?.ContractVersion ?? 0,
+            CoreAlcLeaks = _coreHost?.AlcLeaks ?? 0,
+            CoreStatus = _coreHost?.DescribeStatusSafe(),
         };
+
+        /// <summary>
+        /// THE request router, shared by both transports (they own bytes; this owns where a request goes).
+        /// <paramref name="op"/> is authoritative — HTTP derives it from the URL path and the pipe from the
+        /// request's own <c>op</c> field, and neither lets the JSON body relabel itself.
+        /// <paramref name="requestJson"/> is the raw request line/body, passed through verbatim so a core
+        /// can read fields this shim has never heard of.
+        ///
+        /// Order, and why:
+        /// <list type="number">
+        /// <item><c>ping</c> — answered by the kernel from <see cref="BuildPing"/>, always, even with no
+        /// core and even with a broken one: it is the call the human uses to diagnose the session, so it
+        /// must never depend on hot-loaded code being healthy. Both transports also short-circuit ping to
+        /// that same factory before they get here (the pipe to stamp the request id, HTTP because
+        /// <c>GET /ping</c> has no body); this branch is the backstop that keeps ping out of the core if a
+        /// future transport forgets to.</item>
+        /// <item><c>core-reload</c> — kernel-handled, and dispatched onto the UI thread through the ONE
+        /// work-item slot, so a swap cannot interleave with a run (and arrives rail-bracketed via
+        /// <see cref="HarnessEventHandler.Execute"/>).</item>
+        /// <item>everything else — the loaded core, which is the ONLY path to hot-loaded impl code. With
+        /// no core (null) EVERY op, run/query/eval included, is an honest <c>no-core</c>: the kernel runs
+        /// nothing hot-loaded of its own accord apart from the core swap above and the ribbon's "Re-run
+        /// last" (<see cref="ReRunLastCommand"/>). A built-in run path here would be a second way to reach
+        /// <see cref="CommandInvoker.Invoke"/>, which design §6 forbids.</item>
+        /// </list>
+        /// Never throws: a transport thread has nowhere to put an exception but the connection.
+        /// </summary>
+        private PipeResponse RouteRequest(string op, string requestJson, Action? onQueued)
+        {
+            try
+            {
+                var opLabel = op ?? string.Empty;
+
+                if (string.Equals(opLabel, Ops.Ping, StringComparison.Ordinal))
+                {
+                    return BuildPing();
+                }
+
+                if (string.Equals(opLabel, Ops.CoreReload, StringComparison.Ordinal))
+                {
+                    return RouteCoreReload(requestJson, onQueued);
+                }
+
+                var fromCore = _coreHost?.HandleRequest(opLabel, requestJson, onQueued);
+                if (fromCore != null)
+                {
+                    return fromCore;
+                }
+
+                return new ErrorResponse
+                {
+                    Code = ErrorCodes.NoCore,
+                    Message = "no core loaded; run rvtharness reload-core",
+                };
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("ShimApp.RouteRequest failed for op '" + op + "'.", ex);
+                return new ErrorResponse
+                {
+                    Code = ErrorCodes.Exception,
+                    Message = "the shim failed to route the request: " + ex.Message,
+                    Stack = ex.ToString(),
+                };
+            }
+        }
+
+        /// <summary>
+        /// Turns a <c>core-reload</c> request into a UI-thread work item. The actual swap
+        /// (<see cref="CoreHost.Reload"/>) must run on the UI thread and must not interleave with a run,
+        /// which is precisely what the single work-item slot guarantees — so this goes through the same
+        /// dispatcher as everything else rather than swapping inline on the transport thread.
+        /// </summary>
+        private PipeResponse RouteCoreReload(string requestJson, Action? onQueued)
+        {
+            var request = TryParseRun(requestJson, out var parseError);
+            if (request == null)
+            {
+                return parseError!;
+            }
+
+            if (string.IsNullOrEmpty(request.AssemblyPath))
+            {
+                return new ErrorResponse
+                {
+                    Id = request.Id,
+                    Code = ErrorCodes.Exception,
+                    Message = "core-reload requires an assemblyPath.",
+                };
+            }
+
+            var coreHost = _coreHost;
+            if (coreHost == null || _dispatcher == null)
+            {
+                return new ErrorResponse
+                {
+                    Id = request.Id,
+                    Code = ErrorCodes.Denied,
+                    Message = "core-reload unavailable: the shim started degraded.",
+                };
+            }
+
+            // Capture the path into a local: the work item must not read a field that could change.
+            var assemblyPath = request.AssemblyPath;
+            return _dispatcher.Dispatch(
+                Ops.CoreReload,
+                request.Id,
+                request.TimeoutMs,
+                app => coreHost.Reload(assemblyPath, app),
+                onQueued);
+        }
+
+        /// <summary>
+        /// Re-parses the raw request as a <see cref="RunRequest"/>. Both transports have already parsed it
+        /// once (for the version check); re-parsing here rather than passing the parsed object keeps the
+        /// router's signature identical to <see cref="IHarnessCore.HandleRequest"/> and keeps the raw body
+        /// — unknown fields included — as the single thing handed to a core.
+        /// </summary>
+        private static RunRequest? TryParseRun(string requestJson, out ErrorResponse? error)
+        {
+            try
+            {
+                if (PipeRequest.Parse(requestJson ?? string.Empty) is RunRequest runRequest)
+                {
+                    error = null;
+                    return runRequest;
+                }
+
+                error = new ErrorResponse
+                {
+                    Code = ErrorCodes.Exception,
+                    Message = "malformed request: expected a run/query/eval/core-reload payload",
+                };
+                return null;
+            }
+            catch (Exception ex)
+            {
+                error = new ErrorResponse
+                {
+                    Code = ErrorCodes.Exception,
+                    Message = "malformed request: " + ex.Message,
+                };
+                return null;
+            }
+        }
+
+        /// <summary>%LOCALAPPDATA% (empty when it cannot be read, which degrades to "no autoload"). Never throws.</summary>
+        private static string SafeLocalAppData()
+        {
+            try
+            {
+                return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) ?? string.Empty;
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error("Failed to resolve %LOCALAPPDATA%; the core cannot be autoloaded.", ex);
+                return string.Empty;
+            }
+        }
+
+#if !NET
+        private static void SafeBinderLog(string message, Exception? ex)
+        {
+            try
+            {
+                if (ex != null)
+                {
+                    ShimLog.Error(message, ex);
+                }
+                else
+                {
+                    ShimLog.Info(message);
+                }
+            }
+            catch (Exception)
+            {
+                // logging must never throw during startup
+            }
+        }
+#endif
 
         /// <summary>
         /// Builds the "RvtDevHarness" ribbon panel: "Re-run last" (design §4) plus the human-only gate and

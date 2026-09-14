@@ -1,0 +1,99 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The hot-loadable harness CORE (design §19). It is loaded by the kernel with exactly the mechanism
+    used for hot-loadable impls, so this csproj mirrors samples\RvtDevHarness.SampleAddin's one
+    property-for-property: Configuration-driven RevitVersion, x64, net48 for 2024 / net8.0-windows +
+    EnableDynamicLoading for 2025-2026, Nice3point Revit API packages pinned to <year>.0.*.
+
+    TRUST BOUNDARY (design §19; see the IHarnessCore doc comment in RvtDevHarness.Protocol): unlike
+    samples\RvtDevHarness.SampleAddin, this assembly is HARNESS code INSIDE the trust boundary. It is
+    long-lived (it survives every request until it is swapped), it runs on TRANSPORT threads, and it is
+    NOT constrained by the type-based transaction-gate decision — that invariant covers hot-loaded impls
+    only. What still holds, and is not this project's to weaken: no code path here opens the transaction
+    gate or lifts the save/sync guard (IHarnessKernel exposes them read-only and has no setter); every
+    impl this core invokes still goes through the kernel's CommandInvoker with the gate decision, the
+    QuerySandbox and the RailSnapshot bracket; and the kernel brackets every core entry point it controls
+    (Start, Stop, and each dispatched work item) with RailSnapshot.
+  -->
+
+  <PropertyGroup>
+    <Configurations>Debug;Release;Debug R24;Debug R25;Debug R26</Configurations>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R25'))">2025</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R26'))">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == ''">2024</RevitVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>RvtDevHarness.Core</RootNamespace>
+    <AssemblyName>RvtDevHarness.Core</AssemblyName>
+  </PropertyGroup>
+
+  <!-- Revit 2024 / net48. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
+    <TargetFramework>net48</TargetFramework>
+    <DefineConstants>$(DefineConstants);R24</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Revit 2025 / net8. EnableDynamicLoading emits the .deps.json required to hot-load a net8 assembly. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R25</DefineConstants>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <!-- Revit 2026 / net8. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2026'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R26</DefineConstants>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <!-- Pinned to <version>.0.* (the LOWEST point release of each Revit year), not <version>.*: a live
+       Revit journal showed "Addin's module RevitAPI of version 24.3.40.0 conflicts with same preloaded
+       module of version 24.3.30.0" (mirrors src\RvtDevHarness.Shim\RvtDevHarness.Shim.csproj's fix) —
+       compiling against the oldest surface of a Revit year keeps it a subset of every installed point
+       release, and the same lowest-point-release reasoning applies per version (2024.0.* / 2025.0.* /
+       2026.0.*). -->
+  <ItemGroup Condition="'$(RevitVersion)' == '2024'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitVersion)' == '2025'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitVersion)' == '2026'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Private=false is LOAD-BEARING, not a size optimisation. RvtDevHarness.Protocol carries the
+       kernel/core contract (IHarnessCore, IHarnessKernel, PipeResponse), and the loaders deliberately
+       keep Protocol.dll out of the per-load copy set and bind this assembly's reference to the SHIM's
+       already-loaded copy (LoaderNet48.ResolveFromTemp / ImplAlc.Load / the net48 ProtocolBinder). A
+       second copy of RvtDevHarness.Protocol.dll sitting next to the core would be loaded as a SECOND
+       type identity, and every cast across the boundary would fail with a same-named-type error. So:
+       this reference must compile against Protocol and must never ship a copy of it. -->
+  <ItemGroup>
+    <ProjectReference Include="..\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- Freshness canary: stamps AssemblyMetadata("RvtHarness.BuildStamp") + a sidecar .stamp.json on
+       every build. "rvtharness reload-core" compares the stamp the loaded core reports against this
+       sidecar and fails the reload if they differ, so a stale DLL can never masquerade as a fresh one. -->
+  <Import Project="..\..\templates\HotReload.targets" />
+
+</Project>

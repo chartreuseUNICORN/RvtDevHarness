@@ -1,11 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- Minimal net8 classlib used only as a hot-load TARGET by LoaderAlcTests: zero package refs, no
-         Revit, no shared contracts. The unit tests reflect over it (never name its types) so it is never
-         loaded into the test's default context — only into a per-invocation collectible ALC. -->
+    <!-- Minimal net8 classlib used only as a hot-load TARGET by the loader tests: zero package refs, no
+         Revit. It references RvtDevHarness.Protocol ONLY, to prove the excluded-assembly unification the
+         loaders rely on (CoreTargetStub : IHarnessCore); the reference is Private=false so Protocol.dll is
+         never copied next to this DLL — the scratch folders the tests load from must NOT contain it, so the
+         load can only succeed by binding to the test process's already-loaded copy. Its types are still
+         touched by REFLECTION only from the tests, so the assembly is never loaded into the test's default
+         context — only into a per-invocation collectible ALC (or a LoadFile'd temp copy). -->
     <TargetFramework>net8.0</TargetFramework>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
 
 </Project>

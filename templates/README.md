@@ -139,6 +139,17 @@ searches for it from the current directory upward and **re-reads it on every inv
 | `logs.clef` | CLEF log file `rvtharness logs` reads by default (relative to the config file). |
 | `logs.marker` | File whose mtime marks "this run started" for `logs --since-run` (relative to the config file). |
 
+### Core
+
+Your repo needs **no** `core` entry. The harness core (`RvtDevHarness.Core.dll`) is the hot-loadable
+half of the harness itself — op routing and response shaping — and `install-shim` puts the default one
+next to the shim, where the shim loads it at Revit start. Only the RvtDevHarness repo defines a top-level
+`core` entry in its `hotreload.json` (pointing at its own `src/RvtDevHarness.Core` project), because only
+that repo develops the core. In a repo that has one, `rvtharness reload-core` rebuilds the core and
+hot-swaps it into the running Revit in seconds — no restart, no security dialog, no ribbon click —
+with the same freshness canary `reload-run` uses. In a repo that has none, `rvtharness reload-core`
+just reports which installed core that Revit is running and exits 0.
+
 ### The token scheme (`{revitVersion}` / `{rv}` / `{tfm}` / `{configuration}`)
 
 One command entry serves **every** supported Revit year by templating the build coordinates. Tokens

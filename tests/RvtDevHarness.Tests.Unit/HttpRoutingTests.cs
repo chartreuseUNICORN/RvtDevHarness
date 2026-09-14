@@ -53,6 +53,34 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(HttpRouting.OpForPost(null!), Is.Null);
         }
 
+        /// <summary>
+        /// The kernel/core split adds exactly ONE route (design §19). It is matched whole, with the same
+        /// one-trailing-slash tolerance as the other three — the route table stays an allow-list, so the
+        /// new <c>/core</c> segment must not become a prefix that swallows anything below it.
+        /// </summary>
+        [TestCase("/core/reload")]
+        [TestCase("/core/reload/")]
+        public void OpForPost_MapsTheCoreReloadRoute(string path)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.EqualTo(Ops.CoreReload));
+        }
+
+        [TestCase("/core")]
+        [TestCase("/core/")]
+        [TestCase("/core/Reload")]
+        [TestCase("/core/RELOAD")]
+        [TestCase("/core/reload/x")]
+        [TestCase("/core/reload//")]
+        [TestCase("/core//reload")]
+        [TestCase("/core/reloads")]
+        [TestCase("/Core/reload")]
+        [TestCase("/api/core/reload")]
+        [TestCase("core/reload")]
+        public void OpForPost_ReturnsNullForCoreReloadNearMisses(string path)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.Null);
+        }
+
         [TestCase("/ping")]
         [TestCase("/ping/")]
         public void IsPing_MatchesGetPing(string path)

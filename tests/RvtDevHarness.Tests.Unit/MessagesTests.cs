@@ -338,6 +338,98 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void PingResultResponse_CoreFields_RoundTrip_IncludingNestedCoreStatus()
+        {
+            var response = new PingResultResponse
+            {
+                Id = "req-20",
+                Ok = true,
+                CoreLoaded = true,
+                CoreStamp = "stamp-abc",
+                CoreAssembly = @"C:\core\RvtDevHarness.Core.dll",
+                CoreContractVersion = ProtocolConstants.ContractVersion,
+                CoreAlcLeaks = 2,
+                CoreStatus = new Dictionary<string, object?>
+                {
+                    ["coreVersion"] = "1.2.3",
+                    ["requestsHandled"] = 7L,
+                    ["healthy"] = true,
+                    ["handlers"] = new List<object?> { "run", "query", "eval" },
+                },
+            };
+
+            var parsed = PipeResponse.Parse(response.Encode()) as PingResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.CoreLoaded, Is.True);
+            Assert.That(parsed.CoreStamp, Is.EqualTo("stamp-abc"));
+            Assert.That(parsed.CoreAssembly, Is.EqualTo(@"C:\core\RvtDevHarness.Core.dll"));
+            Assert.That(parsed.CoreContractVersion, Is.EqualTo((long)ProtocolConstants.ContractVersion));
+            Assert.That(parsed.CoreAlcLeaks, Is.EqualTo(2L));
+            Assert.That(parsed.CoreStatus, Is.Not.Null);
+            Assert.That(parsed.CoreStatus!["coreVersion"], Is.EqualTo("1.2.3"));
+            Assert.That(parsed.CoreStatus["requestsHandled"], Is.EqualTo(7L));
+            Assert.That(parsed.CoreStatus["healthy"], Is.EqualTo(true));
+            Assert.That(parsed.CoreStatus["handlers"], Is.EqualTo(new List<object?> { "run", "query", "eval" }));
+        }
+
+        [Test]
+        public void PingResultResponse_NullCoreStatus_IsOmittedFromTheWire()
+        {
+            var response = new PingResultResponse { Id = "req-21", Ok = true, CoreLoaded = false };
+
+            var json = response.Encode();
+
+            Assert.That(json, Does.Not.Contain("coreStatus"));
+            var parsed = PipeResponse.Parse(json) as PingResultResponse;
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.CoreStatus, Is.Null);
+        }
+
+        [Test]
+        public void PingResultResponse_CoreFields_DefaultToNoCore_WhenMissing()
+        {
+            // An older shim answers without any core field; the CLI must read that as "no core loaded".
+            var json = "{\"type\":\"result\",\"op\":\"ping\",\"id\":\"req-22\",\"ok\":true,\"pid\":42}";
+
+            var parsed = PipeResponse.Parse(json) as PingResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.CoreLoaded, Is.False);
+            Assert.That(parsed.CoreStamp, Is.Empty);
+            Assert.That(parsed.CoreAssembly, Is.Empty);
+            Assert.That(parsed.CoreContractVersion, Is.EqualTo(0L));
+            Assert.That(parsed.CoreAlcLeaks, Is.EqualTo(0L));
+            Assert.That(parsed.CoreStatus, Is.Null);
+        }
+
+        [Test]
+        public void CoreReloadRequest_ParsesAsRunRequest()
+        {
+            var json = "{\"op\":\"core-reload\",\"assemblyPath\":\"x.dll\"}";
+
+            var parsed = PipeRequest.Parse(json) as RunRequest;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Op, Is.EqualTo(Ops.CoreReload));
+            Assert.That(parsed.AssemblyPath, Is.EqualTo("x.dll"));
+            Assert.That(parsed.FullClassName, Is.Empty);
+        }
+
+        [Test]
+        public void UnknownOp_ParsesAsBarePipeRequest()
+        {
+            var json = "{\"v\":1,\"op\":\"not-a-real-op\",\"id\":\"req-23\"}";
+
+            var parsed = PipeRequest.Parse(json);
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed, Is.Not.InstanceOf<RunRequest>());
+            Assert.That(parsed.Op, Is.EqualTo("not-a-real-op"));
+            Assert.That(parsed.Id, Is.EqualTo("req-23"));
+        }
+
+        [Test]
         public void PipeResponse_Parse_IgnoresUnknownFields()
         {
             var json = "{\"type\":\"ack\",\"id\":\"req-9\",\"status\":\"queued\",\"extra\":123,\"more\":{\"a\":[1,2,3]}}";

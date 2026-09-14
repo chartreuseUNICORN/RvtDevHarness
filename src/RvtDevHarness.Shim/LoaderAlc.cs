@@ -21,6 +21,12 @@ namespace RvtDevHarness.Shim
     /// be link-compiled everywhere — the net48 shim build sees an empty file, the net8 unit-test project
     /// exercises the real thing Revit-free (the LoaderNet48 link-compile pattern). Deliberately Revit-free
     /// (System.* only); logging is an injected delegate rather than a direct dependency for the same reason.
+    ///
+    /// The "fresh ALC per invocation, never a long-lived swapped one" rule now has ONE deliberate exception:
+    /// the harness CORE, which is long-lived by construction (the kernel holds its <c>IHarnessCore</c> until
+    /// the next reload). That exception is what makes <see cref="CountAliveUnloadedContexts"/> load-bearing
+    /// rather than informational — the core host surfaces it after every swap, because a pinned OLD core is
+    /// stale harness code, not merely retained memory. Impls keep the original rule unchanged.
     /// </summary>
     public sealed class LoaderAlc : IDisposable
     {
@@ -203,7 +209,18 @@ namespace RvtDevHarness.Shim
                     return null;
                 }
 
-                // Never answer for excluded names: defer to the default context so those types unify.
+                // RvtDevHarness.Protocol is the ONE excluded name answered EXPLICITLY rather than deferred,
+                // so the binding is deterministic and identical on both TFMs: the core's IHarnessCore is the
+                // kernel's IHarnessCore. Handing back the already-loaded assembly (never a fresh load into
+                // this context, which would mint a second identity) is the whole point.
+                var protocol = ProtocolBinderLogic.Resolve(name);
+                if (protocol != null)
+                {
+                    return protocol;
+                }
+
+                // Never answer for the other excluded names (incl. RvtDevHarness.Shim, which must stay
+                // unresolvable): defer to the default context so those types unify.
                 if (LoaderNet48.IsExcluded(name))
                 {
                     return null;

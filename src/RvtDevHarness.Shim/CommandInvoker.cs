@@ -59,14 +59,23 @@ namespace RvtDevHarness.Shim
         /// <paramref name="uiApp"/>. When <paramref name="suppliedCommandData"/> is provided (the ribbon
         /// path has a real one) it is used directly; otherwise an <see cref="ExternalCommandData"/> is
         /// reflection-constructed. Never throws — all failures become an error <see cref="InvokeOutcome"/>.
+        ///
+        /// <paramref name="formatReturned"/> formats the value a duck-typed <c>Execute(UIApplication)</c>
+        /// returned; null (the default, and what every in-shim caller passes) means
+        /// <see cref="ResultSerializer.ToMessage"/>. A supplied formatter is called at exactly the same
+        /// point — inside the rail-snapshot bracket, before the caller disposes the impl — and is wrapped
+        /// so a throwing formatter degrades to a message instead of failing the invocation. It MUST be
+        /// pure and retain nothing: the object graph it walks belongs to the impl's load context, and
+        /// keeping a reference to any part of it pins that context.
         /// </summary>
         public static InvokeOutcome Invoke(
             Assembly assembly,
             string fullClassName,
             UIApplication uiApp,
-            ExternalCommandData? suppliedCommandData)
+            ExternalCommandData? suppliedCommandData,
+            Func<object?, string>? formatReturned = null)
         {
-            var stamp = ReadStamp(assembly);
+            var stamp = BuildStamp.TryReadAssemblyMetadata(assembly);
 
             Type? type;
             try
@@ -115,10 +124,10 @@ namespace RvtDevHarness.Shim
                 {
                     return QuerySandbox.Run(
                         uiApp, fullClassName, stamp,
-                        () => InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp));
+                        () => InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp, formatReturned));
                 }
 
-                return InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp);
+                return InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp, formatReturned);
             }
             catch (Exception ex)
             {
@@ -143,7 +152,8 @@ namespace RvtDevHarness.Shim
             string fullClassName,
             UIApplication uiApp,
             ExternalCommandData? suppliedCommandData,
-            string? stamp)
+            string? stamp,
+            Func<object?, string>? formatReturned)
         {
             if (typeof(IExternalCommand).IsAssignableFrom(type))
             {
@@ -155,7 +165,7 @@ namespace RvtDevHarness.Shim
 
                 // ExternalCommandData could not be built (probe-false / newer Revit). Fall back to
                 // duck-typed Execute(UIApplication) if the type offers it; else report not-a-command.
-                var duck = TryRunDuckTyped(type, uiApp, stamp);
+                var duck = TryRunDuckTyped(type, uiApp, stamp, formatReturned);
                 if (duck != null)
                 {
                     return duck;
@@ -168,7 +178,7 @@ namespace RvtDevHarness.Shim
                     stamp: stamp);
             }
 
-            var duckOnly = TryRunDuckTyped(type, uiApp, stamp);
+            var duckOnly = TryRunDuckTyped(type, uiApp, stamp, formatReturned);
             if (duckOnly != null)
             {
                 return duckOnly;
@@ -229,7 +239,7 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>Runs the duck-typed <c>Execute(UIApplication)</c> path; null if the type has no such public instance method.</summary>
-        private static InvokeOutcome? TryRunDuckTyped(Type type, UIApplication uiApp, string? stamp)
+        private static InvokeOutcome? TryRunDuckTyped(Type type, UIApplication uiApp, string? stamp, Func<object?, string>? formatReturned)
         {
             var method = type.GetMethod(
                 "Execute",
@@ -253,32 +263,27 @@ namespace RvtDevHarness.Shim
                 Success = true,
                 RevitResultName = Result.Succeeded.ToString(),
                 RawResult = Result.Succeeded,
-                Message = ResultSerializer.ToMessage(returned),
+                Message = formatReturned == null ? ResultSerializer.ToMessage(returned) : Guarded(formatReturned, returned),
                 Stamp = stamp,
                 DurationMs = sw.ElapsedMilliseconds,
             };
         }
 
-        /// <summary>Reads the freshness canary ([AssemblyMetadata("RvtHarness.BuildStamp","...")]) from the loaded assembly; null-safe.</summary>
-        private static string? ReadStamp(Assembly assembly)
+        /// <summary>
+        /// Applies a caller-supplied result formatter. The formatter is not shim code (it comes from the
+        /// harness core), so a throw must not turn a successful invocation into a failure, and must not
+        /// escape into the rail-restore path: it degrades to a message instead. Never throws.
+        /// </summary>
+        private static string Guarded(Func<object?, string> formatReturned, object? returned)
         {
             try
             {
-                foreach (var data in assembly.GetCustomAttributesData())
-                {
-                    if (data.AttributeType == typeof(System.Reflection.AssemblyMetadataAttribute)
-                        && data.ConstructorArguments.Count == 2
-                        && data.ConstructorArguments[0].Value as string == BuildStamp.MetadataKey)
-                    {
-                        return data.ConstructorArguments[1].Value as string;
-                    }
-                }
+                return formatReturned(returned) ?? string.Empty;
             }
-            catch
+            catch (Exception ex)
             {
-                // Metadata reading is best-effort; a missing/unreadable stamp is reported as null.
+                return "(result formatter failed: " + ex.Message + ")";
             }
-            return null;
         }
 
         private static string DescribePublicTypes(Assembly assembly)

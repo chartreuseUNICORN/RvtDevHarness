@@ -119,6 +119,7 @@ namespace RvtDevHarness.Cli.Commands
                 env.Out.WriteLine(
                     $"Gate: {(probe.Ping.GateOpen ? "OPEN" : "CLOSED")}   " +
                     $"Save/Sync guard: {(probe.Ping.SaveGuardActive ? "ON" : "OFF")}");
+                WriteCore(env, probe.Ping);
             }
             else if (probe.Problem != null)
             {
@@ -146,6 +147,54 @@ namespace RvtDevHarness.Cli.Commands
             }
         }
 
+        /// <summary>
+        /// Reports the live harness-core state from the ping: which core assembly is loaded, its stamp and
+        /// contract version, the ALC-leak count (a non-zero count means an old core is still pinned — stale
+        /// code, not just memory), and the core's own status bag one entry per line.
+        /// </summary>
+        private static void WriteCore(CliEnvironment env, PingResultResponse ping)
+        {
+            if (!ping.CoreLoaded)
+            {
+                env.Out.WriteLine("Core: none (run rvtharness reload-core)");
+                return;
+            }
+
+            env.Out.WriteLine(
+                $"Core: loaded  {ping.CoreAssembly}  stamp {ping.CoreStamp}  " +
+                $"contract v{ping.CoreContractVersion}  alcLeaks {ping.CoreAlcLeaks}");
+
+            if (ping.CoreStatus == null)
+            {
+                return;
+            }
+
+            foreach (var kvp in ping.CoreStatus)
+            {
+                env.Out.WriteLine($"  {kvp.Key}: {FormatStatusValue(kvp.Value)}");
+            }
+        }
+
+        /// <summary>Scalars print bare; anything nested goes back through the codec so it stays readable.</summary>
+        private static string FormatStatusValue(object? value)
+        {
+            switch (value)
+            {
+                case null:
+                    return "null";
+                case string s:
+                    return s;
+                case bool b:
+                    return b ? "true" : "false";
+                case long l:
+                    return l.ToString(CultureInfo.InvariantCulture);
+                case double d:
+                    return d.ToString(CultureInfo.InvariantCulture);
+                default:
+                    return JsonCodec.Serialize(value);
+            }
+        }
+
         private static string DescribeSession(DiscoveredSession session)
         {
             var stamp = session.Stamp;
@@ -170,6 +219,12 @@ namespace RvtDevHarness.Cli.Commands
                 {
                     selected["gateOpen"] = probe.Ping.GateOpen;
                     selected["saveGuardActive"] = probe.Ping.SaveGuardActive;
+                    selected["coreLoaded"] = probe.Ping.CoreLoaded;
+                    selected["coreAssembly"] = probe.Ping.CoreAssembly;
+                    selected["coreStamp"] = probe.Ping.CoreStamp;
+                    selected["coreContractVersion"] = probe.Ping.CoreContractVersion;
+                    selected["coreAlcLeaks"] = probe.Ping.CoreAlcLeaks;
+                    selected["coreStatus"] = probe.Ping.CoreStatus;
                 }
                 else if (probe.Problem != null)
                 {

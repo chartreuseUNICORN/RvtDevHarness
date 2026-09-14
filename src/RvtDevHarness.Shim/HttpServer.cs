@@ -10,10 +10,11 @@ namespace RvtDevHarness.Shim
     /// <summary>
     /// A loopback-only HTTP transport for the shim (design §4), structured exactly like
     /// <see cref="PipeServer"/>: one background accept thread, a loop that never throws out, and
-    /// Start/Stop. It is a SECOND transport, never a second dispatch path — every
-    /// <c>run</c>/<c>query</c>/<c>eval</c> goes through the same <see cref="RequestDispatcher"/> the
-    /// pipe uses, so there is one work-item slot, one ExternalEvent, and one transaction-gate
-    /// decision (made type-side in <see cref="CommandInvoker.Invoke"/>).
+    /// Start/Stop. It is a SECOND transport, never a second dispatch path — every request is handed to
+    /// the SAME router the pipe uses (<c>ShimApp.RouteRequest</c>), which is the only thing that decides
+    /// whether a request reaches the loaded core, the one <see cref="RequestDispatcher"/>, or neither.
+    /// There is still one work-item slot, one ExternalEvent, and one transaction-gate decision (made
+    /// type-side in <see cref="CommandInvoker.Invoke"/>).
     ///
     /// Security posture:
     /// * Bound to <c>http://127.0.0.1:&lt;port&gt;/</c> only (see <see cref="HttpRouting.PrefixFor"/>).
@@ -37,8 +38,8 @@ namespace RvtDevHarness.Shim
     {
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-        private readonly RequestDispatcher _dispatcher;
         private readonly Func<PingResultResponse> _pingFactory;
+        private readonly Func<string, string, Action?, PipeResponse> _routeRequest;
 
         private HttpListener? _listener;
         private Thread? _thread;
@@ -47,10 +48,15 @@ namespace RvtDevHarness.Shim
         /// <summary>The bound loopback port, or 0 when the listener could not bind (HTTP disabled).</summary>
         public int BoundPort { get; private set; }
 
-        public HttpServer(RequestDispatcher dispatcher, Func<PingResultResponse> pingFactory)
+        /// <summary>
+        /// Both collaborators are injected factories owned by <see cref="ShimApp"/>, for the same reason:
+        /// a transport that built its own ping payload — or decided for itself where a request goes —
+        /// could drift from the other transport's answer. This class decides nothing but bytes.
+        /// </summary>
+        public HttpServer(Func<PingResultResponse> pingFactory, Func<string, string, Action?, PipeResponse> routeRequest)
         {
-            _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _pingFactory = pingFactory ?? throw new ArgumentNullException(nameof(pingFactory));
+            _routeRequest = routeRequest ?? throw new ArgumentNullException(nameof(routeRequest));
         }
 
         /// <summary>
@@ -234,7 +240,7 @@ namespace RvtDevHarness.Shim
                     Respond(ctx, 404, new ErrorResponse
                     {
                         Code = ErrorCodes.Exception,
-                        Message = "unknown route; use GET /ping or POST /run|/query|/eval",
+                        Message = "unknown route; use GET /ping or POST /run|/query|/eval|/core/reload",
                     }.Encode());
                     return;
                 }
@@ -304,7 +310,11 @@ namespace RvtDevHarness.Shim
                     return;
                 }
 
-                var response = _dispatcher.Dispatch(runRequest, null);
+                // The raw body goes to the router verbatim (a core may read fields this shim never heard
+                // of); `op` — derived from the URL path above — is what decides where it goes, and the
+                // parsed request's Op was overwritten with it so logging reflects the authoritative op.
+                var response = _routeRequest(op, body, null);
+                response.Id = runRequest.Id;
                 var responseLine = response.Encode();
                 ShimLog.Debug("HttpServer response: " + responseLine);
                 Respond(ctx, 200, responseLine);

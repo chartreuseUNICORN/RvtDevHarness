@@ -120,4 +120,113 @@ namespace RvtDevHarness.Tests.Unit
             };
         }
     }
+
+    /// <summary>
+    /// Scriptable <see cref="IHarnessKernel"/>. Two jobs:
+    /// <list type="bullet">
+    /// <item>the loader unification tests need a real instance of the Protocol interface that a hot-loaded
+    /// core can accept and call back into (they only use <see cref="Log"/>);</item>
+    /// <item><c>CoreRouterTests</c>/<c>RunHandlerTests</c> drive the core Revit-free, so
+    /// <see cref="Dispatch"/> runs the UI work SYNCHRONOUSLY with a stand-in "UIApplication" object and
+    /// <see cref="InvokeHotLoaded"/> returns a canned <see cref="HotLoadOutcome"/>.</item>
+    /// </list>
+    /// Every call is recorded so a test can assert what the core asked the kernel for.
+    /// </summary>
+    internal sealed class FakeHarnessKernel : IHarnessKernel
+    {
+        public List<string> LogCalls { get; } = new List<string>();
+
+        public string RevitVersion => "2025";
+        public int ProcessId => 4242;
+        public bool GateOpen => false;
+        public bool SaveGuardActive => true;
+
+        // --- Dispatch scripting -------------------------------------------------------------------
+
+        /// <summary>Stand-in for the UIApplication handed to the work item. Deliberately a plain object:
+        /// the contract says it crosses as <see cref="object"/> and the core must never cast it.</summary>
+        public object UiApp { get; set; } = new object();
+
+        /// <summary>When true, <see cref="Dispatch"/> invokes the transport's onQueued callback once.</summary>
+        public bool InvokeOnQueued { get; set; }
+
+        /// <summary>When set, <see cref="Dispatch"/> throws it instead of running the work.</summary>
+        public Exception? DispatchThrows { get; set; }
+
+        /// <summary>When set, <see cref="Dispatch"/> returns this without running the work at all.</summary>
+        public PipeResponse? DispatchResponse { get; set; }
+
+        public int DispatchCalls { get; private set; }
+        public string? LastOpLabel { get; private set; }
+        public string? LastRequestId { get; private set; }
+        public long LastTimeoutMs { get; private set; }
+        public int OnQueuedCalls { get; private set; }
+
+        public PipeResponse Dispatch(string opLabel, string requestId, long timeoutMs, Func<object, PipeResponse> uiWork, Action? onQueued)
+        {
+            DispatchCalls++;
+            LastOpLabel = opLabel;
+            LastRequestId = requestId;
+            LastTimeoutMs = timeoutMs;
+
+            if (DispatchThrows != null)
+            {
+                throw DispatchThrows;
+            }
+
+            if (InvokeOnQueued && onQueued != null)
+            {
+                OnQueuedCalls++;
+                onQueued();
+            }
+
+            if (DispatchResponse != null)
+            {
+                return DispatchResponse;
+            }
+
+            // The real dispatcher runs the work on the UI thread; running it inline is what makes the
+            // core's shaping observable without Revit.
+            return uiWork(UiApp);
+        }
+
+        // --- InvokeHotLoaded scripting ------------------------------------------------------------
+
+        /// <summary>The outcome handed back to the core; default is a plain success.</summary>
+        public HotLoadOutcome? HotLoadResult { get; set; } = new HotLoadOutcome { Success = true };
+
+        /// <summary>When set, <see cref="InvokeHotLoaded"/> throws it.</summary>
+        public Exception? InvokeThrows { get; set; }
+
+        public int InvokeCalls { get; private set; }
+        public string? LastAssemblyPath { get; private set; }
+        public string? LastFullClassName { get; private set; }
+        public object? LastUiApp { get; private set; }
+        public Func<object?, string>? LastFormatReturned { get; private set; }
+        public bool LastFormatReturnedWasNull { get; private set; }
+
+        public HotLoadOutcome InvokeHotLoaded(string assemblyPath, string fullClassName, object uiApp, Func<object?, string>? formatReturned)
+        {
+            InvokeCalls++;
+            LastAssemblyPath = assemblyPath;
+            LastFullClassName = fullClassName;
+            LastUiApp = uiApp;
+            LastFormatReturned = formatReturned;
+            LastFormatReturnedWasNull = formatReturned == null;
+
+            if (InvokeThrows != null)
+            {
+                throw InvokeThrows;
+            }
+
+            return HotLoadResult!;
+        }
+
+        public string FormatResult(object? value) => value?.ToString() ?? "null";
+
+        public void Log(string level, string message, Exception? ex)
+        {
+            LogCalls.Add(level + ":" + message);
+        }
+    }
 }

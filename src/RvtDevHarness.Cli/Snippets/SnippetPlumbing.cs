@@ -311,6 +311,10 @@ namespace RvtDevHarness.Cli.Snippets
                 {
                     env.Out.WriteLine("Ask the human to click 'Open Gate' on the RvtDevHarness ribbon.");
                 }
+                if (e.Code == ErrorCodes.NoCore)
+                {
+                    env.Out.WriteLine("No harness core is loaded: run rvtharness reload-core (no Revit restart needed).");
+                }
             }
             else if (result.TransportProblem != null)
             {

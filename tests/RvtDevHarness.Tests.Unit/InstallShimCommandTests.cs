@@ -5,6 +5,7 @@ using NUnit.Framework;
 using RvtDevHarness.Cli;
 using RvtDevHarness.Cli.Commands;
 using RvtDevHarness.Protocol;
+using RvtDevHarness.Shim;
 
 namespace RvtDevHarness.Tests.Unit
 {
@@ -191,6 +192,124 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(exitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
             Assert.That(_err.ToString(), Does.Contain("--revit-version"));
+        }
+
+        // ---- Default-core deployment (step 7) ----
+
+        /// <summary>Writes a core payload (DLL + stamp sidecar + pdb) into <paramref name="dir"/>.</summary>
+        private static void WriteCorePayload(string dir, string stamp)
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "RvtDevHarness.Core.dll"), "core-dll-bytes");
+            File.WriteAllText(Path.Combine(dir, "RvtDevHarness.Core.stamp.json"), "{\"stamp\":\"" + stamp + "\"}");
+            File.WriteAllText(Path.Combine(dir, "RvtDevHarness.Core.pdb"), "core-pdb-bytes");
+        }
+
+        [Test]
+        public void Core_NextToShimSource_IsDeployedAtInstalledDefaultCorePath()
+        {
+            WriteSourcePayload();
+            WriteCorePayload(_sourceDir, "stamp-beside-shim");
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+
+            // The deployed path is exactly where the kernel's autoload looks for the installed default.
+            var expected = CoreHostLogic.InstalledDefaultCorePath(_localAppDataRoot, "2024");
+            Assert.That(expected, Is.EqualTo(Path.Combine(DeployedShimDir, "RvtDevHarness.Core.dll")));
+            Assert.That(File.Exists(expected), Is.True, _out.ToString());
+            Assert.That(File.ReadAllText(expected), Is.EqualTo("core-dll-bytes"));
+
+            // Sidecar + pdb travel with it, and the stamp is reported.
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "RvtDevHarness.Core.stamp.json")), Is.True);
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "RvtDevHarness.Core.pdb")), Is.True);
+            Assert.That(_out.ToString(), Does.Contain("Core: "));
+            Assert.That(_out.ToString(), Does.Contain("stamp-beside-shim"));
+        }
+
+        [Test]
+        public void Core_FromCoreSourceOption_IsDeployed()
+        {
+            WriteSourcePayload();
+            var coreDir = Path.Combine(_tempDir, "corebin");
+            WriteCorePayload(coreDir, "stamp-from-option");
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir, "--core-source", coreDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+            var deployedCore = CoreHostLogic.InstalledDefaultCorePath(_localAppDataRoot, "2024");
+            Assert.That(File.Exists(deployedCore), Is.True, _out.ToString());
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "RvtDevHarness.Core.stamp.json")), Is.True);
+            Assert.That(_out.ToString(), Does.Contain(Path.Combine(coreDir, "RvtDevHarness.Core.dll")));
+            Assert.That(_out.ToString(), Does.Contain("stamp-from-option"));
+        }
+
+        [Test]
+        public void Core_FromHotReloadConfigCoreEntry_IsDeployed_WithTokensExpanded()
+        {
+            WriteSourcePayload();
+            // The harness repo's own case: a hotreload.json "core" entry, expanded for --revit-version.
+            var coreBin = Path.Combine(_tempDir, "corebin", "Debug R24", "net48");
+            WriteCorePayload(coreBin, "stamp-from-config");
+            File.WriteAllText(
+                Path.Combine(_tempDir, "hotreload.json"),
+                "{\n" +
+                "  \"version\": 1,\n" +
+                "  \"revitVersion\": \"2024\",\n" +
+                "  \"commands\": {},\n" +
+                "  \"core\": {\n" +
+                "    \"assemblyPath\": \"corebin/{configuration}/{tfm}/RvtDevHarness.Core.dll\",\n" +
+                "    \"configuration\": \"Debug R{rv}\"\n" +
+                "  }\n" +
+                "}\n");
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+            Assert.That(
+                File.Exists(CoreHostLogic.InstalledDefaultCorePath(_localAppDataRoot, "2024")), Is.True,
+                _out.ToString() + _err.ToString());
+            Assert.That(_out.ToString(), Does.Contain("stamp-from-config"));
+        }
+
+        [Test]
+        public void Core_Missing_WarnsButStillInstallsShim()
+        {
+            WriteSourcePayload(); // no core anywhere, and the temp working dir has no hotreload.json
+
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+            Assert.That(File.Exists(DeployedShimDll), Is.True, "The shim install itself must still succeed.");
+            Assert.That(File.Exists(DeployedManifest), Is.True);
+
+            var warning = _err.ToString();
+            Assert.That(warning, Does.Contain("No RvtDevHarness.Core.dll found (looked in: "));
+            Assert.That(warning, Does.Contain("The shim will start with no core"));
+            Assert.That(warning, Does.Contain("rvtharness reload-core after Revit starts."));
+            Assert.That(
+                File.Exists(CoreHostLogic.InstalledDefaultCorePath(_localAppDataRoot, "2024")), Is.False);
+        }
+
+        [Test]
+        public void Core_NoCoreFlag_SkipsCoreEntirely()
+        {
+            WriteSourcePayload();
+            WriteCorePayload(_sourceDir, "stamp-skipped");
+            // The shim payload sweep copies *.dll/*.pdb wholesale, so assert on the stamp sidecar, which
+            // only the core path ever deploys.
+            var exitCode = new InstallShimCommand().Run(
+                new[] { "--revit-version", "2024", "--source", _sourceDir, "--no-core" }, _env);
+
+            Assert.That(exitCode, Is.EqualTo(ExitCodes.Ok), _err.ToString());
+            Assert.That(File.Exists(Path.Combine(DeployedShimDir, "RvtDevHarness.Core.stamp.json")), Is.False);
+            Assert.That(_out.ToString(), Does.Contain("--no-core"));
+            Assert.That(_out.ToString(), Does.Not.Contain("(stamp "));
         }
 
         // ---- Version-aware source-dir selection (SelectVersionedSourceDir) ----

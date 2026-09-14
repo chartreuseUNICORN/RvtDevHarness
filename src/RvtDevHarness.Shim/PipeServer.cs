@@ -13,11 +13,12 @@ namespace RvtDevHarness.Shim
     /// connection (UTF-8, no BOM, one line). The accept loop survives any per-connection exception
     /// (log + continue) so a malformed request never kills the server.
     ///
-    /// This class owns TRANSPORT ONLY. The run sequence (claim the work-item slot → raise the
-    /// ExternalEvent → ack → await the TCS) lives in <see cref="RequestDispatcher"/>, shared verbatim
-    /// with <see cref="HttpServer"/>, so the two transports cannot drift into two queues or two gate
-    /// paths. The ping payload likewise comes from a factory owned by <see cref="ShimApp"/> so both
-    /// transports report identical state.
+    /// This class owns TRANSPORT ONLY. Where a request goes is decided by the ONE router
+    /// (<c>ShimApp.RouteRequest</c>) shared verbatim with <see cref="HttpServer"/>, and the run sequence
+    /// (claim the work-item slot → raise the ExternalEvent → ack → await the TCS) still lives in
+    /// <see cref="RequestDispatcher"/>, so the two transports cannot drift into two queues, two routing
+    /// tables, or two gate paths. The ping payload likewise comes from a factory owned by
+    /// <see cref="ShimApp"/> so both transports report identical state.
     ///
     /// Shutdown mechanism: <see cref="Stop"/> sets a flag and self-connects a throwaway client to
     /// the pipe, which releases the blocking <see cref="NamedPipeServerStream.WaitForConnection"/>;
@@ -26,17 +27,21 @@ namespace RvtDevHarness.Shim
     public sealed class PipeServer
     {
         private readonly string _pipeName;
-        private readonly RequestDispatcher _dispatcher;
         private readonly Func<PingResultResponse> _pingFactory;
+        private readonly Func<string, string, Action?, PipeResponse> _routeRequest;
 
         private Thread? _thread;
         private volatile bool _stop;
 
-        public PipeServer(int pid, RequestDispatcher dispatcher, Func<PingResultResponse> pingFactory)
+        /// <summary>
+        /// Both collaborators are injected factories owned by <see cref="ShimApp"/> so the two transports
+        /// cannot drift into two views of the session or two routing tables.
+        /// </summary>
+        public PipeServer(int pid, Func<PingResultResponse> pingFactory, Func<string, string, Action?, PipeResponse> routeRequest)
         {
             _pipeName = PipeNaming.ForPid(pid);
-            _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
             _pingFactory = pingFactory ?? throw new ArgumentNullException(nameof(pingFactory));
+            _routeRequest = routeRequest ?? throw new ArgumentNullException(nameof(routeRequest));
         }
 
         /// <summary>Starts the accept loop on a background thread.</summary>
@@ -172,54 +177,45 @@ namespace RvtDevHarness.Shim
                 return;
             }
 
-            // run / query / eval all parse to a RunRequest and all dispatch identically; the op string
-            // is logging only, never a permission input (the gate decides on the loaded type).
-            if (request is RunRequest runRequest)
+            if (string.Equals(request.Op, Ops.Ping, StringComparison.Ordinal))
             {
-                HandleRun(stream, runRequest);
+                // One shared factory (ShimApp.BuildPing) so pipe and HTTP always report the same
+                // gate/guard/port/core state — a transport must never publish its own view of them.
+                var ping = _pingFactory();
+                ping.Id = request.Id;
+                WriteResponseLine(stream, ping.Encode());
                 return;
             }
 
-            var responseLine = BuildSimpleResponse(request);
-            ShimLog.Debug($"PipeServer response: {responseLine}");
-            WriteLine(stream, responseLine);
-        }
-
-        private string BuildSimpleResponse(PipeRequest request)
-        {
-            switch (request.Op)
-            {
-                case Ops.Ping:
-                    // One shared factory (ShimApp.BuildPing) so pipe and HTTP always report the same
-                    // gate/guard/port state — a transport must never publish its own view of them.
-                    var ping = _pingFactory();
-                    ping.Id = request.Id;
-                    return ping.Encode();
-
-                default:
-                    return new ErrorResponse
-                    {
-                        Id = request.Id,
-                        Code = ErrorCodes.Exception,
-                        Message = "unknown op '" + request.Op + "'",
-                    }.Encode();
-            }
+            HandleRouted(stream, request, requestLine!);
         }
 
         /// <summary>
-        /// Transport half of a run/query/eval: hand the request to the shared
-        /// <see cref="RequestDispatcher"/>, writing the <c>ack{queued}</c> line from its onQueued
-        /// callback (the same point the ack was written before the dispatcher was factored out), then
-        /// write whatever terminal response it returns. All queueing, timeout and slot semantics
-        /// (design §6) live in the dispatcher; nothing here may short-circuit them.
+        /// Transport half of every non-ping request: hand the RAW request line plus its op to the ONE
+        /// router (<c>ShimApp.RouteRequest</c>, shared with the HTTP transport), writing the
+        /// <c>ack{queued}</c> line from the onQueued callback — the same point the ack was written before
+        /// the router existed, i.e. only once the work has actually been accepted onto the UI thread.
+        ///
+        /// The pipe has no URL path, so a request's own <c>op</c> field is the op here. It is still never
+        /// a permission input: the transaction gate decides on the loaded TYPE inside
+        /// <see cref="CommandInvoker.Invoke"/>, and <c>core-reload</c> loads a core, never an impl.
+        /// All queueing, timeout and slot semantics (design §6) stay in <see cref="RequestDispatcher"/>;
+        /// nothing here may short-circuit them.
         /// </summary>
-        private void HandleRun(Stream stream, RunRequest request)
+        private void HandleRouted(Stream stream, PipeRequest request, string requestLine)
         {
-            var response = _dispatcher.Dispatch(
-                request,
+            var response = _routeRequest(
+                request.Op,
+                requestLine,
                 () => WriteLine(stream, new AckResponse { Id = request.Id, Status = "queued" }.Encode()));
 
-            var responseLine = response.Encode();
+            // This connection's request id is authoritative for the reply written on it.
+            response.Id = request.Id;
+            WriteResponseLine(stream, response.Encode());
+        }
+
+        private static void WriteResponseLine(Stream stream, string responseLine)
+        {
             ShimLog.Debug($"PipeServer response: {responseLine}");
             WriteLine(stream, responseLine);
         }

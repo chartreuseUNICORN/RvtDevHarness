@@ -1,0 +1,247 @@
+using System;
+using NUnit.Framework;
+using RvtDevHarness.Core;
+using RvtDevHarness.Protocol;
+
+namespace RvtDevHarness.Tests.Unit
+{
+    /// <summary>
+    /// The core's op table, driven Revit-free (the core's sources are link-compiled into this project;
+    /// the "UIApplication" crosses <see cref="IHarnessKernel.Dispatch"/> as an opaque object, so nothing
+    /// here needs Revit). What these tests pin down: the three run-shaped ops all reach the same handler,
+    /// everything else is an honest error with a stable message, and NOTHING escapes as an exception —
+    /// a throw on a transport thread would drop the client's connection instead of answering it.
+    /// </summary>
+    [TestFixture]
+    public class CoreRouterTests
+    {
+        private static string RunBody(string op = Ops.Run, string id = "r1") => new RunRequest
+        {
+            Op = op,
+            Id = id,
+            AssemblyPath = @"C:\impl\Sample.dll",
+            FullClassName = "Sample.Command",
+            TimeoutMs = 5000,
+        }.Encode();
+
+        private static HarnessCore StartedCore(FakeHarnessKernel kernel)
+        {
+            var core = new HarnessCore();
+            core.Start(kernel);
+            return core;
+        }
+
+        [Test]
+        public void ContractVersion_IsTheCompiledInProtocolConstant()
+        {
+            Assert.That(new HarnessCore().ContractVersion, Is.EqualTo(ProtocolConstants.ContractVersion));
+        }
+
+        [TestCase(Ops.Run)]
+        [TestCase(Ops.Query)]
+        [TestCase(Ops.Eval)]
+        public void Route_RunQueryEval_ReachTheRunHandlerAndEchoTheOp(string op)
+        {
+            var kernel = new FakeHarnessKernel
+            {
+                HotLoadResult = new HotLoadOutcome { Success = true, Ok = true, Message = "ok" },
+            };
+            var core = StartedCore(kernel);
+
+            var response = core.HandleRequest(op, RunBody(Ops.Run), null);
+
+            Assert.That(kernel.DispatchCalls, Is.EqualTo(1));
+            Assert.That(kernel.InvokeCalls, Is.EqualTo(1));
+            var result = response as RunResultResponse;
+            Assert.That(result, Is.Not.Null, "expected a run result, got: " + response.Encode());
+
+            // The op the TRANSPORT supplied wins over the body's ("run" in every case above).
+            Assert.That(result!.Op, Is.EqualTo(op));
+            Assert.That(kernel.LastOpLabel, Is.EqualTo(op));
+        }
+
+        [Test]
+        public void Route_PassesThroughTheRequestsPathClassAndTimeout()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            core.HandleRequest(Ops.Query, RunBody(Ops.Query, "req-42"), null);
+
+            Assert.That(kernel.LastRequestId, Is.EqualTo("req-42"));
+            Assert.That(kernel.LastTimeoutMs, Is.EqualTo(5000));
+            Assert.That(kernel.LastAssemblyPath, Is.EqualTo(@"C:\impl\Sample.dll"));
+            Assert.That(kernel.LastFullClassName, Is.EqualTo("Sample.Command"));
+
+            // The impl's returned object graph belongs to the impl's load context: the core hands the
+            // kernel no formatter of its own, so the kernel's ResultSerializer stays the one formatter.
+            Assert.That(kernel.LastFormatReturnedWasNull, Is.True);
+
+            // The UIApplication crosses opaquely; the core must pass it on untouched.
+            Assert.That(kernel.LastUiApp, Is.SameAs(kernel.UiApp));
+        }
+
+        [Test]
+        public void Route_ForwardsOnQueuedToTheKernelDispatch()
+        {
+            var kernel = new FakeHarnessKernel { InvokeOnQueued = true };
+            var core = StartedCore(kernel);
+            var acks = 0;
+
+            core.HandleRequest(Ops.Run, RunBody(), () => acks++);
+
+            Assert.That(kernel.OnQueuedCalls, Is.EqualTo(1));
+            Assert.That(acks, Is.EqualTo(1), "the transport's ack callback must reach the dispatcher unchanged");
+        }
+
+        [Test]
+        public void Route_UnknownOp_IsAnErrorWithTheExactMessage()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest("frobnicate", RunBody(), null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null);
+            Assert.That(error!.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(error.Message, Is.EqualTo("unknown op 'frobnicate'"));
+            Assert.That(kernel.DispatchCalls, Is.Zero, "an unknown op must never reach the UI thread");
+        }
+
+        [TestCase(Ops.Ping)]
+        [TestCase(Ops.CoreReload)]
+        [TestCase("")]
+        public void Route_KernelOwnedAndEmptyOps_AreTreatedAsUnknown(string op)
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest(op, RunBody(), null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null, "ping/core-reload are the kernel's to answer, never the core's");
+            Assert.That(error!.Message, Is.EqualTo("unknown op '" + op + "'"));
+            Assert.That(kernel.DispatchCalls, Is.Zero);
+        }
+
+        [Test]
+        public void Route_WhenTheKernelThrows_ReturnsAnErrorResponseInsteadOfThrowing()
+        {
+            var kernel = new FakeHarnessKernel
+            {
+                DispatchThrows = new InvalidOperationException("kernel exploded"),
+            };
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest(Ops.Run, RunBody(), null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null);
+            Assert.That(error!.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(error.Message, Is.EqualTo("kernel exploded"));
+            Assert.That(error.Stack, Does.Contain("InvalidOperationException"));
+        }
+
+        [Test]
+        public void Route_WhenInvokeHotLoadedThrowsOnTheUiThread_IsStillAnErrorResponse()
+        {
+            var kernel = new FakeHarnessKernel
+            {
+                InvokeThrows = new NotSupportedException("hot load exploded"),
+            };
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest(Ops.Eval, RunBody(Ops.Eval), null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null);
+            Assert.That(error!.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(error.Message, Is.EqualTo("hot load exploded"));
+        }
+
+        [Test]
+        public void Start_LogsThroughTheKernel_AndTouchesNothingElse()
+        {
+            var kernel = new FakeHarnessKernel();
+
+            var core = StartedCore(kernel);
+
+            Assert.That(core, Is.Not.Null);
+            Assert.That(kernel.LogCalls, Has.Exactly(1).Contains("core started"));
+            Assert.That(kernel.DispatchCalls, Is.Zero, "Start runs at add-in startup: no document, no dispatch");
+            Assert.That(kernel.InvokeCalls, Is.Zero);
+        }
+
+        [Test]
+        public void HandleRequest_AfterStop_IsAnErrorNotANullReference()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            core.Stop();
+            var error = core.HandleRequest(Ops.Run, RunBody(), null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null, "a stopped core must answer, not throw");
+            Assert.That(error!.Code, Is.EqualTo(ErrorCodes.NoCore));
+            Assert.That(kernel.DispatchCalls, Is.Zero);
+            Assert.That(kernel.LogCalls, Has.Exactly(1).Contains("core stopped"));
+        }
+
+        [Test]
+        public void Stop_IsIdempotentAndSafeBeforeStart()
+        {
+            var core = new HarnessCore();
+
+            Assert.DoesNotThrow(() => core.Stop());
+            Assert.DoesNotThrow(() => core.Stop());
+            Assert.That(core.HandleRequest(Ops.Run, RunBody(), null), Is.InstanceOf<ErrorResponse>());
+        }
+
+        [Test]
+        public void DescribeStatus_ReturnsAFreshDictionaryEveryCall()
+        {
+            var core = StartedCore(new FakeHarnessKernel());
+
+            var first = core.DescribeStatus();
+            var second = core.DescribeStatus();
+
+            Assert.That(second, Is.Not.SameAs(first),
+                "the kernel keeps ping's copy alive; sharing the bag would pin the core's load context");
+
+            // Mutating the caller's copy must not be visible to the next caller.
+            first["injected"] = "x";
+            Assert.That(core.DescribeStatus().ContainsKey("injected"), Is.False);
+        }
+
+        [Test]
+        public void DescribeStatus_CarriesExactlyTheDeclaredKeys()
+        {
+            var core = StartedCore(new FakeHarnessKernel());
+
+            var status = core.DescribeStatus();
+
+            Assert.That(status.Keys, Is.EquivalentTo(new[]
+            {
+                "coreVersion", "startedUtc", "requestsHandled", "lastOp", "contractVersion",
+            }));
+            Assert.That(status["coreVersion"], Is.EqualTo("0.1.0"));
+            Assert.That(status["contractVersion"], Is.EqualTo((long)ProtocolConstants.ContractVersion));
+            Assert.That(status["startedUtc"], Is.Not.EqualTo(string.Empty));
+            Assert.That(DateTime.Parse((string)status["startedUtc"]!).Kind, Is.Not.EqualTo(DateTimeKind.Unspecified));
+        }
+
+        [Test]
+        public void DescribeStatus_CountsEveryRoutedRequestAndRecordsTheLastOp()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            Assert.That(core.DescribeStatus()["requestsHandled"], Is.EqualTo(0L));
+
+            core.HandleRequest(Ops.Run, RunBody(), null);
+            core.HandleRequest("nonsense", RunBody(), null);   // failures count too
+            core.HandleRequest(Ops.Query, RunBody(Ops.Query), null);
+
+            var status = core.DescribeStatus();
+            Assert.That(status["requestsHandled"], Is.EqualTo(3L));
+            Assert.That(status["lastOp"], Is.EqualTo(Ops.Query));
+        }
+    }
+}

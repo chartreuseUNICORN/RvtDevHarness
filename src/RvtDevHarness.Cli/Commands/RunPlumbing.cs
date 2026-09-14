@@ -179,6 +179,10 @@ namespace RvtDevHarness.Cli.Commands
                 {
                     env.Out.WriteLine(e.Stack);
                 }
+                if (e.Code == ErrorCodes.NoCore)
+                {
+                    env.Out.WriteLine("No harness core is loaded: run rvtharness reload-core (no Revit restart needed).");
+                }
             }
             else if (pipeResult.TransportProblem != null)
             {

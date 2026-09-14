@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using NUnit.Framework;
 using RvtDevHarness.Protocol;
 using RvtDevHarness.Shim;
@@ -59,6 +61,124 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(copyNames, Does.Not.Contain("RvtDevHarness.Protocol.dll"));
             // Target appears exactly once (not duplicated by the sibling scan).
             Assert.That(copyNames.Count(n => string.Equals(n, "Foo.dll", StringComparison.OrdinalIgnoreCase)), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void ComputeCopyList_NeverIncludesProtocol_EvenWhenItSitsNextToTheTarget()
+        {
+            // Protocol must NEVER be copied into the temp folder: a second Assembly.LoadFile of it would
+            // mint a SECOND identity and IHarnessCore/IHarnessKernel would stop unifying across the
+            // boundary. The loader answers that name from the already-loaded copy instead (ProtocolBinderLogic),
+            // which is why it stays in ExclusionPrefixes forever.
+            var foo = Path.Combine(_srcDir, "Foo.dll");
+            File.WriteAllText(foo, "x");
+            File.WriteAllText(Path.Combine(_srcDir, "RvtDevHarness.Protocol.dll"), "x");
+            File.WriteAllText(Path.Combine(_srcDir, "RvtDevHarness.Protocol.pdb"), "x");
+            File.WriteAllText(Path.Combine(_srcDir, "RvtDevHarness.Shim.dll"), "x");
+
+            var copyNames = LoaderNet48.ComputeCopyList(foo).Select(Path.GetFileName).ToList();
+
+            Assert.That(copyNames, Does.Not.Contain("RvtDevHarness.Protocol.dll"));
+            Assert.That(copyNames, Does.Not.Contain("RvtDevHarness.Shim.dll"));
+            Assert.That(copyNames, Does.Contain("Foo.dll"));
+        }
+
+        [Test]
+        public void DetachResolveHook_UnhooksWithoutTearingDownTheLoad_AndDisposeStillCleansUp()
+        {
+            // The ONE long-lived holder of a loader (the core host) detaches the per-run resolve hook right
+            // after the load so it can never hijack a later impl's resolution, while keeping the loaded
+            // assembly and its temp folder alive for the session.
+            var protocolDll = typeof(BuildStamp).Assembly.Location;
+            var target = Path.Combine(_srcDir, Path.GetFileName(protocolDll));
+            File.Copy(protocolDll, target, overwrite: true);
+
+            const string sentinel = @"C:\some\prior\impl\dir";
+            var prior = Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar);
+            Environment.SetEnvironmentVariable(LoaderNet48.ImplDirEnvVar, sentinel);
+            try
+            {
+                var loader = new LoaderNet48(target);
+                Assert.That(loader.IsResolveHooked, Is.True);
+
+                loader.DetachResolveHook();
+
+                Assert.That(loader.IsResolveHooked, Is.False);
+                Assert.That(loader.LoadedAssembly, Is.Not.Null, "Detaching the hook must not tear down the load.");
+                Assert.That(Directory.Exists(loader.TempDir), Is.True, "Detaching the hook must not delete the temp folder.");
+                Assert.That(Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar), Is.EqualTo(loader.TempDir),
+                    "Detaching the hook must not restore HOTRELOAD_IMPL_DIR.");
+
+                // Idempotent, and a later Dispose is still correct (unhook is a no-op, env restore happens).
+                Assert.DoesNotThrow(() => loader.DetachResolveHook());
+                Assert.DoesNotThrow(() => loader.Dispose());
+                Assert.That(loader.IsResolveHooked, Is.False);
+                Assert.That(Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar), Is.EqualTo(sentinel));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(LoaderNet48.ImplDirEnvVar, prior);
+            }
+        }
+
+        [Test]
+        public void Load_CoreStub_ViaLoadFile_InterfaceUnifies()
+        {
+            // The LoadFile path (net48 in production, but the loader is TFM-agnostic so it runs here too):
+            // copy ONLY the stub DLL to scratch — no RvtDevHarness.Protocol.dll — then load and cast to
+            // IHarnessCore. What this proves on the net8 test host is copy-list exclusion + type identity:
+            // Protocol also resolves here by ordinary app-base probing, since the test bin holds it. The
+            // net48-specific AssemblyResolve branch (where app-base probing CANNOT find Protocol, because it
+            // lives in the shim install folder) is proven by ProtocolBinderLogicTests plus live verification.
+            var binDir = AppContext.BaseDirectory;
+            var srcDll = Path.Combine(binDir, "RvtDevHarness.Tests.HotLoadTarget.dll");
+            Assert.That(File.Exists(srcDll), Is.True, $"Hot-load target DLL not found in test bin: {srcDll}");
+
+            var target = Path.Combine(_srcDir, Path.GetFileName(srcDll));
+            File.Copy(srcDll, target, overwrite: true);
+            Assert.That(File.Exists(Path.Combine(_srcDir, "RvtDevHarness.Protocol.dll")), Is.False,
+                "The scratch folder must not carry its own Protocol.dll.");
+
+            var prior = Environment.GetEnvironmentVariable(LoaderNet48.ImplDirEnvVar);
+            try
+            {
+                Assert.That(LoadCoreStubAndProbe(target),
+                    Is.EqualTo("assignable=True;cast=True;kernel=same;contract=1;stopped=True"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(LoaderNet48.ImplDirEnvVar, prior);
+            }
+        }
+
+        /// <summary>
+        /// Loads <paramref name="dll"/> through <see cref="LoaderNet48"/>, casts the stub to
+        /// <see cref="IHarnessCore"/> (a real cast — null would mean two Protocol identities), drives
+        /// Start/Stop with a fake kernel, and returns only a plain string.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string LoadCoreStubAndProbe(string dll)
+        {
+            using var loader = new LoaderNet48(dll);
+            var type = loader.LoadedAssembly.GetType("RvtDevHarness.Tests.HotLoadTarget.CoreTargetStub", throwOnError: true)!;
+
+            var assignable = typeof(IHarnessCore).IsAssignableFrom(type);
+            var core = Activator.CreateInstance(type) as IHarnessCore;
+            if (core == null)
+            {
+                return $"assignable={assignable};cast=False";
+            }
+
+            var kernel = new FakeHarnessKernel();
+            core.Start(kernel);
+            var field = type.GetField("LastKernel", BindingFlags.Public | BindingFlags.Static)!;
+            var same = ReferenceEquals(field.GetValue(null), kernel) ? "same" : "different";
+            var contract = core.ContractVersion;
+
+            core.Stop();
+            var stopped = field.GetValue(null) == null;
+
+            return $"assignable={assignable};cast=True;kernel={same};contract={contract};stopped={stopped}";
         }
 
         [Test]

@@ -84,6 +84,7 @@ namespace RvtDevHarness.Cli
                     new BuildCommand(),
                     new RunCommand(),
                     new ReloadRunCommand(),
+                    new ReloadCoreCommand(),
                     new QueryCommand(),
                     new EvalCommand(),
                     new InstallShimCommand(),
@@ -139,12 +140,13 @@ namespace RvtDevHarness.Cli
             env.Out.WriteLine("  0  ok");
             env.Out.WriteLine("  1  failure (build / test / command)");
             env.Out.WriteLine("  2  no Revit");
-            env.Out.WriteLine("  3  Revit running but no shim pipe / no HTTP port for query-eval");
+            env.Out.WriteLine("  3  Revit running but no shim pipe (run/reload-run/reload-core) / no HTTP port (query/eval)");
             env.Out.WriteLine("  4  shim stale (rebuilt/redeployed since Revit started - restart Revit)");
             env.Out.WriteLine("  5  busy / ExternalEvent timeout");
             env.Out.WriteLine("  6  stale impl load (canary mismatch)");
             env.Out.WriteLine("  7  usage / config / ambiguous-session error, or snippet refused by preflight");
             env.Out.WriteLine("  8  transaction gate closed (a human must open the gate on the RvtDevHarness ribbon)");
+            env.Out.WriteLine("  9  core contract mismatch (core built against a different Protocol contract - reinstall the shim)");
         }
     }
 }

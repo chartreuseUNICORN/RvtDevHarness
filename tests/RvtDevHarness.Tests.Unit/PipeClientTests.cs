@@ -121,6 +121,23 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void ContractMismatch_MapsToCoreContractMismatchExitCode()
+        {
+            using var server = new FakeShimServer(ShimServerBehavior.ContractMismatch);
+
+            var result = PipeClient.ExecuteRun(server.PipeName, MakeRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.CoreContractMismatch));
+            Assert.That(result.Error!.Code, Is.EqualTo(ErrorCodes.ContractMismatch));
+        }
+
+        [Test]
+        public void NoCore_MapsToFailureExitCode()
+        {
+            Assert.That(PipeClient.MapErrorExitCode(ErrorCodes.NoCore), Is.EqualTo(ExitCodes.Failure));
+        }
+
+        [Test]
         public void NoServerListening_ReturnsNoShimPipeWithTransportProblem()
         {
             var pipeName = "rvtharness-test-" + Guid.NewGuid().ToString("N");

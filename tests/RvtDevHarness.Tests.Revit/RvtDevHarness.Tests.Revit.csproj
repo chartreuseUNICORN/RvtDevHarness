@@ -53,6 +53,9 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderNet48.cs" Link="Shim\LoaderNet48.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\LoaderAlc.cs" Link="Shim\LoaderAlc.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\ImplLoader.cs" Link="Shim\ImplLoader.cs" />
+    <!-- LoaderNet48 now resolves RvtDevHarness.Protocol explicitly through this pure helper (so a
+         hot-loaded core unifies with the shim's already-loaded Protocol), so its source comes along. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\ProtocolBinderLogic.cs" Link="Shim\ProtocolBinderLogic.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\CommandInvoker.cs" Link="Shim\CommandInvoker.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs" Link="Shim\ShimLog.cs" />
     <!-- CommandInvoker is the single enforcement point for the transaction gate (design §2), so the

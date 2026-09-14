@@ -17,16 +17,23 @@ namespace RvtDevHarness.Cli.Commands
     {
         public const string ShimDllName = "RvtDevHarness.Shim.dll";
         public const string ManifestName = "RvtDevHarness.Shim.addin";
+
+        /// <summary>
+        /// The core file name the shim's autoload looks for; kept in sync with
+        /// <c>CoreHostLogic.DefaultCoreFileName</c> (the CLI has no reference to the shim assembly).
+        /// </summary>
+        public const string CoreDllName = "RvtDevHarness.Core.dll";
+
         private const string ShimDllPathToken = "{SHIM_DLL_PATH}";
 
         public string Name => "install-shim";
 
         public int Run(string[] args, CliEnvironment env)
         {
-            var valueOptions = new[] { "--revit-version", "--source" };
-            var flagOptions = Array.Empty<string>();
+            var valueOptions = new[] { "--revit-version", "--source", "--core-source" };
+            var flagOptions = new[] { "--no-core" };
 
-            if (!ArgParsing.TryParse(args, valueOptions, flagOptions, out var values, out _, out var error))
+            if (!ArgParsing.TryParse(args, valueOptions, flagOptions, out var values, out var flags, out var error))
             {
                 env.Error.WriteLine(error);
                 return ExitCodes.UsageOrConfig;
@@ -39,6 +46,8 @@ namespace RvtDevHarness.Cli.Commands
             }
 
             values.TryGetValue("--source", out var sourceArg);
+            values.TryGetValue("--core-source", out var coreSourceArg);
+            var noCore = flags.Contains("--no-core");
 
             // 1. Resolve the source directory (must contain the shim DLL + the manifest template).
             var sourceDir = ResolveSourceDir(sourceArg, revitVersion, out var resolutionDetail);
@@ -80,12 +89,17 @@ namespace RvtDevHarness.Cli.Commands
                     env.Out.WriteLine(
                         $"Revit is running (pid(s): {string.Join(", ", revitPids)}), but the deployed shim is " +
                         $"already byte-identical to the source — nothing to do.");
+                    InstallCore(revitVersion, sourceDir, shimDeployDir, coreSourceArg, noCore, env);
                     return ExitCodes.Ok;
                 }
 
                 env.Error.WriteLine(
                     $"Revit is running (pid(s): {string.Join(", ", revitPids)}) and the deployed shim differs from " +
                     $"the source. Close Revit before deploying a changed shim, then re-run install-shim.");
+                // The shim is refused, but the core still goes in: it is never locked by Revit (the kernel
+                // loads it via a temp copy on net48 and from a byte stream on net8), and a freshly deployed
+                // default core takes effect at the next Revit start or via `rvtharness reload-core`.
+                InstallCore(revitVersion, sourceDir, shimDeployDir, coreSourceArg, noCore, env);
                 return ExitCodes.Failure;
             }
 
@@ -112,9 +126,126 @@ namespace RvtDevHarness.Cli.Commands
 
             env.Out.WriteLine($"Deployed {copied} file(s) to '{shimDeployDir}'.");
             env.Out.WriteLine($"Wrote manifest '{manifestPath}' pointing at '{deployedDll}'.");
+
+            // 6. Ship the default core next to the shim. A missing core is a warning, never a failure:
+            //    the shim install itself succeeded and `reload-core` can supply a core later.
+            InstallCore(revitVersion, sourceDir, shimDeployDir, coreSourceArg, noCore, env);
+
             env.Out.WriteLine("Start Revit and approve the security dialog once to load the shim.");
             return ExitCodes.Ok;
         }
+
+        /// <summary>
+        /// Copies the default core (<see cref="CoreDllName"/> + its <c>.stamp.json</c> sidecar + <c>.pdb</c>
+        /// when present) into <paramref name="shimDeployDir"/>, which is exactly the path the kernel's
+        /// autoload probes (<c>CoreHostLogic.InstalledDefaultCorePath</c>). Resolution order:
+        /// <c>--core-source DIR</c>, then the <c>core</c> entry of the nearest <c>hotreload.json</c>
+        /// (expanded for <paramref name="revitVersion"/> by the same <see cref="ConfigResolver.ResolveCore"/>
+        /// <c>reload-core</c> uses), then the shim's own source directory. Never fails the install: when no
+        /// core DLL is found it writes a warning and returns.
+        ///
+        /// Copying is safe even while Revit runs — unlike the shim, the deployed core file is never held
+        /// open: the net48 loader loads it from a temp copy and the net8 loader from a byte stream.
+        /// </summary>
+        private static void InstallCore(
+            string revitVersion,
+            string shimSourceDir,
+            string shimDeployDir,
+            string? coreSourceArg,
+            bool noCore,
+            CliEnvironment env)
+        {
+            if (noCore)
+            {
+                env.Out.WriteLine("Core: skipped (--no-core).");
+                return;
+            }
+
+            var lookedIn = new List<string>();
+            var sourceCoreDll = ResolveCoreDll(revitVersion, shimSourceDir, coreSourceArg, env, lookedIn);
+            if (sourceCoreDll == null)
+            {
+                env.Error.WriteLine(
+                    $"No {CoreDllName} found (looked in: {string.Join("; ", lookedIn)}). The shim will start " +
+                    $"with no core; build src\\RvtDevHarness.Core and re-run install-shim, or run " +
+                    $"rvtharness reload-core after Revit starts.");
+                return;
+            }
+
+            Directory.CreateDirectory(shimDeployDir);
+
+            var deployedCoreDll = Path.Combine(shimDeployDir, CoreDllName);
+            File.Copy(sourceCoreDll, deployedCoreDll, overwrite: true);
+
+            var sourceDir = Path.GetDirectoryName(sourceCoreDll)!;
+            foreach (var sidecar in new[] { "RvtDevHarness.Core.stamp.json", "RvtDevHarness.Core.pdb" })
+            {
+                var from = Path.Combine(sourceDir, sidecar);
+                if (File.Exists(from))
+                {
+                    File.Copy(from, Path.Combine(shimDeployDir, sidecar), overwrite: true);
+                }
+            }
+
+            var stamp = BuildStamp.TryReadSidecar(deployedCoreDll) ?? "(none)";
+            env.Out.WriteLine($"Core: {sourceCoreDll} -> {deployedCoreDll} (stamp {stamp})");
+        }
+
+        /// <summary>
+        /// The core-source resolution behind <see cref="InstallCore"/>; returns the core DLL path or null,
+        /// appending every directory it probed to <paramref name="lookedIn"/> for the warning message.
+        /// </summary>
+        private static string? ResolveCoreDll(
+            string revitVersion, string shimSourceDir, string? coreSourceArg, CliEnvironment env, List<string> lookedIn)
+        {
+            // 1. Explicit --core-source wins.
+            if (!string.IsNullOrWhiteSpace(coreSourceArg))
+            {
+                lookedIn.Add($"--core-source '{coreSourceArg}'");
+                var explicitDll = Path.Combine(coreSourceArg!, CoreDllName);
+                return File.Exists(explicitDll) ? explicitDll : null;
+            }
+
+            // 2. The harness repo's own core: the hotreload.json "core" entry, expanded for this Revit
+            //    version exactly as reload-core expands it. Quietly ignored when there is no config or no
+            //    core entry (the consumer-repo case) — ResolveCore's diagnostics belong to reload-core.
+            var quiet = QuietEnv(env);
+            var resolvedCore = ConfigResolver.ResolveCore(revitVersion, session: null, env: quiet, exitCode: out _);
+            if (resolvedCore != null && !string.IsNullOrEmpty(resolvedCore.ResolvedAssemblyPath))
+            {
+                var configuredDir = Path.GetDirectoryName(resolvedCore.ResolvedAssemblyPath);
+                if (!string.IsNullOrEmpty(configuredDir))
+                {
+                    lookedIn.Add($"hotreload.json core entry '{configuredDir}'");
+                    var configuredDll = Path.Combine(configuredDir!, CoreDllName);
+                    if (File.Exists(configuredDll))
+                    {
+                        return configuredDll;
+                    }
+                }
+            }
+
+            // 3. Next to the shim payload — how a released/zipped shim bin ships its core.
+            lookedIn.Add($"shim source '{shimSourceDir}'");
+            var besideShim = Path.Combine(shimSourceDir, CoreDllName);
+            return File.Exists(besideShim) ? besideShim : null;
+        }
+
+        /// <summary>
+        /// A copy of <paramref name="env"/> with both writers discarded, so a config lookup that is optional
+        /// here cannot print <c>reload-core</c>'s errors during an install.
+        /// </summary>
+        private static CliEnvironment QuietEnv(CliEnvironment env) =>
+            new CliEnvironment(
+                env.ProcessLister,
+                env.PipeProber,
+                env.FileHasher,
+                env.ShimLocator,
+                TextWriter.Null,
+                TextWriter.Null,
+                env.WorkingDirectory,
+                env.AppDataRoot,
+                env.LocalAppDataRoot);
 
         /// <summary>The fixed shim AddInId, lowercased for comparison. Mirrors the shim's ShimConstants.AddInId.</summary>
         private static string ShimConstantsAddInId => "09958eed-04f3-4ac0-b6fd-c938f818a1ba";

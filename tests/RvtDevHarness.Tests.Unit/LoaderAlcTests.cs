@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using NUnit.Framework;
+using RvtDevHarness.Protocol;
 using RvtDevHarness.Shim;
 
 namespace RvtDevHarness.Tests.Unit
@@ -19,6 +21,7 @@ namespace RvtDevHarness.Tests.Unit
         private const string HotTargetTypeName = "RvtDevHarness.Tests.HotLoadTarget.HotTarget";
         private const string HotTargetDllName = "RvtDevHarness.Tests.HotLoadTarget.dll";
         private const string HotTargetPdbName = "RvtDevHarness.Tests.HotLoadTarget.pdb";
+        private const string CoreStubTypeName = "RvtDevHarness.Tests.HotLoadTarget.CoreTargetStub";
 
         private string _scratchDir = string.Empty;
         private string _scratchDll = string.Empty;
@@ -46,6 +49,9 @@ namespace RvtDevHarness.Tests.Unit
         [TearDown]
         public void TearDown()
         {
+            // Nothing from a collectible context may be held in a field of this fixture (NUnit keeps the
+            // fixture instance alive across the run) — every load above happens inside a NoInlining helper
+            // that returns only a string, and the fake kernel it hands the core never leaves that helper.
             if (Directory.Exists(_scratchDir))
             {
                 Directory.Delete(_scratchDir, recursive: true);
@@ -104,12 +110,59 @@ namespace RvtDevHarness.Tests.Unit
                 $"Collectible ALC(s) were not collected after 20 GC passes (still alive: {alive}); a genuine leak would pin stale memory.");
         }
 
-        // NB: test (e) from the spec — proving a type from an EXCLUDED assembly resolves to the SAME Type
-        // instance across the boundary — is intentionally omitted. Arranging it would require the hot-load
-        // target to reference an excluded assembly (e.g. RvtDevHarness.Protocol) and hand a type back, but
-        // the HotLoadTarget project is specified to have ZERO references (no shared contracts), so there is
-        // no non-contorted way to set it up. The exclusion deferral itself is covered by
-        // LoaderNet48Tests.IsExcluded_MatchesPrefixesCaseInsensitively (LoaderAlc reuses that helper).
+        [Test]
+        public void Scratch_DoesNotContainProtocolDll()
+        {
+            // Load-bearing precondition for the unification test below: RvtDevHarness.Protocol.dll must NOT
+            // sit next to the hot-load target, so binding it can ONLY succeed via the loader's explicit
+            // Protocol special-case (ProtocolBinderLogic) resolving to the DEFAULT context's copy. If it
+            // were present the ALC would happily load a SECOND identity and the cast below would fail.
+            Assert.That(File.Exists(Path.Combine(_scratchDir, "RvtDevHarness.Protocol.dll")), Is.False,
+                "The hot-load scratch folder must not carry its own Protocol.dll (the HotLoadTarget project references it with Private=false).");
+        }
+
+        [Test]
+        public void Load_CoreStub_InterfaceUnifiesWithDefaultContextProtocol()
+        {
+            // Test (e): a type from an EXCLUDED assembly must be the SAME type on both sides of the
+            // boundary. The proof is a real cast to IHarnessCore (not reflection over a same-named type)
+            // plus a callback that hands the loaded core an IHarnessKernel instance from THIS context and
+            // gets the very same instance back.
+            Assert.That(LoadCoreStubAndProbe(_scratchDll), Is.EqualTo("assignable=True;cast=True;kernel=same;contract=1;stopped=True"));
+        }
+
+        /// <summary>
+        /// Loads the hot-load target, casts its <see cref="RvtDevHarness.Protocol.IHarnessCore"/> stub, drives
+        /// Start/Stop with a fake kernel, and returns ONLY a plain string — so no reference to the collectible
+        /// context (assembly, type, or instance) survives into the caller's frame and
+        /// <see cref="Dispose_UnloadsCollectibleContext_NoLiveContextsAfterGc"/> stays green.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string LoadCoreStubAndProbe(string dll)
+        {
+            using var impl = ImplLoader.Load(dll, null);
+            var type = impl.LoadedAssembly.GetType(CoreStubTypeName, throwOnError: true)!;
+
+            var assignable = typeof(IHarnessCore).IsAssignableFrom(type);
+            var instance = Activator.CreateInstance(type)!;
+            var core = instance as IHarnessCore;   // a REAL cast: null here means two Protocol identities
+            if (core == null)
+            {
+                return $"assignable={assignable};cast=False";
+            }
+
+            var kernel = new FakeHarnessKernel();
+            core.Start(kernel);
+
+            var lastKernel = type.GetField("LastKernel", BindingFlags.Public | BindingFlags.Static)!.GetValue(null);
+            var same = ReferenceEquals(lastKernel, kernel) ? "same" : "different";
+            var contract = core.ContractVersion;
+
+            core.Stop();
+            var stopped = type.GetField("LastKernel", BindingFlags.Public | BindingFlags.Static)!.GetValue(null) == null;
+
+            return $"assignable={assignable};cast=True;kernel={same};contract={contract};stopped={stopped}";
+        }
 
         /// <summary>
         /// Loads <paramref name="dll"/> in a fresh collectible ALC, reflects the hot-target, invokes Ping(),

@@ -7,11 +7,11 @@ namespace RvtDevHarness.Shim
     /// <summary>
     /// The ONE dispatch path from a transport thread onto the Revit UI thread (design §6). Every
     /// transport — the named pipe and the loopback HTTP listener — funnels <c>run</c>/<c>query</c>/
-    /// <c>eval</c> through <see cref="Dispatch"/>, so there is exactly one work-item slot, one
-    /// ExternalEvent, and one place the transaction gate can be reached from (the gate itself is
-    /// enforced type-side inside <see cref="CommandInvoker.Invoke"/>). A second queue or a second
-    /// raise path would be a second way to reach hot-loaded code, so this class is deliberately the
-    /// only home for that sequence.
+    /// <c>eval</c> through <see cref="Dispatch(string, string, long, Func{UIApplication, PipeResponse}, Action)"/>,
+    /// so there is exactly one work-item slot, one ExternalEvent, and one place the transaction gate can
+    /// be reached from (the gate itself is enforced type-side inside <see cref="CommandInvoker.Invoke"/>).
+    /// A second queue or a second raise path would be a second way to reach hot-loaded code, so this class
+    /// is deliberately the only home for that sequence.
     ///
     /// Threading (design §6, preserved verbatim from the original PipeServer.HandleRun):
     /// claim the single slot (occupied → error{busy}, no ack) → raise the ExternalEvent → on
@@ -21,7 +21,9 @@ namespace RvtDevHarness.Shim
     /// flag, so a transport never frees a slot whose handler may still run. The slot IS released here
     /// on every non-Accepted / failure path.
     ///
-    /// The op string on the request is never a permission input; it only reaches the log.
+    /// The op label is never a permission input; it only reaches the log. Likewise the work delegate
+    /// carries no authority of its own: anything it does with a hot-loaded assembly still goes through
+    /// <see cref="CommandInvoker.Invoke"/> and its gate / sandbox / rail checks.
     /// </summary>
     public sealed class RequestDispatcher
     {
@@ -45,8 +47,11 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Runs one request to completion and returns the response the transport should write. Never
-        /// returns null; every response carries the request's id.
+        /// Runs one unit of UI-thread work to completion and returns the response the transport should
+        /// write. Never returns null; every response carries <paramref name="requestId"/>.
+        ///
+        /// <paramref name="opLabel"/> reaches the log only. <paramref name="timeoutMs"/> is clamped to
+        /// [<see cref="DefaultTimeoutMs"/> when non-positive, <see cref="MaxTimeoutMs"/> ceiling].
         ///
         /// <paramref name="onQueued"/> is invoked exactly once, on the Accepted path only, immediately
         /// after the raise and before the wait — the pipe uses it to write its <c>ack{queued}</c> line.
@@ -55,29 +60,36 @@ namespace RvtDevHarness.Shim
         /// inline ack write did before this was factored out. The ExternalEvent has already been
         /// raised at that point, so the handler still runs and releases the slot itself.
         /// </summary>
-        public PipeResponse Dispatch(RunRequest request, Action? onQueued)
+        public PipeResponse Dispatch(
+            string opLabel,
+            string requestId,
+            long timeoutMs,
+            Func<UIApplication, PipeResponse> work,
+            Action? onQueued)
         {
-            if (request == null)
+            if (work == null)
             {
-                throw new ArgumentNullException(nameof(request));
+                throw new ArgumentNullException(nameof(work));
             }
 
             if (_eventHandler == null || _externalEvent == null)
             {
                 return new ErrorResponse
                 {
-                    Id = request.Id,
+                    Id = requestId,
                     Code = ErrorCodes.Denied,
                     Message = "run unavailable: the shim has no external event (degraded startup).",
                 };
             }
 
-            var item = _eventHandler.TryClaim(request);
-            if (item == null)
+            var clampedTimeoutMs = timeoutMs <= 0 ? DefaultTimeoutMs : Math.Min(timeoutMs, MaxTimeoutMs);
+
+            var item = new WorkItem(requestId, clampedTimeoutMs, opLabel, work);
+            if (!_eventHandler.TryClaim(item))
             {
                 return new ErrorResponse
                 {
-                    Id = request.Id,
+                    Id = requestId,
                     Code = ErrorCodes.Busy,
                     Message = "another run is already in flight; retry when it completes.",
                 };
@@ -94,7 +106,7 @@ namespace RvtDevHarness.Shim
                 ShimLog.Error("RequestDispatcher: ExternalEvent.Raise() threw.", ex);
                 return new ErrorResponse
                 {
-                    Id = request.Id,
+                    Id = requestId,
                     Code = ErrorCodes.Exception,
                     Message = "failed to raise the external event: " + ex.Message,
                     Stack = ex.ToString(),
@@ -106,11 +118,10 @@ namespace RvtDevHarness.Shim
                 case ExternalEventRequest.Accepted:
                     onQueued?.Invoke();
 
-                    var timeoutMs = request.TimeoutMs <= 0 ? DefaultTimeoutMs : Math.Min(request.TimeoutMs, MaxTimeoutMs);
                     bool completed;
                     try
                     {
-                        completed = item.Completion.Task.Wait((int)timeoutMs);
+                        completed = item.Completion.Task.Wait((int)clampedTimeoutMs);
                     }
                     catch (Exception ex)
                     {
@@ -119,7 +130,7 @@ namespace RvtDevHarness.Shim
                         var inner = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
                         return new ErrorResponse
                         {
-                            Id = request.Id,
+                            Id = requestId,
                             Code = ErrorCodes.Exception,
                             Message = inner.Message,
                             Stack = inner.ToString(),
@@ -129,18 +140,18 @@ namespace RvtDevHarness.Shim
                     if (completed)
                     {
                         var response = item.Completion.Task.Result;
-                        response.Id = request.Id;
+                        response.Id = requestId;
                         return response;
                     }
 
                     // Do NOT release the slot: the handler releases it when it runs and sees Abandoned.
                     item.Abandoned = true;
-                    ShimLog.Error($"RequestDispatcher: {request.Op} {request.Id} timed out after {timeoutMs}ms.");
+                    ShimLog.Error($"RequestDispatcher: {opLabel} {requestId} timed out after {clampedTimeoutMs}ms.");
                     return new ErrorResponse
                     {
-                        Id = request.Id,
+                        Id = requestId,
                         Code = ErrorCodes.Timeout,
-                        Message = "the command did not complete within " + timeoutMs +
+                        Message = "the command did not complete within " + clampedTimeoutMs +
                             "ms; Revit may be parked on a modal dialog — clear it and retry.",
                     };
 
@@ -148,7 +159,7 @@ namespace RvtDevHarness.Shim
                     _eventHandler.Release(item);
                     return new ErrorResponse
                     {
-                        Id = request.Id,
+                        Id = requestId,
                         Code = ErrorCodes.Busy,
                         Message = "the external event is still pending a previous raise; retry shortly.",
                     };
@@ -157,7 +168,7 @@ namespace RvtDevHarness.Shim
                     _eventHandler.Release(item);
                     return new ErrorResponse
                     {
-                        Id = request.Id,
+                        Id = requestId,
                         Code = ErrorCodes.Denied,
                         Message = "the external event request was " + raise + ".",
                     };

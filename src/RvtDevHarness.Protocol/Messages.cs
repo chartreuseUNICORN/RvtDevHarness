@@ -7,6 +7,9 @@ namespace RvtDevHarness.Protocol
     public static class ProtocolConstants
     {
         public const int Version = 1;
+
+        /// <summary>Version the contract here, never the assembly version - see the csproj pin.</summary>
+        public const int ContractVersion = 1;
     }
 
     /// <summary>Request operation names.</summary>
@@ -21,6 +24,10 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>Model-mutating snippet execution. Dispatched like <see cref="Run"/> and subject to the transaction gate.</summary>
         public const string Eval = "eval";
+
+        /// <summary>Hot-loads (or swaps) the harness core assembly. Carries an "assemblyPath" like a run
+        /// request; "fullClassName" is empty - the shim discovers the single IHarnessCore type itself.</summary>
+        public const string CoreReload = "core-reload";
     }
 
     /// <summary>Response type discriminators.</summary>
@@ -45,6 +52,13 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>The transaction gate is closed and the requested type is not marked read-only; a human must open it.</summary>
         public const string GateClosed = "gate-closed";
+
+        /// <summary>The core assembly was built against a different <see cref="ProtocolConstants.ContractVersion"/>
+        /// than the installed shim; the shim must be reinstalled.</summary>
+        public const string ContractMismatch = "contract-mismatch";
+
+        /// <summary>No harness core is loaded, so the request cannot be served; run "rvtharness reload-core".</summary>
+        public const string NoCore = "no-core";
     }
 
     /// <summary>
@@ -74,10 +88,11 @@ namespace RvtDevHarness.Protocol
         {
             var raw = ParseObject(json);
             var op = GetString(raw, "op") ?? Ops.Ping;
-            if (op == Ops.Run || op == Ops.Query || op == Ops.Eval)
+            if (op == Ops.Run || op == Ops.Query || op == Ops.Eval || op == Ops.CoreReload)
             {
-                // All three carry the same payload; the op is preserved so the shim can log which
+                // All of these carry the same payload; the op is preserved so the shim can log which
                 // verb was used. It is NOT a permission input - the gate decides on the loaded type.
+                // "core-reload" rides the same branch for its "assemblyPath"; its "fullClassName" is empty.
                 return RunRequest.FromRaw(raw);
             }
 
@@ -300,6 +315,25 @@ namespace RvtDevHarness.Protocol
         /// <summary>The shim's loopback HTTP port, or 0 when the HTTP listener is disabled/unavailable.</summary>
         public long HttpPort { get; set; }
 
+        /// <summary>Whether a harness core assembly is currently loaded and serving requests.</summary>
+        public bool CoreLoaded { get; set; }
+
+        /// <summary>The loaded core's build stamp (freshness canary); empty when no core is loaded.</summary>
+        public string CoreStamp { get; set; } = string.Empty;
+
+        /// <summary>Path of the core assembly the shim loaded; empty when no core is loaded.</summary>
+        public string CoreAssembly { get; set; } = string.Empty;
+
+        /// <summary>The loaded core's compiled-in <see cref="ProtocolConstants.ContractVersion"/>; 0 when no core is loaded.</summary>
+        public long CoreContractVersion { get; set; }
+
+        /// <summary>Alive-but-unloaded core load contexts (net8 only); non-zero means a previous core is pinned.</summary>
+        public long CoreAlcLeaks { get; set; }
+
+        /// <summary>The core's own status bag (from IHarnessCore.DescribeStatus), copied by the kernel.
+        /// Null when no core is loaded; the key is then omitted from the wire payload entirely.</summary>
+        public Dictionary<string, object?>? CoreStatus { get; set; }
+
         protected override void WriteFields(Dictionary<string, object?> obj)
         {
             obj["op"] = Ops.Ping;
@@ -312,6 +346,16 @@ namespace RvtDevHarness.Protocol
             obj["gateOpen"] = GateOpen;
             obj["saveGuardActive"] = SaveGuardActive;
             obj["httpPort"] = HttpPort;
+            obj["coreLoaded"] = CoreLoaded;
+            obj["coreStamp"] = CoreStamp;
+            obj["coreAssembly"] = CoreAssembly;
+            obj["coreContractVersion"] = CoreContractVersion;
+            obj["coreAlcLeaks"] = CoreAlcLeaks;
+            if (CoreStatus != null)
+            {
+                // Omitted entirely when null so an absent core is indistinguishable from an older shim.
+                obj["coreStatus"] = CoreStatus;
+            }
         }
 
         internal static PingResultResponse FromRaw(Dictionary<string, object?> raw)
@@ -328,6 +372,14 @@ namespace RvtDevHarness.Protocol
                 GateOpen = PipeRequest.GetBool(raw, "gateOpen", false),
                 SaveGuardActive = PipeRequest.GetBool(raw, "saveGuardActive", false),
                 HttpPort = PipeRequest.GetLong(raw, "httpPort", 0),
+                CoreLoaded = PipeRequest.GetBool(raw, "coreLoaded", false),
+                CoreStamp = PipeRequest.GetString(raw, "coreStamp") ?? string.Empty,
+                CoreAssembly = PipeRequest.GetString(raw, "coreAssembly") ?? string.Empty,
+                CoreContractVersion = PipeRequest.GetLong(raw, "coreContractVersion", 0),
+                CoreAlcLeaks = PipeRequest.GetLong(raw, "coreAlcLeaks", 0),
+                CoreStatus = raw.TryGetValue("coreStatus", out var coreStatus)
+                    ? coreStatus as Dictionary<string, object?>
+                    : null,
             };
         }
     }

@@ -29,5 +29,8 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>the transaction gate is closed; a human must open it on the RvtDevHarness ribbon</summary>
         public const int GateClosed = 8;
+
+        /// <summary>the harness core was built against a different contract version than the installed shim; reinstall the shim</summary>
+        public const int CoreContractMismatch = 9;
     }
 }
