@@ -312,6 +312,36 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_out.ToString(), Does.Not.Contain("(stamp "));
         }
 
+        // ---- MCP-server hint ----
+
+        [Test]
+        public void McpHint_ServerNotDeployed_IsPrintedOnce()
+        {
+            WriteSourcePayload();
+
+            Assert.That(
+                new InstallShimCommand().Run(new[] { "--revit-version", "2024", "--source", _sourceDir }, _env),
+                Is.EqualTo(ExitCodes.Ok), _err.ToString());
+
+            Assert.That(_out.ToString(), Does.Contain(
+                "MCP server not deployed; run `rvtharness install-mcp` to enable the ribbon 'MCP Server' button."));
+        }
+
+        [Test]
+        public void McpHint_ServerAlreadyDeployed_IsSuppressed()
+        {
+            WriteSourcePayload();
+            var mcpExe = InstallMcpCommand.DeployedExePath(_localAppDataRoot);
+            Directory.CreateDirectory(Path.GetDirectoryName(mcpExe)!);
+            File.WriteAllText(mcpExe, "apphost-bytes");
+
+            Assert.That(
+                new InstallShimCommand().Run(new[] { "--revit-version", "2024", "--source", _sourceDir }, _env),
+                Is.EqualTo(ExitCodes.Ok), _err.ToString());
+
+            Assert.That(_out.ToString(), Does.Not.Contain("install-mcp"));
+        }
+
         // ---- Version-aware source-dir selection (SelectVersionedSourceDir) ----
 
         /// <summary>Creates &lt;binRoot&gt;/&lt;relative&gt;/RvtDevHarness.Shim.dll with a chosen write time.</summary>

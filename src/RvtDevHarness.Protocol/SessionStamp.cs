@@ -21,6 +21,11 @@ namespace RvtDevHarness.Protocol
         /// <summary>The shim's loopback HTTP port, or 0 when the HTTP listener is disabled/unavailable.</summary>
         public int HttpPort { get; set; }
 
+        /// <summary>Loopback port of the RvtDevHarness MCP server spawned by the ribbon "MCP Server" button;
+        /// 0 when the server is not running. Written by the shim's launcher and read by the MCP stdio bridge,
+        /// which is how it finds the session to dial.</summary>
+        public int McpPort { get; set; }
+
         /// <summary>Test hook: overrides <see cref="SessionDir"/>'s base directory so tests never touch %LOCALAPPDATA%.</summary>
         internal static string? BaseDirOverride { get; set; }
 
@@ -43,6 +48,7 @@ namespace RvtDevHarness.Protocol
                 ["startedUtcTicks"] = StartedUtcTicks,
                 ["canConstructCommandData"] = CanConstructCommandData,
                 ["httpPort"] = (long)HttpPort,
+                ["mcpPort"] = (long)McpPort,
             };
             File.WriteAllText(PathFor(Pid), JsonCodec.Serialize(obj));
         }
@@ -110,6 +116,7 @@ namespace RvtDevHarness.Protocol
                 StartedUtcTicks = PipeRequest.GetLong(raw, "startedUtcTicks", 0),
                 CanConstructCommandData = PipeRequest.GetBool(raw, "canConstructCommandData", false),
                 HttpPort = PipeRequest.GetInt(raw, "httpPort", 0),
+                McpPort = PipeRequest.GetInt(raw, "mcpPort", 0),
             };
         }
     }

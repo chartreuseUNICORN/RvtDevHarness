@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Autodesk.Revit.UI;
 
 namespace RvtDevHarness.Shim
@@ -20,9 +21,13 @@ namespace RvtDevHarness.Shim
         /// <summary>The "Allow Save/Sync" button, or null when the ribbon could not be built.</summary>
         public static PushButton? SaveGuardButton { get; set; }
 
+        /// <summary>The "MCP Server" button, or null when the ribbon could not be built.</summary>
+        public static PushButton? McpButton { get; set; }
+
         /// <summary>
-        /// Re-labels the buttons to reflect <see cref="TransactionGate.IsOpen"/> and
-        /// <see cref="SaveSyncGuard.Active"/>. Never throws.
+        /// Re-labels the buttons to reflect <see cref="TransactionGate.IsOpen"/>,
+        /// <see cref="SaveSyncGuard.Active"/> and <see cref="McpServerState"/>'s launcher status.
+        /// Never throws.
         /// </summary>
         public static void Refresh()
         {
@@ -39,10 +44,39 @@ namespace RvtDevHarness.Shim
                 {
                     guard.ItemText = SaveSyncGuard.Active ? "Allow\nSave/Sync (BLOCKED)" : "Allow\nSave/Sync (ALLOWED)";
                 }
+
+                var mcp = McpButton;
+                if (mcp != null)
+                {
+                    mcp.ItemText = McpLabel();
+                }
             }
             catch (Exception ex)
             {
                 try { ShimLog.Error("RibbonState.Refresh failed; button labels may be stale.", ex); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>
+        /// The "MCP Server" button's caption for the current launcher state. A null launcher (startup
+        /// could not build one) reads N/A rather than pretending the server is merely off.
+        /// </summary>
+        private static string McpLabel()
+        {
+            var launcher = McpServerState.Launcher;
+            if (launcher == null)
+            {
+                return "MCP\nServer (N/A)";
+            }
+
+            switch (launcher.Status)
+            {
+                case McpServerStatus.NotInstalled:
+                    return "MCP\nServer (NOT INSTALLED)";
+                case McpServerStatus.Running:
+                    return "MCP\nServer (ON :" + launcher.Port.ToString(CultureInfo.InvariantCulture) + ")";
+                default:
+                    return "MCP\nServer (OFF)";
             }
         }
     }

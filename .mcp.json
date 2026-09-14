@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "rvtharness": {
+      "type": "stdio",
+      "command": "${LOCALAPPDATA}/RvtDevHarness/mcp/RvtDevHarness.Mcp.exe",
+      "args": ["stdio", "--repo", "${CLAUDE_PROJECT_DIR:-.}"]
+    }
+  }
+}

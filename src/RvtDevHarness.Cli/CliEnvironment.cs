@@ -34,6 +34,36 @@ namespace RvtDevHarness.Cli
         }
     }
 
+    /// <summary>
+    /// Enumerates running processes by executable name — the general form of <see cref="IProcessLister"/>,
+    /// which only knows about Revit. Injectable so tests never touch the real process table.
+    /// </summary>
+    public interface IProcessFinder
+    {
+        /// <summary>Pids of running processes named <paramref name="processName"/> (no <c>.exe</c> suffix).</summary>
+        IReadOnlyList<int> GetPidsByName(string processName);
+    }
+
+    /// <summary>Production <see cref="IProcessFinder"/> over <see cref="Process.GetProcessesByName(string)"/>.</summary>
+    public sealed class ProcessFinder : IProcessFinder
+    {
+        public IReadOnlyList<int> GetPidsByName(string processName)
+        {
+            var processes = Process.GetProcessesByName(processName);
+            try
+            {
+                return processes.Select(p => p.Id).ToList();
+            }
+            finally
+            {
+                foreach (var p in processes)
+                {
+                    p.Dispose();
+                }
+            }
+        }
+    }
+
     /// <summary>Probes whether a given Revit process's shim pipe exists. Injectable for tests.</summary>
     public interface IPipeProber
     {
@@ -143,6 +173,11 @@ namespace RvtDevHarness.Cli
         /// <summary>Transport to the shim's loopback HTTP listener (<c>query</c>/<c>eval</c>, <c>status</c>'s
         /// gate/guard probe). Defaults to the real HTTP client; tests override it.</summary>
         public IHttpTransport HttpTransport { get; set; } = new HttpTransport();
+
+        /// <summary>Process lookup by name (<c>install-mcp</c>'s "is the MCP server running?" check).
+        /// Defaults to the real process table; tests override it.</summary>
+        public IProcessFinder ProcessFinder { get; set; } = new ProcessFinder();
+
         public TextWriter Out { get; }
         public TextWriter Error { get; }
         public string WorkingDirectory { get; }

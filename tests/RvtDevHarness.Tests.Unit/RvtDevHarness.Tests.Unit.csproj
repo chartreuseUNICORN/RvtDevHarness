@@ -6,6 +6,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The MCP serve host is stood up in-process by ServeHostIntegrationTests, so this test project
+         needs the ASP.NET Core shared framework the same way RvtDevHarness.Mcp does. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
     <PackageReference Include="NUnit" Version="4.6.1" />
     <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
@@ -14,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
+    <ProjectReference Include="..\..\src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj" />
     <!-- Copies HotTarget.dll into the test bin as a hot-load target for LoaderAlcTests. The tests never
          name its types (reflection only), so this reference never loads it into the default context. -->
     <ProjectReference Include="..\RvtDevHarness.Tests.HotLoadTarget\RvtDevHarness.Tests.HotLoadTarget.csproj" />
@@ -111,6 +118,19 @@
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\HttpPortProbe.cs">
       <Link>Linked\HttpPortProbe.cs</Link>
+    </Compile>
+    <!-- Same link-compile pattern for the two Revit-free pieces of the human-ribbon-only MCP server
+         launcher: the mcp.json loader (which validates the exe path / port / repo it will later spawn
+         with) and the launcher itself (port choice, retry, health wait, stop, and the mcpPort it
+         publishes into the session stamp). Both touch no Revit types — every external effect is a seam —
+         so the whole decision tree is dogfooded without spawning a process. ToggleMcpServerCommand.cs and
+         McpServerState.cs are NOT linked: the command is an IExternalCommand and the holder exists only
+         to be read by the ribbon. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\McpLauncherConfig.cs">
+      <Link>Linked\McpLauncherConfig.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\McpServerLauncher.cs">
+      <Link>Linked\McpServerLauncher.cs</Link>
     </Compile>
   </ItemGroup>
 

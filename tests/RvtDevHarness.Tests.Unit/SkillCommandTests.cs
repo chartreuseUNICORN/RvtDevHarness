@@ -216,5 +216,44 @@ Body text.
 
             Assert.That(exitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
         }
+
+        // The other tests in this fixture assert against the ValidSkill constant, so an edit to the real
+        // .claude\skills\rvtharness\SKILL.md could break `rvtharness skill install` without any test noticing.
+        // This test runs the checked-in file through the same parser `install` uses. It walks up from the
+        // test assembly to the folder holding RvtDevHarness.sln; when that layout is absent (CI packaging,
+        // a copied test drop) it is Ignored rather than failed.
+        [Test]
+        public void TryParseFrontmatter_RealSkillFile_ParsesWithExpectedNameAndMcpSection()
+        {
+            var skillPath = LocateRepoSkillFile();
+            if (skillPath == null)
+            {
+                Assert.Ignore("RvtDevHarness.sln not found above the test assembly; skipping live SKILL.md check.");
+            }
+
+            var content = File.ReadAllText(skillPath!);
+
+            var ok = SkillCommand.TryParseFrontmatter(content, out var name, out var description, out var body, out var error);
+
+            Assert.That(ok, Is.True, error);
+            Assert.That(name, Is.EqualTo("rvtharness"));
+            Assert.That(description, Is.Not.Empty);
+            Assert.That(body, Does.Contain("## MCP"));
+        }
+
+        private static string? LocateRepoSkillFile()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "RvtDevHarness.sln")))
+                {
+                    var candidate = Path.Combine(dir.FullName, ".claude", "skills", "rvtharness", "SKILL.md");
+                    return File.Exists(candidate) ? candidate : null;
+                }
+                dir = dir.Parent;
+            }
+            return null;
+        }
     }
 }

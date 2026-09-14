@@ -40,6 +40,16 @@ namespace RvtDevHarness.Tests.Unit
         public IReadOnlyList<int> GetRevitPids() => Pids;
     }
 
+    /// <summary>Scripted <see cref="IProcessFinder"/>: only the names put in <see cref="PidsByName"/> exist.</summary>
+    internal sealed class FakeProcessFinder : IProcessFinder
+    {
+        public Dictionary<string, List<int>> PidsByName { get; } =
+            new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlyList<int> GetPidsByName(string processName) =>
+            PidsByName.TryGetValue(processName, out var pids) ? pids : new List<int>();
+    }
+
     internal sealed class FakePipeProber : IPipeProber
     {
         public HashSet<int> PidsWithPipe { get; } = new HashSet<int>();
