@@ -15,6 +15,7 @@ namespace RvtDevHarness.Tests.Unit
     public sealed class PreviewOverlayStyleTests
     {
         private static readonly string FullOverride = @"{
+  ""vertexFormat"": ""positionNormalColored"",
   ""red"": 10,
   ""green"": 20,
   ""blue"": 30,
@@ -25,32 +26,52 @@ namespace RvtDevHarness.Tests.Unit
   ""drawInOpaquePass"": true,
   ""drawInTransparentPass"": false,
   ""flipNormals"": true,
-  ""useEffectColorOnly"": true
+  ""useEffectColorOnly"": true,
+  ""edges"": false,
+  ""edgeRed"": 1,
+  ""edgeGreen"": 2,
+  ""edgeBlue"": 3,
+  ""edgeTransparency"": 0.5
 }";
 
+        /// <summary>
+        /// The defaults ARE RevitLookup's recipe now: a position-only buffer with colour and transparency
+        /// on the EffectInstance, plus opaque edges. Both PositionNormalColored experiments were run live
+        /// and rendered the wrong colour (grey with a vertex colour, black with an effect colour), so a
+        /// change to any of these values is a deliberate re-run of a refuted hypothesis, not a tidy-up.
+        /// </summary>
         [Test]
-        public void Default_IsLightBlueEightyPercentTransparentOnTheVertexPathOnly()
+        public void Default_IsRevitLookupsPositionOnlyRecipeWithEdges()
         {
             var style = PreviewOverlayStyle.Default;
 
             Assert.Multiple(() =>
             {
+                Assert.That(style.VertexFormat, Is.EqualTo("position"));
+                Assert.That(style.IsPositionOnly, Is.True);
+
                 Assert.That(style.Red, Is.EqualTo(173));
                 Assert.That(style.Green, Is.EqualTo(216));
                 Assert.That(style.Blue, Is.EqualTo(230));
 
-                // ColorWithTransparency's fourth argument is transparency, 0 = opaque, so 80% transparent
-                // is 204 and NOT the 51 the first (black, opaque) live run used.
+                // Colour and transparency now come from the effect, which is the only path observed to
+                // work; the per-vertex channel below is dead on this path but kept for the other format.
+                Assert.That(style.ApplyEffectColor, Is.True);
+                Assert.That(style.ApplyEffectTransparency, Is.True);
+                Assert.That(style.EffectTransparency, Is.EqualTo(0.8).Within(1e-9));
                 Assert.That(style.VertexTransparency, Is.EqualTo(204));
 
-                // The leading hypothesis for the black render: SetColor must not be called on an effect
-                // built for a *Colored vertex format.
-                Assert.That(style.ApplyEffectColor, Is.False);
-                Assert.That(style.ApplyEffectTransparency, Is.False);
-                Assert.That(style.EffectTransparency, Is.EqualTo(0.8).Within(1e-9));
-
+                // Derived from the transparency, not hard-coded: 0.8 > 0 means the transparent pass.
                 Assert.That(style.DrawInOpaquePass, Is.False);
                 Assert.That(style.DrawInTransparentPass, Is.True);
+
+                Assert.That(style.Edges, Is.True);
+                Assert.That(style.EdgePass, Is.EqualTo("opaque"));
+                Assert.That(style.EdgeRed, Is.EqualTo(70));
+                Assert.That(style.EdgeGreen, Is.EqualTo(130));
+                Assert.That(style.EdgeBlue, Is.EqualTo(180));
+                Assert.That(style.EdgeTransparency, Is.EqualTo(0d).Within(1e-9));
+
                 Assert.That(style.FlipNormals, Is.False);
                 Assert.That(style.UseEffectColorOnly, Is.False);
                 Assert.That(style.Source, Is.EqualTo("default"));
@@ -62,8 +83,191 @@ namespace RvtDevHarness.Tests.Unit
         {
             Assert.That(
                 PreviewOverlayStyle.Default.Describe(),
-                Is.EqualTo("rgb=173,216,230 vertexTransparency=204 vertexColor=rgb effectColor=off " +
-                           "effectTransparency=off passes=transparent normals=normal source=default"));
+                Is.EqualTo("format=position rgb=173,216,230 vertexTransparency=204 vertexColor=rgb " +
+                           "effectColor=on effectTransparency=0.8 passes=transparent normals=normal " +
+                           "edges=on edgePass=opaque edgeRgb=70,130,180 edgeTransparency=0 source=default"));
+        }
+
+        /// <summary>
+        /// The pass flags are DERIVED from the effective transparency unless the file states them, so
+        /// dropping the transparency to 0 moves the surface into the opaque pass instead of leaving it in
+        /// the transparent pass, where it would simply vanish.
+        /// </summary>
+        [Test]
+        public void Parse_OpaqueSurfaceMovesItselfIntoTheOpaquePass()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"effectTransparency\": 0 }", out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(diagnostic, Is.Null);
+                Assert.That(style.EffectiveTransparency, Is.EqualTo(0d).Within(1e-9));
+                Assert.That(style.DrawInOpaquePass, Is.True);
+                Assert.That(style.DrawInTransparentPass, Is.False);
+            });
+        }
+
+        [Test]
+        public void Parse_TurningOffEffectTransparencyAlsoMovesItIntoTheOpaquePass()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"applyEffectTransparency\": false }", out _);
+
+            Assert.That(style.DrawInOpaquePass, Is.True);
+            Assert.That(style.DrawInTransparentPass, Is.False);
+        }
+
+        /// <summary>An explicitly written pass flag still wins over the derived default.</summary>
+        [Test]
+        public void Parse_ExplicitPassFlagsOverrideTheDerivedDefault()
+        {
+            var style = PreviewOverlayStyle.Parse(
+                "{ \"effectTransparency\": 0, \"drawInTransparentPass\": true, \"drawInOpaquePass\": false }",
+                out _);
+
+            Assert.That(style.DrawInTransparentPass, Is.True);
+            Assert.That(style.DrawInOpaquePass, Is.False);
+        }
+
+        [Test]
+        public void Parse_VertexFormatSelectsTheLegacyColouredBuffer()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"vertexFormat\": \"positionNormalColored\" }", out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(diagnostic, Is.Null);
+                Assert.That(style.VertexFormat, Is.EqualTo("positionNormalColored"));
+                Assert.That(style.IsPositionOnly, Is.False);
+                Assert.That(style.Describe(), Does.StartWith("format=positionNormalColored "));
+            });
+        }
+
+        [Test]
+        public void Parse_VertexFormatIsCaseInsensitiveAndNormalised()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"vertexFormat\": \"POSITIONNORMALCOLORED\" }", out var diagnostic);
+
+            Assert.That(diagnostic, Is.Null);
+            Assert.That(style.VertexFormat, Is.EqualTo("positionNormalColored"));
+        }
+
+        [TestCase("\"positionNormal\"")]
+        [TestCase("\"\"")]
+        [TestCase("7")]
+        [TestCase("null")]
+        public void Parse_UnknownVertexFormatFallsBackToPositionWithADiagnostic(string value)
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"vertexFormat\": " + value + " }", out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(style.VertexFormat, Is.EqualTo("position"));
+                Assert.That(style.IsPositionOnly, Is.True);
+                Assert.That(diagnostic, Does.Contain("vertexFormat"));
+            });
+        }
+
+        [Test]
+        public void Parse_EdgeKeysRoundTrip()
+        {
+            var style = PreviewOverlayStyle.Parse(
+                "{ \"edges\": true, \"edgeRed\": 9, \"edgeGreen\": 99, \"edgeBlue\": 199, \"edgeTransparency\": 0.4 }",
+                out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(diagnostic, Is.Null);
+                Assert.That(style.Edges, Is.True);
+                Assert.That(style.EdgeRed, Is.EqualTo(9));
+                Assert.That(style.EdgeGreen, Is.EqualTo(99));
+                Assert.That(style.EdgeBlue, Is.EqualTo(199));
+                Assert.That(style.EdgeTransparency, Is.EqualTo(0.4).Within(1e-9));
+                Assert.That(style.Describe(), Does.Contain("edges=on edgePass=opaque edgeRgb=9,99,199 edgeTransparency=0.4"));
+            });
+        }
+
+        [Test]
+        public void Parse_EdgesOffIsReportedInTheLogRow()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"edges\": false }", out _);
+
+            Assert.That(style.Edges, Is.False);
+            Assert.That(style.Describe(), Does.Contain("edges=off"));
+        }
+
+        [TestCase("opaque")]
+        [TestCase("transparent")]
+        [TestCase("both")]
+        public void Parse_EdgePassAcceptsAllThreeValues(string value)
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"edgePass\": \"" + value + "\" }", out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(diagnostic, Is.Null);
+                Assert.That(style.EdgePass, Is.EqualTo(value));
+            });
+        }
+
+        [Test]
+        public void Parse_UnknownEdgePassFallsBackToOpaqueWithADiagnostic()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"edgePass\": \"sideways\" }", out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(style.EdgePass, Is.EqualTo("opaque"));
+                Assert.That(diagnostic, Does.Contain("edgePass"));
+            });
+        }
+
+        /// <summary>
+        /// The surface's own pass decision says nothing about the edges: with the surface pinned to the
+        /// opaque pass (effectTransparency 0) but edgePass "both", the edges still need the transparent
+        /// pass, which is exactly what <c>PreviewOverlayServer.UseInTransparentPass</c> ORs in.
+        /// </summary>
+        [Test]
+        public void NeedsTransparentPass_TrueForBothEvenWhenTheSurfaceIsOpaqueOnly()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"edgePass\": \"both\", \"effectTransparency\": 0 }", out _);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(style.DrawInTransparentPass, Is.False);
+                Assert.That(style.NeedsTransparentPass(), Is.True);
+            });
+        }
+
+        [Test]
+        public void NeedsTransparentPass_FalseForOpaqueEdgePass()
+        {
+            var style = PreviewOverlayStyle.Default;
+
+            Assert.That(style.NeedsTransparentPass(), Is.False);
+        }
+
+        [Test]
+        public void NeedsTransparentPass_FalseWhenEdgesAreOffEvenIfEdgePassIsBoth()
+        {
+            var style = PreviewOverlayStyle.Parse("{ \"edgePass\": \"both\", \"edges\": false }", out _);
+
+            Assert.That(style.NeedsTransparentPass(), Is.False);
+        }
+
+        [Test]
+        public void Parse_OutOfRangeEdgeValuesAreClampedAndReported()
+        {
+            var style = PreviewOverlayStyle.Parse(
+                "{ \"edgeRed\": -3, \"edgeBlue\": 4000, \"edgeTransparency\": 9 }",
+                out var diagnostic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(style.EdgeRed, Is.EqualTo(0));
+                Assert.That(style.EdgeBlue, Is.EqualTo(255));
+                Assert.That(style.EdgeTransparency, Is.EqualTo(1d).Within(1e-9));
+                Assert.That(diagnostic, Does.Contain("clamped"));
+            });
         }
 
         [Test]
@@ -74,6 +278,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.Multiple(() =>
             {
                 Assert.That(diagnostic, Is.Null);
+                Assert.That(style.VertexFormat, Is.EqualTo("positionNormalColored"));
                 Assert.That(style.Red, Is.EqualTo(10));
                 Assert.That(style.Green, Is.EqualTo(20));
                 Assert.That(style.Blue, Is.EqualTo(30));
@@ -85,6 +290,11 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(style.DrawInTransparentPass, Is.False);
                 Assert.That(style.FlipNormals, Is.True);
                 Assert.That(style.UseEffectColorOnly, Is.True);
+                Assert.That(style.Edges, Is.False);
+                Assert.That(style.EdgeRed, Is.EqualTo(1));
+                Assert.That(style.EdgeGreen, Is.EqualTo(2));
+                Assert.That(style.EdgeBlue, Is.EqualTo(3));
+                Assert.That(style.EdgeTransparency, Is.EqualTo(0.5).Within(1e-9));
                 Assert.That(style.Source, Is.EqualTo("file"));
             });
         }
@@ -124,8 +334,10 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(style.Red, Is.EqualTo(173));
                 Assert.That(style.Green, Is.EqualTo(216));
                 Assert.That(style.Blue, Is.EqualTo(230));
-                Assert.That(style.ApplyEffectColor, Is.False);
+                Assert.That(style.VertexFormat, Is.EqualTo("position"));
+                Assert.That(style.ApplyEffectColor, Is.True);
                 Assert.That(style.DrawInTransparentPass, Is.True);
+                Assert.That(style.Edges, Is.True);
                 Assert.That(style.Source, Is.EqualTo("file"));
             });
         }
@@ -151,14 +363,18 @@ namespace RvtDevHarness.Tests.Unit
         public void Parse_WrongTypedValuesKeepTheirDefaultsAndAreReported()
         {
             var style = PreviewOverlayStyle.Parse(
-                "{ \"red\": \"blue\", \"applyEffectColor\": 1, \"drawInTransparentPass\": \"yes\" }",
+                "{ \"red\": \"blue\", \"applyEffectColor\": 1, \"drawInTransparentPass\": \"yes\", \"edges\": 0 }",
                 out var diagnostic);
 
             Assert.Multiple(() =>
             {
                 Assert.That(style.Red, Is.EqualTo(173));
-                Assert.That(style.ApplyEffectColor, Is.False);
+                Assert.That(style.ApplyEffectColor, Is.True);
+                Assert.That(style.Edges, Is.True);
+
+                // A wrong-typed pass flag is treated as absent, so the derived default still applies.
                 Assert.That(style.DrawInTransparentPass, Is.True);
+                Assert.That(style.DrawInOpaquePass, Is.False);
                 Assert.That(diagnostic, Is.Not.Null);
             });
         }
@@ -190,8 +406,9 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(style.FlipNormals, Is.True);
                 Assert.That(
                     style.Describe(),
-                    Is.EqualTo("rgb=10,20,30 vertexTransparency=128 vertexColor=neutral effectColor=on " +
-                               "effectTransparency=0.25 passes=opaque normals=flipped source=file"));
+                    Is.EqualTo("format=positionNormalColored rgb=10,20,30 vertexTransparency=128 " +
+                               "vertexColor=neutral effectColor=on effectTransparency=0.25 passes=opaque " +
+                               "normals=flipped edges=off edgePass=opaque edgeRgb=1,2,3 edgeTransparency=0.5 source=file"));
             }
             finally
             {

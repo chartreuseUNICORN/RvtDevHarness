@@ -588,20 +588,21 @@ Extend, never skip (repo `CLAUDE.md`). One row per human-observed behavior.
 
 | Date | Revit | Phase | Observation | Result |
 |---|---|---|---|---|
-| | 2024 | A/C | `revit_eval` with `transaction` set, gate CLOSED, snippet creates a wall/pipe: response says PREVIEWED, exit 0; light-blue 80%-transparent shape in the active 3D view; `revit_query` element count unchanged; `harness_logs` shows the group rollback and no SECURITY line | pending (needs shim reinstall) |
-| | 2024 | A | `harness_status` → `pendingChange.state = awaiting-human`, 1 option | pending (needs shim reinstall) |
-| | 2024 | C | Human clicks Accept on the options bar: overlay disappears, element exists, `harness_status` shows `accepted`; a second click is refused (log line, no dialog) | pending (needs shim reinstall) |
-| | 2024 | C | `revit_preview` with two options: `>>` on the options bar switches the overlay, Accept commits the shown one | pending (needs shim reinstall) |
-| | 2024 | C | Preview, then human moves any element: status `stale`, overlay gone, Accept refused | pending (needs shim reinstall) |
-| | 2024 | A | Snippet that posts a Revit error: `previewed-refused` with the message, no modal | pending (needs shim reinstall) |
-| | 2024 | C | Reject on the options bar and `revit_preview_clear` both clear | pending (needs shim reinstall) |
-| | 2024 | A | Same snippet via `/eval` while the gate is OPEN and `preview=false`: applied directly, as today | pending (needs shim reinstall) |
-| | 2024 | B | Overlay in a plan view (A1), transparency reads as ~80% (A15/A16 value-range check), orbit keeps the overlay (A6) | pending (needs shim reinstall) |
-| | 2025 | A/C | Repeat rows 1-3 on Revit 2025 (net8 replay from retained bytes, canary OK on the replay log line, A7) | pending (needs shim reinstall) |
-| | 2024/2025 | C | First preview: options bar appears under the ribbon with [Accept] [Reject]; Revit's own options bar slot is reused; the four ribbon buttons are hidden | pending (needs shim reinstall) |
-| | 2024/2025 | C | Two-option preview: [<<] [>>] appear; single-option preview: they are absent | pending (needs shim reinstall) |
-| | 2024/2025 | C | Reject/Accept/stale/preview-clear all hide the bar and restore Revit's own options bar | pending (needs shim reinstall) |
-| | 2024/2025 | C | Revit's built-in Options Bar still works for a native command (e.g. Wall) after the bar has been shown and hidden | pending (needs shim reinstall) |
+| 2026-09-14 | 2024 | A/C | `revit_eval` with `transaction` set, gate CLOSED, snippet creates a wall/pipe: response says PREVIEWED, exit 0; light-blue 80%-transparent shape in the active 3D view; `revit_query` element count unchanged; `harness_logs` shows the group rollback and no SECURITY line | PASS (via CLI preview, MCP not yet reconnected): awaiting-human, exit 0; light-blue surface with steel-blue edges at ~80% in the 3D view (Shaded); group rolled back and confirmed in 338 ms; wall count unchanged; no SECURITY line |
+| 2026-09-14 | 2024 | A | `harness_status` → `pendingChange.state = awaiting-human`, 1 option | PASS: status shows awaiting-human, option 1/1 |
+| 2026-09-14 | 2024 | C | Human clicks Accept on the options bar: overlay disappears, element exists, `harness_status` shows `accepted`; a second click is refused (log line, no dialog) | PASS: permit ISSUED then CONSUMED once, wall created, state accepted, expected=+1 ~10 -0 actual=+1 ~10 -0; second click on a stale set refused with one INFO line, no dialog |
+| 2026-09-14 | 2024 | C | `revit_preview` with two options: `>>` on the options bar switches the overlay, Accept commits the shown one | PASS (via CLI --append): >> switched caption and overlay between 'north wall B' (y=30) and 'far wall C' (y=90); Accept committed the shown option only (far wall C, +1 ~9 -0 matched) |
+| 2026-09-14 | 2024 | C | Preview, then human moves any element: status `stale`, overlay gone, Accept refused | PASS: Drag → state stale, overlay cleared, Accept refused ("nothing is awaiting a human (state=stale)") |
+| 2026-09-14 | 2024 | A | Snippet that posts a Revit error: `previewed-refused` with the message, no modal | PASS: previewed-refused with "Error: Could not create Wall Sweep." message, nothing registered, no modal |
+| 2026-09-14 | 2024 | C | Reject on the options bar and `revit_preview_clear` both clear | PASS: Reject → rejected, no wall; preview --clear → cleared (earlier "malformed request" bug fixed in HttpServer/HttpRouting) |
+| 2026-09-14 | 2024 | A | Same snippet via `/eval` while the gate is OPEN and `preview=false`: applied directly, as today | PASS: applied directly, wall created, pending-change state untouched |
+| 2026-09-14 | 2024 | B | Overlay in a plan view (A1), transparency reads as ~80% (A15/A16 value-range check), orbit keeps the overlay (A6) | PASS: transparency reads ~80% and edges visible after switching to VertexFormatBits.Position + effect colour/transparency (vertex colour rendered GREY; effect colour on PositionNormalColored rendered BLACK — both retired); orbit/zoom keeps the overlay; plan view reported good by the human (no further detail recorded) |
+| | 2025 | A/C | Repeat rows 1-3 on Revit 2025 (net8 replay from retained bytes, canary OK on the replay log line, A7) | pending |
+| 2026-09-14 | 2024/2025 | C | First preview: options bar appears under the ribbon with [Accept] [Reject]; Revit's own options bar slot is reused; the four ribbon buttons are hidden | PASS: bar shows "RvtDevHarness proposed change: 'wall A' (1 of 1) +1 ~10 -0 [Accept] [Reject]"; log "Preview options bar attached under the ribbon; the four preview ribbon buttons are now hidden" |
+| 2026-09-14 | 2024/2025 | C | Two-option preview: [<<] [>>] appear; single-option preview: they are absent | PASS: << >> present with 2 options, absent with 1 |
+| 2026-09-14 | 2024/2025 | C | Reject/Accept/stale/preview-clear all hide the bar and restore Revit's own options bar | PASS (Reject, Accept, stale, preview-clear all observed hiding the bar) |
+| | 2024/2025 | C | Revit's built-in Options Bar still works for a native command (e.g. Wall) after the bar has been shown and hidden | pending |
+| 2026-09-14 | 2024 | B | Overlay colour tuning: vertex colour on PositionNormalColored → flat grey opaque; EffectInstance.SetColor/SetTransparency on PositionNormalColored → black, near opaque; VertexFormatBits.Position + SetColor + SetTransparency(0.8) (RevitLookup recipe) → correct light blue ~80%; edges as a LineList in the opaque pass render while UseInTransparentPass is true | PASS (defaults baked into PreviewOverlayStyle; %LOCALAPPDATA%\RvtDevHarness\preview-overlay.json overrides live) |
 
 ## 14. Alternatives considered
 

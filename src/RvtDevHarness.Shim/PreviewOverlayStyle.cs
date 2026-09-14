@@ -13,9 +13,10 @@ namespace RvtDevHarness.Shim
     /// reinstall, no Revit restart.
     ///
     /// WHY THIS EXISTS (and when it should go away): the DirectContext3D colour/transparency contract for
-    /// the <c>PositionNormalColored</c> vertex format is not documented in the local API index, and the
-    /// first live run rendered the overlay BLACK and OPAQUE rather than light blue at 80% transparency.
-    /// The defaults below encode the best-evidenced reading (see <see cref="Default"/>), but the
+    /// the <c>PositionNormalColored</c> vertex format is not documented in the local API index, and two
+    /// live runs on that format produced two different WRONG colours (see <see cref="Default"/> for the
+    /// verbatim evidence). The defaults below now encode RevitLookup's proven recipe instead — a
+    /// position-only vertex format with colour and transparency on the <c>EffectInstance</c> — but the
     /// remaining unknowns are only answerable by looking at a real Revit frame. So the server re-reads
     /// <c>%LOCALAPPDATA%\RvtDevHarness\preview-overlay.json</c> on every frame (a cheap
     /// <see cref="File.GetLastWriteTimeUtc(string)"/> compare) and rebuilds when it changes: the human
@@ -78,6 +79,83 @@ namespace RvtDevHarness.Shim
         /// </summary>
         public const double DefaultEffectTransparency = 0.8;
 
+        /// <summary>
+        /// Position-only vertex format: the buffer carries nothing but xyz, and colour + transparency come
+        /// from the <c>EffectInstance</c>. This is RevitLookup's recipe and the default — see
+        /// <see cref="Default"/> for why the alternative is now considered refuted on this machine.
+        /// </summary>
+        public const string FormatPosition = "position";
+
+        /// <summary>
+        /// The legacy format: per-vertex position + normal + <c>ColorWithTransparency</c>. Kept only so a
+        /// human can re-run the refuted experiments from the override file without a rebuild.
+        /// </summary>
+        public const string FormatPositionNormalColored = "positionNormalColored";
+
+        /// <summary>Default edge colour, red channel: steel blue (RGB 70, 130, 180).</summary>
+        public const int DefaultEdgeRed = 70;
+
+        /// <summary>Default edge colour, green channel.</summary>
+        public const int DefaultEdgeGreen = 130;
+
+        /// <summary>Default edge colour, blue channel.</summary>
+        public const int DefaultEdgeBlue = 180;
+
+        /// <summary>Default edge transparency on the <c>EffectInstance</c> 0..1 scale: 0, i.e. fully opaque.</summary>
+        public const double DefaultEdgeTransparency = 0d;
+
+        /// <summary>
+        /// Edges drawn only in the opaque pass (the default). RevitLookup flushes its edge buffer
+        /// unconditionally, i.e. in both passes, but that double-draws every line and lets a translucent
+        /// surface wash them out; opaque-only keeps them crisp.
+        /// </summary>
+        public const string EdgePassOpaque = "opaque";
+
+        /// <summary>Edges drawn only in the transparent pass.</summary>
+        public const string EdgePassTransparent = "transparent";
+
+        /// <summary>Edges drawn in both passes.</summary>
+        public const string EdgePassBoth = "both";
+
+        private bool? _drawInOpaquePass;
+
+        private bool? _drawInTransparentPass;
+
+        /// <summary>
+        /// Which DirectContext3D vertex format the surface buffer uses: <see cref="FormatPosition"/>
+        /// (the default, and the only one observed to honour a colour) or
+        /// <see cref="FormatPositionNormalColored"/>. Anything else parses back to
+        /// <see cref="FormatPosition"/> with a diagnostic.
+        /// </summary>
+        public string VertexFormat { get; set; } = FormatPosition;
+
+        /// <summary>True when <see cref="VertexFormat"/> selects the position-only buffer.</summary>
+        public bool IsPositionOnly =>
+            !string.Equals(VertexFormat, FormatPositionNormalColored, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether to draw the mesh's triangle edges as a separate line list. On by default.</summary>
+        public bool Edges { get; set; } = true;
+
+        /// <summary>Red channel of the edge colour, 0-255.</summary>
+        public int EdgeRed { get; set; } = DefaultEdgeRed;
+
+        /// <summary>Green channel of the edge colour, 0-255.</summary>
+        public int EdgeGreen { get; set; } = DefaultEdgeGreen;
+
+        /// <summary>Blue channel of the edge colour, 0-255.</summary>
+        public int EdgeBlue { get; set; } = DefaultEdgeBlue;
+
+        /// <summary>Edge transparency handed to the edge <c>EffectInstance</c>. 0..1, 0 = opaque.</summary>
+        public double EdgeTransparency { get; set; } = DefaultEdgeTransparency;
+
+        /// <summary>
+        /// Which Revit render pass(es) the edges participate in: <see cref="EdgePassOpaque"/> (the
+        /// default), <see cref="EdgePassTransparent"/>, or <see cref="EdgePassBoth"/>. Anything else
+        /// parses back to <see cref="EdgePassOpaque"/> with a diagnostic, matching
+        /// <see cref="VertexFormat"/>'s fallback rule.
+        /// </summary>
+        public string EdgePass { get; set; } = EdgePassOpaque;
+
         /// <summary>Red channel of the vertex colour, 0-255.</summary>
         public int Red { get; set; } = DefaultRed;
 
@@ -94,23 +172,53 @@ namespace RvtDevHarness.Shim
         public int VertexTransparency { get; set; } = DefaultVertexTransparency;
 
         /// <summary>
-        /// Whether to call <c>EffectInstance.SetColor</c>. Off by default — see <see cref="Default"/> for
-        /// why calling it on a <c>PositionNormalColored</c> effect is the leading suspect for the black
-        /// render.
+        /// Whether to call <c>EffectInstance.SetColor</c>. ON by default: on the position-only format the
+        /// effect is the ONLY place a colour can come from. See <see cref="Default"/>.
         /// </summary>
-        public bool ApplyEffectColor { get; set; }
+        public bool ApplyEffectColor { get; set; } = true;
 
-        /// <summary>Whether to call <c>EffectInstance.SetTransparency</c>. Off by default; see <see cref="ApplyEffectColor"/>.</summary>
-        public bool ApplyEffectTransparency { get; set; }
+        /// <summary>Whether to call <c>EffectInstance.SetTransparency</c>. On by default; see <see cref="ApplyEffectColor"/>.</summary>
+        public bool ApplyEffectTransparency { get; set; } = true;
 
         /// <summary>Value handed to <c>EffectInstance.SetTransparency</c> when <see cref="ApplyEffectTransparency"/> is on. 0..1, 0 = opaque.</summary>
         public double EffectTransparency { get; set; } = DefaultEffectTransparency;
 
-        /// <summary>Whether to submit the mesh during Revit's opaque pass. Off by default: a translucent overlay belongs in the transparent pass.</summary>
-        public bool DrawInOpaquePass { get; set; }
+        /// <summary>
+        /// The transparency actually in effect for the surface: <see cref="EffectTransparency"/> when
+        /// <see cref="ApplyEffectTransparency"/> is on, otherwise 0 (opaque). This is what the pass
+        /// defaults key off.
+        /// </summary>
+        public double EffectiveTransparency => ApplyEffectTransparency ? EffectTransparency : 0d;
 
-        /// <summary>Whether to submit the mesh during Revit's transparent pass, and what <c>UseInTransparentPass</c> returns. On by default.</summary>
-        public bool DrawInTransparentPass { get; set; } = true;
+        /// <summary>
+        /// Whether to submit the SURFACE during Revit's opaque pass.
+        ///
+        /// CHOICE (spec point 2): the two pass flags are kept, but their DEFAULTS now follow RevitLookup's
+        /// rule instead of being fixed booleans — transparent pass when
+        /// <see cref="EffectiveTransparency"/> is greater than 0, opaque pass otherwise
+        /// (<c>...\Core\Visualization\BoundingBoxVisualizationServer.cs</c> <c>RenderScene</c>:
+        /// <c>isTransparentPass &amp;&amp; _transparency &gt; 0 || !isTransparentPass &amp;&amp;
+        /// _transparency == 0</c>). Writing the key in the override file still wins, because the parser
+        /// only assigns the backing field when the key is actually present. Without this, dropping
+        /// <c>effectTransparency</c> to 0 in the override file would leave the overlay in the transparent
+        /// pass only and it would vanish.
+        /// </summary>
+        public bool DrawInOpaquePass
+        {
+            get => _drawInOpaquePass ?? EffectiveTransparency <= 0d;
+            set => _drawInOpaquePass = value;
+        }
+
+        /// <summary>
+        /// Whether to submit the SURFACE during Revit's transparent pass, and what
+        /// <c>UseInTransparentPass</c> returns. Defaults to "yes when the surface is actually
+        /// translucent" — see <see cref="DrawInOpaquePass"/>.
+        /// </summary>
+        public bool DrawInTransparentPass
+        {
+            get => _drawInTransparentPass ?? EffectiveTransparency > 0d;
+            set => _drawInTransparentPass = value;
+        }
 
         /// <summary>
         /// Negate every vertex normal at buffer-build time. Off by default. The knob exists for
@@ -131,28 +239,56 @@ namespace RvtDevHarness.Shim
         public string Source { get; set; } = "default";
 
         /// <summary>
-        /// The built-in style, which encodes the ranked hypotheses the research supports:
+        /// True when the edges need to appear during Revit's transparent pass — <see cref="EdgePass"/> is
+        /// <see cref="EdgePassTransparent"/> or <see cref="EdgePassBoth"/> — so
+        /// <c>PreviewOverlayServer.UseInTransparentPass</c> can OR this into its own transparent-pass
+        /// decision even when the surface itself (<see cref="DrawInTransparentPass"/>) is opaque-only.
+        /// Pure (no Revit types) so it is unit-testable on its own. False when <see cref="Edges"/> is off:
+        /// there is nothing to draw in either pass.
+        /// </summary>
+        public bool NeedsTransparentPass()
+        {
+            if (!Edges)
+            {
+                return false;
+            }
+
+            return string.Equals(EdgePass, EdgePassTransparent, StringComparison.Ordinal) ||
+                   string.Equals(EdgePass, EdgePassBoth, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The built-in style. The hypothesis ranking below is now settled by LIVE EVIDENCE from Revit
+        /// 2024 — do NOT retry the refuted combinations, they have both been run:
         ///
-        /// H1 (leading) — for the <c>*Colored</c> vertex formats the PER-VERTEX colour governs and
-        /// <c>EffectInstance.SetColor</c> must not be called. Evidence: RevitLookup, the only working
-        /// DirectContext3D implementation found on this machine, renders every translucent SURFACE with
-        /// <c>VertexFormatBits.Position</c> — positions only, no vertex colour — and drives colour and
-        /// transparency entirely through <c>EffectInstance.SetColor</c>/<c>SetTransparency</c>
-        /// (<c>...\Core\Visualization\Helpers\RenderHelper.cs</c> <c>MapSurfaceBuffer</c>, and
-        /// <c>...\Core\Visualization\SolidVisualizationServer.cs:174-176</c>). It never mixes the two: it
-        /// never calls <c>SetColor</c> on an effect built for a <c>*Colored</c> format. The current code
-        /// mixes both, and the live result was black — consistent with the effect's colour parameters
-        /// (diffuse/ambient default to black) modulating the vertex colour to zero.
+        /// H1 (REFUTED, observed GREY) — "on <c>PositionNormalColored</c> the per-vertex colour governs,
+        /// so set it and leave the effect alone". Run live with vertex colour 173,216,230 and
+        /// <c>ColorWithTransparency</c> transparency 204, no <c>SetColor</c>/<c>SetTransparency</c> on the
+        /// effect: the wall rendered a flat medium GREY and fully OPAQUE. The per-vertex colour was not
+        /// honoured at all.
         ///
-        /// H2 (confirmed) — <c>ColorWithTransparency</c>'s fourth argument is TRANSPARENCY, 0 = opaque.
-        /// See <see cref="DefaultVertexTransparency"/>. The old value 51 meant "20% transparent", which
-        /// is the observed near-opaque result.
+        /// H1b (REFUTED, observed BLACK) — "same format, but drive colour from the effect and keep the
+        /// vertex colour neutral white". Run live with <c>useEffectColorOnly</c> +
+        /// <c>applyEffectColor</c> + <c>applyEffectTransparency</c> at 0.8: the wall rendered BLACK and
+        /// nearly opaque. The effect colour was not honoured either. Geometry was correct in both runs
+        /// (right place, right size, 12 triangles for a wall), and both drew in the transparent pass only.
         ///
-        /// H3 (refuted) — <c>EffectInstance.SetTransparency</c> is 0..1 with 0 = opaque, so the old 0.8
-        /// was already correct. See <see cref="DefaultEffectTransparency"/>.
+        /// CONCLUSION — on <c>PositionNormalColored</c> NEITHER colour path is honoured on this machine,
+        /// so the format itself is the problem, not the colour plumbing. RevitLookup, the only working
+        /// DirectContext3D implementation found here, uses <c>VertexFormatBits.Position</c> EVERYWHERE and
+        /// drives colour and transparency purely through <c>EffectInstance.SetColor(Color)</c> +
+        /// <c>SetTransparency(double)</c>
+        /// (<c>...\Core\Visualization\Helpers\RenderHelper.cs</c> <c>MapSurfaceBuffer</c>;
+        /// <c>...\Core\Visualization\BoundingBoxVisualizationServer.cs</c> <c>UpdateEffects</c>). These
+        /// defaults are therefore exactly that recipe: position-only buffer, light blue on the effect, 80%
+        /// transparent, transparent pass (because the transparency is greater than 0), plus a separate
+        /// opaque <c>PrimitiveType.LineList</c> edge buffer so the shape reads at all against the model.
         ///
-        /// Black AND opaque together are explained by H1 + H2, which is what these defaults encode:
-        /// vertex colour only, light blue, 80% transparent, transparent pass only, normals as built.
+        /// H2 (confirmed, now unused on the default path) — <c>ColorWithTransparency</c>'s fourth argument
+        /// is TRANSPARENCY, 0 = opaque. See <see cref="DefaultVertexTransparency"/>.
+        ///
+        /// H3 (refuted) — <c>EffectInstance.SetTransparency</c> is 0..1 with 0 = opaque, so 0.8 was
+        /// already the right scale and direction. See <see cref="DefaultEffectTransparency"/>.
         /// </summary>
         public static PreviewOverlayStyle Default => new PreviewOverlayStyle();
 
@@ -201,6 +337,7 @@ namespace RvtDevHarness.Shim
                 return new PreviewOverlayStyle();
             }
 
+            style.VertexFormat = ReadVertexFormat(raw, "vertexFormat", style.VertexFormat, problems);
             style.Red = ReadByteChannel(raw, "red", style.Red, problems);
             style.Green = ReadByteChannel(raw, "green", style.Green, problems);
             style.Blue = ReadByteChannel(raw, "blue", style.Blue, problems);
@@ -208,10 +345,29 @@ namespace RvtDevHarness.Shim
             style.ApplyEffectColor = ReadBool(raw, "applyEffectColor", style.ApplyEffectColor, problems);
             style.ApplyEffectTransparency = ReadBool(raw, "applyEffectTransparency", style.ApplyEffectTransparency, problems);
             style.EffectTransparency = ReadUnitDouble(raw, "effectTransparency", style.EffectTransparency, problems);
-            style.DrawInOpaquePass = ReadBool(raw, "drawInOpaquePass", style.DrawInOpaquePass, problems);
-            style.DrawInTransparentPass = ReadBool(raw, "drawInTransparentPass", style.DrawInTransparentPass, problems);
+
+            // Only assigned when the key is actually PRESENT: an absent pass flag must stay "derive me
+            // from the effective transparency" (see DrawInOpaquePass), not be pinned to today's default.
+            var opaquePass = ReadOptionalBool(raw, "drawInOpaquePass", problems);
+            if (opaquePass.HasValue)
+            {
+                style.DrawInOpaquePass = opaquePass.Value;
+            }
+
+            var transparentPass = ReadOptionalBool(raw, "drawInTransparentPass", problems);
+            if (transparentPass.HasValue)
+            {
+                style.DrawInTransparentPass = transparentPass.Value;
+            }
+
             style.FlipNormals = ReadBool(raw, "flipNormals", style.FlipNormals, problems);
             style.UseEffectColorOnly = ReadBool(raw, "useEffectColorOnly", style.UseEffectColorOnly, problems);
+            style.Edges = ReadBool(raw, "edges", style.Edges, problems);
+            style.EdgeRed = ReadByteChannel(raw, "edgeRed", style.EdgeRed, problems);
+            style.EdgeGreen = ReadByteChannel(raw, "edgeGreen", style.EdgeGreen, problems);
+            style.EdgeBlue = ReadByteChannel(raw, "edgeBlue", style.EdgeBlue, problems);
+            style.EdgeTransparency = ReadUnitDouble(raw, "edgeTransparency", style.EdgeTransparency, problems);
+            style.EdgePass = ReadEdgePass(raw, "edgePass", style.EdgePass, problems);
             style.Source = "file";
 
             diagnostic = problems.Count == 0 ? null : string.Join(" ", problems.ToArray());
@@ -256,7 +412,8 @@ namespace RvtDevHarness.Shim
         public string Describe()
         {
             var text = new StringBuilder();
-            text.Append("rgb=").Append(Red.ToString(CultureInfo.InvariantCulture))
+            text.Append("format=").Append(IsPositionOnly ? FormatPosition : FormatPositionNormalColored);
+            text.Append(" rgb=").Append(Red.ToString(CultureInfo.InvariantCulture))
                 .Append(',').Append(Green.ToString(CultureInfo.InvariantCulture))
                 .Append(',').Append(Blue.ToString(CultureInfo.InvariantCulture));
             text.Append(" vertexTransparency=").Append(VertexTransparency.ToString(CultureInfo.InvariantCulture));
@@ -268,6 +425,12 @@ namespace RvtDevHarness.Shim
                     : "off");
             text.Append(" passes=").Append(DescribePasses());
             text.Append(" normals=").Append(FlipNormals ? "flipped" : "normal");
+            text.Append(" edges=").Append(Edges ? "on" : "off");
+            text.Append(" edgePass=").Append(EdgePass);
+            text.Append(" edgeRgb=").Append(EdgeRed.ToString(CultureInfo.InvariantCulture))
+                .Append(',').Append(EdgeGreen.ToString(CultureInfo.InvariantCulture))
+                .Append(',').Append(EdgeBlue.ToString(CultureInfo.InvariantCulture));
+            text.Append(" edgeTransparency=").Append(EdgeTransparency.ToString("0.###", CultureInfo.InvariantCulture));
             text.Append(" source=").Append(Source);
             return text.ToString();
         }
@@ -336,6 +499,93 @@ namespace RvtDevHarness.Shim
             }
 
             return number;
+        }
+
+        /// <summary>
+        /// Reads the vertex-format selector. Anything that is not one of the two known names — including a
+        /// non-string, a typo, or a format Revit supports but this server does not build buffers for —
+        /// falls back to <see cref="FormatPosition"/> with a diagnostic, because that is the only value
+        /// observed to render a colour at all.
+        /// </summary>
+        private static string ReadVertexFormat(Dictionary<string, object?> raw, string key, string fallback, List<string> problems)
+        {
+            if (!raw.TryGetValue(key, out var value))
+            {
+                return fallback;
+            }
+
+            if (value is string text)
+            {
+                if (string.Equals(text, FormatPosition, StringComparison.OrdinalIgnoreCase))
+                {
+                    return FormatPosition;
+                }
+
+                if (string.Equals(text, FormatPositionNormalColored, StringComparison.OrdinalIgnoreCase))
+                {
+                    return FormatPositionNormalColored;
+                }
+            }
+
+            problems.Add("'" + key + "' must be \"" + FormatPosition + "\" or \"" + FormatPositionNormalColored +
+                         "\"; using \"" + FormatPosition + "\".");
+            return FormatPosition;
+        }
+
+        /// <summary>
+        /// Reads the edge-pass selector. Anything that is not one of the three known names — including a
+        /// non-string or a typo — falls back to <see cref="EdgePassOpaque"/> with a diagnostic, matching
+        /// <see cref="ReadVertexFormat"/>'s fallback rule.
+        /// </summary>
+        private static string ReadEdgePass(Dictionary<string, object?> raw, string key, string fallback, List<string> problems)
+        {
+            if (!raw.TryGetValue(key, out var value))
+            {
+                return fallback;
+            }
+
+            if (value is string text)
+            {
+                if (string.Equals(text, EdgePassOpaque, StringComparison.OrdinalIgnoreCase))
+                {
+                    return EdgePassOpaque;
+                }
+
+                if (string.Equals(text, EdgePassTransparent, StringComparison.OrdinalIgnoreCase))
+                {
+                    return EdgePassTransparent;
+                }
+
+                if (string.Equals(text, EdgePassBoth, StringComparison.OrdinalIgnoreCase))
+                {
+                    return EdgePassBoth;
+                }
+            }
+
+            problems.Add("'" + key + "' must be \"" + EdgePassOpaque + "\", \"" + EdgePassTransparent + "\" or \"" +
+                         EdgePassBoth + "\"; using \"" + EdgePassOpaque + "\".");
+            return EdgePassOpaque;
+        }
+
+        /// <summary>
+        /// Like <see cref="ReadBool"/> but distinguishes "absent" (null) from "present and false", so a
+        /// caller can leave a derived default in place. A present-but-wrong-typed value is reported and
+        /// treated as absent.
+        /// </summary>
+        private static bool? ReadOptionalBool(Dictionary<string, object?> raw, string key, List<string> problems)
+        {
+            if (!raw.TryGetValue(key, out var value))
+            {
+                return null;
+            }
+
+            if (!(value is bool flag))
+            {
+                problems.Add("'" + key + "' is not a boolean; kept the default.");
+                return null;
+            }
+
+            return flag;
         }
 
         private static bool ReadBool(Dictionary<string, object?> raw, string key, bool fallback, List<string> problems)

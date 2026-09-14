@@ -72,14 +72,33 @@ namespace RvtDevHarness.Shim
 
         private readonly List<BufferSet> _buffers = new List<BufferSet>();
 
+        /// <summary>The <c>PrimitiveType.LineList</c> buffers for the mesh's triangle edges; empty when edges are off.</summary>
+        private readonly List<BufferSet> _edgeBuffers = new List<BufferSet>();
+
         private long _rebuiltForVersion = -1;
 
         private VertexFormat? _vertexFormat;
 
         private EffectInstance? _effect;
 
-        /// <summary>Version whose render already logged a failure; keeps the log to one line per mesh.</summary>
-        private long _lastFailedVersion = -1;
+        /// <summary>Always <c>VertexFormatBits.Position</c>: an edge is a line, it carries no normal or vertex colour.</summary>
+        private VertexFormat? _edgeVertexFormat;
+
+        private EffectInstance? _edgeEffect;
+
+        /// <summary>Mesh version whose edge extraction already reported a truncation; keeps that to one line.</summary>
+        private long _edgeTruncatedVersion = -1;
+
+        /// <summary>Version whose edge-buffer rebuild already logged a failure; keeps that to one line per mesh.</summary>
+        private long _lastEdgeFailureVersion = -1;
+
+        /// <summary>
+        /// Version whose render already logged a failure; keeps the log to one line per mesh.
+        /// long.MinValue rather than -1: a mesh version genuinely defaults to -1 (see <see cref="RenderScene"/>)
+        /// when a failure is thrown before the store read assigns it, and -1 == -1 would then look
+        /// already-logged and suppress the very first failure line.
+        /// </summary>
+        private long _lastFailedVersion = long.MinValue;
 
         /// <summary>Absolute path of the optional live style override; empty when it could not be resolved.</summary>
         private readonly string _stylePath;
@@ -169,13 +188,18 @@ namespace RvtDevHarness.Shim
         /// The style is refreshed here as well as in <see cref="RenderScene"/>: Revit asks this question
         /// first, so a human who has just edited the override file to switch passes sees it take effect
         /// on the same frame rather than the next one.
+        ///
+        /// ORed with <see cref="PreviewOverlayStyle.NeedsTransparentPass"/>: the surface's own pass
+        /// decision (<see cref="PreviewOverlayStyle.DrawInTransparentPass"/>) says nothing about the
+        /// edges, so an opaque-pass-only surface whose <c>edgePass</c> is "transparent" or "both" must
+        /// still get a transparent-pass callback or its edges would never be submitted there.
         /// </summary>
         public bool UseInTransparentPass(View view)
         {
             lock (_lock)
             {
                 RefreshStyle();
-                return _style.DrawInTransparentPass;
+                return _style.DrawInTransparentPass || _style.NeedsTransparentPass();
             }
         }
 
@@ -235,9 +259,36 @@ namespace RvtDevHarness.Shim
                     RefreshStyle();
                     var style = _style;
 
-                    // Which passes the overlay participates in is now a style decision, so that a black or
-                    // invisible render can be diagnosed live. The default is the transparent pass only.
-                    if (DrawContext.IsTransparentPass() ? !style.DrawInTransparentPass : !style.DrawInOpaquePass)
+                    // Which passes the overlay participates in is a style decision, so that a black or
+                    // invisible render can be diagnosed live. The SURFACE defaults follow RevitLookup's
+                    // rule (transparent pass while it is actually translucent). The EDGES' pass is its own
+                    // knob, style.EdgePass: "opaque" (the default — RevitLookup flushes its edge buffer
+                    // unconditionally, i.e. in both passes, but that double-draws every line and lets a
+                    // translucent surface wash the lines out, so opaque-only keeps them crisp and is why
+                    // the wireframe is readable at all when the surface is 80% transparent), "transparent",
+                    // or "both".
+                    var isTransparentPass = DrawContext.IsTransparentPass();
+                    var drawSurface = isTransparentPass ? style.DrawInTransparentPass : style.DrawInOpaquePass;
+
+                    bool drawEdges;
+                    if (!style.Edges)
+                    {
+                        drawEdges = false;
+                    }
+                    else if (string.Equals(style.EdgePass, PreviewOverlayStyle.EdgePassTransparent, StringComparison.Ordinal))
+                    {
+                        drawEdges = isTransparentPass;
+                    }
+                    else if (string.Equals(style.EdgePass, PreviewOverlayStyle.EdgePassBoth, StringComparison.Ordinal))
+                    {
+                        drawEdges = true;
+                    }
+                    else
+                    {
+                        drawEdges = !isTransparentPass;
+                    }
+
+                    if (!drawSurface && !drawEdges)
                     {
                         return;
                     }
@@ -262,30 +313,38 @@ namespace RvtDevHarness.Shim
                         Rebuild(mesh, version, style);
                     }
 
-                    if (_buffers.Count == 0)
+                    if (drawSurface && _vertexFormat != null && _effect != null)
                     {
-                        // Nothing drawable for this version; Rebuild has recorded it, so the next frame is a
-                        // cheap version compare rather than another rebuild.
-                        return;
+                        foreach (var set in _buffers)
+                        {
+                            DrawContext.FlushBuffer(
+                                set.Vertices,
+                                set.VertexCount,
+                                set.Indices,
+                                set.IndexCount,
+                                _vertexFormat,
+                                _effect,
+                                PrimitiveType.TriangleList,
+                                0,
+                                set.PrimitiveCount);
+                        }
                     }
 
-                    if (_vertexFormat == null || _effect == null)
+                    if (drawEdges && _edgeVertexFormat != null && _edgeEffect != null)
                     {
-                        return;
-                    }
-
-                    foreach (var set in _buffers)
-                    {
-                        DrawContext.FlushBuffer(
-                            set.Vertices,
-                            set.VertexCount,
-                            set.Indices,
-                            set.IndexCount,
-                            _vertexFormat,
-                            _effect,
-                            PrimitiveType.TriangleList,
-                            0,
-                            set.TriangleCount);
+                        foreach (var set in _edgeBuffers)
+                        {
+                            DrawContext.FlushBuffer(
+                                set.Vertices,
+                                set.VertexCount,
+                                set.Indices,
+                                set.IndexCount,
+                                _edgeVertexFormat,
+                                _edgeEffect,
+                                PrimitiveType.LineList,
+                                0,
+                                set.PrimitiveCount);
+                        }
                     }
                 }
             }
@@ -339,9 +398,14 @@ namespace RvtDevHarness.Shim
                 DropBuffers();
                 Dispose(_effect);
                 Dispose(_vertexFormat);
+                Dispose(_edgeEffect);
+                Dispose(_edgeVertexFormat);
                 _effect = null;
                 _vertexFormat = null;
+                _edgeEffect = null;
+                _edgeVertexFormat = null;
                 _rebuiltForVersion = -1;
+                _edgeTruncatedVersion = -1;
 
                 // Force the next frame to re-stat the override file and re-log the effective style,
                 // so a re-registered server does not silently reuse a stale snapshot.
@@ -362,6 +426,14 @@ namespace RvtDevHarness.Shim
             }
 
             foreach (var set in _buffers)
+            {
+                if (!set.Vertices.IsValid() || !set.Indices.IsValid())
+                {
+                    return false;
+                }
+            }
+
+            foreach (var set in _edgeBuffers)
             {
                 if (!set.Vertices.IsValid() || !set.Indices.IsValid())
                 {
@@ -433,24 +505,25 @@ namespace RvtDevHarness.Shim
         {
             DropBuffers();
 
-            if (_vertexFormat == null)
-            {
-                _vertexFormat = new VertexFormat(VertexFormatBits.PositionNormalColored);
-            }
+            // THE recipe, per PreviewOverlayStyle.Default: position-only vertices, colour and
+            // transparency on the EffectInstance. RevitLookup builds every surface this way
+            // (C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\
+            // Visualization\Helpers\RenderHelper.cs, MapSurfaceBuffer: FormatBits = VertexFormatBits.
+            // Position, GetVertexStreamPosition, VertexPosition(XYZ); and BoundingBoxVisualizationServer.cs
+            // UpdateEffects: SetColor + SetTransparency on an EffectInstance built from those same bits).
+            // The PositionNormalColored branch below is kept only so the refuted experiments can be
+            // re-run from the override file without a rebuild — both rendered the wrong colour live.
+            var positionOnly = style.IsPositionOnly;
+            var formatBits = positionOnly ? VertexFormatBits.Position : VertexFormatBits.PositionNormalColored;
 
-            // Rebuilt unconditionally rather than cached: the effect carries the style's colour and
-            // transparency decisions, and a rebuild is exactly when those may have just changed.
+            // Rebuilt unconditionally rather than cached: both the format bits and the effect's colour /
+            // transparency come from the style, and a rebuild is exactly when those may have just changed.
+            Dispose(_vertexFormat);
+            _vertexFormat = new VertexFormat(formatBits);
+
             Dispose(_effect);
-            var effect = new EffectInstance(VertexFormatBits.PositionNormalColored);
+            var effect = new EffectInstance(formatBits);
 
-            // Called ONLY when the style says so, and the default says not to. The only working
-            // DirectContext3D implementation found on this machine — RevitLookup's visualization servers,
-            // C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\Visualization\
-            // SolidVisualizationServer.cs:174-176 with Helpers\RenderHelper.cs MapSurfaceBuffer — drives
-            // translucent surfaces through EffectInstance.SetColor/SetTransparency on a
-            // VertexFormatBits.Position (position-only) buffer, and never calls SetColor on an effect
-            // built for a *Colored format. Mixing the two is what this overlay did when it rendered
-            // black. See PreviewOverlayStyle.Default for the full hypothesis ranking.
             if (style.ApplyEffectColor)
             {
                 effect.SetColor(new Color((byte)style.Red, (byte)style.Green, (byte)style.Blue));
@@ -469,8 +542,7 @@ namespace RvtDevHarness.Shim
             // The fourth argument is TRANSPARENCY, not alpha: the local API index lists the matching
             // accessors as ColorWithTransparency.GetTransparency / SetTransparency(UInt32)
             // (...\.claude\skills\revit-api\references\2024\Autodesk.Revit.DB.2.B-D.md:4053-4063), so
-            // 0 = opaque and 255 = fully transparent. The previous value of 51 therefore meant "20%
-            // transparent", which is the near-opaque overlay the first live run produced.
+            // 0 = opaque and 255 = fully transparent. Unused on the position-only (default) path.
             var colour = style.UseEffectColorOnly
                 ? new ColorWithTransparency(255, 255, 255, 0)
                 : new ColorWithTransparency(
@@ -479,11 +551,13 @@ namespace RvtDevHarness.Shim
                     (uint)style.Blue,
                     (uint)style.VertexTransparency);
 
-            // Verified static: RevitLookup calls both the same way —
-            // VertexPosition.GetSizeInFloats() and IndexTriangle.GetSizeInShortInts() with no receiver
-            // (C:\Users\mattycakes\source\repos\PowerBuilder\RevitLookup\source\RevitLookup\Core\
-            // Visualization\Helpers\RenderHelper.cs, MapSurfaceBuffer).
-            var floatsPerVertex = VertexPositionNormalColored.GetSizeInFloats();
+            // Verified static: RevitLookup calls all of these with no receiver —
+            // VertexPosition.GetSizeInFloats(), IndexTriangle.GetSizeInShortInts(),
+            // IndexLine.GetSizeInShortInts() (…\Core\Visualization\Helpers\RenderHelper.cs,
+            // MapSurfaceBuffer / MapBoundingBoxEdgeBuffer).
+            var floatsPerVertex = positionOnly
+                ? VertexPosition.GetSizeInFloats()
+                : VertexPositionNormalColored.GetSizeInFloats();
             var shortsPerTriangle = IndexTriangle.GetSizeInShortInts();
 
             foreach (var chunk in Chunk(mesh.Positions, mesh.Normals, mesh.Indices, MaxVerticesPerChunk))
@@ -497,13 +571,26 @@ namespace RvtDevHarness.Shim
 
                 var vertexBuffer = new VertexBuffer(vertexCount * floatsPerVertex);
                 vertexBuffer.Map(vertexCount * floatsPerVertex);
-                var vertexStream = vertexBuffer.GetVertexStreamPositionNormalColored();
-                for (var v = 0; v < vertexCount; v++)
+                if (positionOnly)
                 {
-                    var i = v * 3;
-                    var position = new XYZ(chunk.Positions[i], chunk.Positions[i + 1], chunk.Positions[i + 2]);
-                    var normal = NormalAt(chunk.Normals, i, style.FlipNormals);
-                    vertexStream.AddVertex(new VertexPositionNormalColored(position, normal, colour));
+                    var vertexStream = vertexBuffer.GetVertexStreamPosition();
+                    for (var v = 0; v < vertexCount; v++)
+                    {
+                        var i = v * 3;
+                        vertexStream.AddVertex(new VertexPosition(
+                            new XYZ(chunk.Positions[i], chunk.Positions[i + 1], chunk.Positions[i + 2])));
+                    }
+                }
+                else
+                {
+                    var vertexStream = vertexBuffer.GetVertexStreamPositionNormalColored();
+                    for (var v = 0; v < vertexCount; v++)
+                    {
+                        var i = v * 3;
+                        var position = new XYZ(chunk.Positions[i], chunk.Positions[i + 1], chunk.Positions[i + 2]);
+                        var normal = NormalAt(chunk.Normals, i, style.FlipNormals);
+                        vertexStream.AddVertex(new VertexPositionNormalColored(position, normal, colour));
+                    }
                 }
 
                 vertexBuffer.Unmap();
@@ -523,13 +610,47 @@ namespace RvtDevHarness.Shim
                 _buffers.Add(new BufferSet(vertexBuffer, vertexCount, indexBuffer, indexCount, triangleCount));
             }
 
+            try
+            {
+                RebuildEdges(mesh, version, style);
+            }
+            catch (Exception ex)
+            {
+                // An edge-buffer failure must not discard a good surface or start a per-frame rebuild
+                // loop (verifier 2026-09-14): drop whatever edge state got partially built and continue,
+                // so _rebuiltForVersion below still commits and the surface keeps rendering.
+                foreach (var set in _edgeBuffers)
+                {
+                    Dispose(set.Vertices);
+                    Dispose(set.Indices);
+                }
+
+                _edgeBuffers.Clear();
+                Dispose(_edgeEffect);
+                Dispose(_edgeVertexFormat);
+                _edgeEffect = null;
+                _edgeVertexFormat = null;
+
+                if (version != _lastEdgeFailureVersion)
+                {
+                    _lastEdgeFailureVersion = version;
+                    ShimLog.Error(
+                        string.Format(
+                            CultureInfo.InvariantCulture,
+                            "preview overlay: edge rebuild failed for mesh version {0}; drawing the surface without edges.",
+                            version),
+                        ex);
+                }
+            }
+
             _rebuiltForVersion = version;
             _styleDirty = false;
 
             ShimLog.Debug(string.Format(
                 CultureInfo.InvariantCulture,
-                "preview overlay: built {0} buffer set(s) for mesh version {1} ({2} triangles, mode={3}).",
+                "preview overlay: built {0} surface + {1} edge buffer set(s) for mesh version {2} ({3} triangles, mode={4}).",
                 _buffers.Count,
+                _edgeBuffers.Count,
                 version,
                 mesh.TriangleCount,
                 mesh.OverlayMode));
@@ -542,6 +663,103 @@ namespace RvtDevHarness.Shim
             {
                 _loggedStyleKey = styleKey;
                 ShimLog.Info("preview overlay style: " + _styleStamp);
+            }
+        }
+
+        /// <summary>
+        /// Builds the <c>PrimitiveType.LineList</c> buffers for the mesh's unique triangle edges. Caller
+        /// must hold <see cref="_lock"/> and must already have dropped the previous buffers.
+        ///
+        /// The edge buffer is ALWAYS position-only with its own <c>EffectInstance</c>, independently of
+        /// what the surface format is — RevitLookup does the same
+        /// (<c>...\Core\Visualization\BoundingBoxVisualizationServer.cs</c> <c>UpdateEffects</c> gives
+        /// <c>_edgeBuffer</c> its own effect with only <c>SetColor</c>), and a line has no normal or
+        /// vertex colour to carry anyway.
+        /// </summary>
+        private void RebuildEdges(PreviewMesh mesh, long version, PreviewOverlayStyle style)
+        {
+            Dispose(_edgeEffect);
+            _edgeEffect = null;
+            Dispose(_edgeVertexFormat);
+            _edgeVertexFormat = null;
+
+            if (!style.Edges)
+            {
+                return;
+            }
+
+            var edges = PreviewEdgeExtractor.Extract(mesh.Positions, mesh.Indices, out var truncated);
+            if (truncated)
+            {
+                // Once per mesh version: a dense mesh must not print this on every rebuild.
+                if (version != _edgeTruncatedVersion)
+                {
+                    _edgeTruncatedVersion = version;
+                    ShimLog.Info(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "preview overlay: mesh version {0} has more than {1} unique edges; drawing the surface without edges.",
+                        version,
+                        PreviewEdgeExtractor.MaxEdges));
+                }
+
+                return;
+            }
+
+            if (edges.Length < 2)
+            {
+                return;
+            }
+
+            _edgeVertexFormat = new VertexFormat(VertexFormatBits.Position);
+            var edgeEffect = new EffectInstance(VertexFormatBits.Position);
+            edgeEffect.SetColor(new Color((byte)style.EdgeRed, (byte)style.EdgeGreen, (byte)style.EdgeBlue));
+
+            // RevitLookup's edge effects get SetColor only; guarding SetTransparency keeps the recipe
+            // identical to that at the default (fully opaque) edge transparency.
+            if (style.EdgeTransparency > 0)
+            {
+                edgeEffect.SetTransparency(style.EdgeTransparency);
+            }
+
+            _edgeEffect = edgeEffect;
+
+            var floatsPerVertex = VertexPosition.GetSizeInFloats();
+            var shortsPerLine = IndexLine.GetSizeInShortInts();
+
+            foreach (var chunk in PreviewEdgeExtractor.Chunk(mesh.Positions, edges, MaxVerticesPerChunk))
+            {
+                var vertexCount = chunk.Positions.Length / 3;
+                var lineCount = chunk.Indices.Length / 2;
+                if (vertexCount == 0 || lineCount == 0)
+                {
+                    continue;
+                }
+
+                var vertexBuffer = new VertexBuffer(vertexCount * floatsPerVertex);
+                vertexBuffer.Map(vertexCount * floatsPerVertex);
+                var vertexStream = vertexBuffer.GetVertexStreamPosition();
+                for (var v = 0; v < vertexCount; v++)
+                {
+                    var i = v * 3;
+                    vertexStream.AddVertex(new VertexPosition(
+                        new XYZ(chunk.Positions[i], chunk.Positions[i + 1], chunk.Positions[i + 2])));
+                }
+
+                vertexBuffer.Unmap();
+
+                var indexCount = lineCount * shortsPerLine;
+                var indexBuffer = new IndexBuffer(indexCount);
+                indexBuffer.Map(indexCount);
+                var indexStream = indexBuffer.GetIndexStreamLine();
+                for (var l = 0; l < lineCount; l++)
+                {
+                    var i = l * 2;
+                    indexStream.AddLine(new IndexLine(chunk.Indices[i], chunk.Indices[i + 1]));
+                }
+
+                indexBuffer.Unmap();
+
+                _edgeBuffers.Add(new BufferSet(vertexBuffer, vertexCount, indexBuffer, indexCount, lineCount));
             }
         }
 
@@ -580,6 +798,14 @@ namespace RvtDevHarness.Shim
             }
 
             _buffers.Clear();
+
+            foreach (var set in _edgeBuffers)
+            {
+                Dispose(set.Vertices);
+                Dispose(set.Indices);
+            }
+
+            _edgeBuffers.Clear();
         }
 
         // unverified: whether VertexBuffer/IndexBuffer/VertexFormat/EffectInstance implement IDisposable.
@@ -720,13 +946,13 @@ namespace RvtDevHarness.Shim
 
         private sealed class BufferSet
         {
-            public BufferSet(VertexBuffer vertices, int vertexCount, IndexBuffer indices, int indexCount, int triangleCount)
+            public BufferSet(VertexBuffer vertices, int vertexCount, IndexBuffer indices, int indexCount, int primitiveCount)
             {
                 Vertices = vertices;
                 VertexCount = vertexCount;
                 Indices = indices;
                 IndexCount = indexCount;
-                TriangleCount = triangleCount;
+                PrimitiveCount = primitiveCount;
             }
 
             public VertexBuffer Vertices { get; }
@@ -737,7 +963,8 @@ namespace RvtDevHarness.Shim
 
             public int IndexCount { get; }
 
-            public int TriangleCount { get; }
+            /// <summary>Triangles for a surface buffer, line segments for an edge buffer.</summary>
+            public int PrimitiveCount { get; }
         }
     }
 

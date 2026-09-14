@@ -170,6 +170,12 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStyle.cs">
       <Link>Linked\PreviewOverlayStyle.cs</Link>
     </Compile>
+    <!-- And again for the edge extractor: turning a triangle list into unique undirected lines is pure
+         arithmetic with no Revit type in sight, so the dedupe, the index-range guard and the cap are
+         dogfooded from net8 rather than only being observable in a live Revit frame. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewEdgeExtractor.cs">
+      <Link>Linked\PreviewEdgeExtractor.cs</Link>
+    </Compile>
     <!-- Same split again for the change-preview options bar: PreviewOptionsBar.cs is pure WPF against
          Revit's own ribbon visual tree and cannot be linked, but every decision a human sees (does the bar
          appear, does it offer cycling, what does the caption claim) lives in this Revit-free, WPF-free
