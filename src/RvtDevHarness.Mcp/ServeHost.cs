@@ -49,7 +49,11 @@ namespace RvtDevHarness.Mcp
             var builder = WebApplication.CreateBuilder(new string[0]);
 
             builder.Configuration["AllowedHosts"] = "127.0.0.1;localhost";
-            builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, port));
+            builder.WebHost.ConfigureKestrel(k =>
+            {
+                k.Listen(IPAddress.Loopback, port);
+                k.Limits.MaxRequestBodySize = 1024 * 1024; // 1 MiB
+            });
 
             // Logging goes to stderr only: the shim's launcher reads nothing from stdout, and a future stdio
             // bridge needs stdout kept clean for the MCP framing. The shim forwards every stderr line it reads
@@ -67,7 +71,7 @@ namespace RvtDevHarness.Mcp
             builder.Services.PostConfigure<HostFilteringOptions>(o =>
             {
                 o.AllowedHosts = new[] { "127.0.0.1", "localhost" };
-                o.AllowEmptyHosts = true;
+                o.AllowEmptyHosts = false;
             });
 
             builder.Services.AddSingleton(runner);
@@ -91,16 +95,52 @@ namespace RvtDevHarness.Mcp
 
             var app = builder.Build();
 
+            // Host-port check: AllowedHosts entries are name-only (port excluded), so the host-filtering
+            // middleware above cannot enforce the port. Learn the bound port from the live connection, not
+            // the `port` local, since portOverride: 0 leaves `port` at 0 in tests.
+            app.Use(async (context, next) =>
+            {
+                var hostPort = context.Request.Host.Port;
+                if (hostPort is null || hostPort.Value != context.Connection.LocalPort)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync("Bad Request: Host port mismatch.");
+                    return;
+                }
+
+                await next(context);
+            });
+
             // DNS-rebinding defence for browser-hosted clients: a cross-origin page can reach loopback, so
-            // refuse any request carrying an Origin that is not itself loopback.
+            // refuse any request carrying an Origin header at all.
             app.Use(async (context, next) =>
             {
                 var origin = context.Request.Headers["Origin"].ToString();
-                if (!string.IsNullOrEmpty(origin) && !IsLoopbackOrigin(origin))
+                if (!string.IsNullOrEmpty(origin))
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     await context.Response.WriteAsync("Forbidden: cross-origin request.");
                     return;
+                }
+
+                await next(context);
+            });
+
+            // POST /mcp must be JSON: reject anything else with 415 before it reaches the MCP handler.
+            // Segment-prefix match, not path equality: routing also sends /mcp/ and /MCP/ to MapMcp("/mcp"),
+            // and the SDK's own check accepts any +json media type, so an equality test is bypassable.
+            app.Use(async (context, next) =>
+            {
+                if (HttpMethods.IsPost(context.Request.Method) &&
+                    context.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
+                {
+                    var mediaType = context.Request.ContentType?.Split(';')[0].Trim();
+                    if (!string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
+                        await context.Response.WriteAsync("Unsupported Media Type: application/json required.");
+                        return;
+                    }
                 }
 
                 await next(context);
@@ -111,9 +151,6 @@ namespace RvtDevHarness.Mcp
             app.MapGet("/healthz", () => Results.Json(new
             {
                 ok = true,
-                pid = Environment.ProcessId,
-                revitPid = options.RevitPid,
-                port,
             }));
 
             return app;
@@ -138,22 +175,6 @@ namespace RvtDevHarness.Mcp
                 Console.Error.WriteLine($"rvtharness MCP server failed to start on 127.0.0.1:{options.Port}: {ex.Message}");
                 return 1;
             }
-        }
-
-        private static bool IsLoopbackOrigin(string origin)
-        {
-            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri))
-            {
-                return false;
-            }
-
-            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            return string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>The version both transports report in <c>serverInfo</c>.</summary>
