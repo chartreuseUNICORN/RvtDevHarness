@@ -342,16 +342,16 @@
     "semantic_hash": "7f5941caa910986f023582b7c6f34ce4"
   },
   "src/RvtDevHarness.Mcp/BridgeOptions.cs": {
-    "mtime": 1789400720.9061782,
-    "seen": 1793985791.7920249,
-    "ast_hash": "df3b3b2a3373510dd9e8d6f5aa370223",
-    "semantic_hash": "df3b3b2a3373510dd9e8d6f5aa370223"
+    "mtime": 1793991716.4786253,
+    "seen": 1793994743.0190635,
+    "ast_hash": "e2f7247f0077216503fd6e755db90da0",
+    "semantic_hash": ""
   },
   "src/RvtDevHarness.Mcp/CliToolRunner.cs": {
-    "mtime": 1793981880.5757914,
-    "seen": 1793985791.792026,
-    "ast_hash": "ee2fa40588bb15b04b973e5bb40b5214",
-    "semantic_hash": "ee2fa40588bb15b04b973e5bb40b5214"
+    "mtime": 1793994247.6085992,
+    "seen": 1793994743.019066,
+    "ast_hash": "5e1e543960284afa5393d114abe04f37",
+    "semantic_hash": ""
   },
   "src/RvtDevHarness.Mcp/HarnessResources.cs": {
     "mtime": 1789400720.907691,
@@ -366,9 +366,9 @@
     "semantic_hash": ""
   },
   "src/RvtDevHarness.Mcp/HarnessTools.cs": {
-    "mtime": 1793987865.73674,
-    "seen": 1793988395.9408221,
-    "ast_hash": "868f60a9ff4f94bc7788f9bb208202e9",
+    "mtime": 1793992943.8778522,
+    "seen": 1793994743.0190785,
+    "ast_hash": "1a25e24ab15c3a4fc8c9ec047a2fb682",
     "semantic_hash": ""
   },
   "src/RvtDevHarness.Mcp/IUpstream.cs": {
@@ -408,9 +408,9 @@
     "semantic_hash": "8112b86f8737359f970caca7fde214b4"
   },
   "src/RvtDevHarness.Mcp/ServeHost.cs": {
-    "mtime": 1793986197.5891118,
-    "seen": 1793988395.9408376,
-    "ast_hash": "f23881f6266ba598d62584bf0b0ec3a9",
+    "mtime": 1793994252.8266869,
+    "seen": 1793994743.0191047,
+    "ast_hash": "1cbef89aadea41f984b0993ddc0eb91c",
     "semantic_hash": ""
   },
   "src/RvtDevHarness.Mcp/ServeOptions.cs": {
@@ -426,10 +426,10 @@
     "semantic_hash": "46382d683c1d888c1a2643d908b84759"
   },
   "src/RvtDevHarness.Mcp/StaticCatalog.cs": {
-    "mtime": 1789400720.9122233,
-    "seen": 1793985791.7920434,
-    "ast_hash": "33091b9fbe44b5b7e4ef6ce6ceaa9f02",
-    "semantic_hash": "33091b9fbe44b5b7e4ef6ce6ceaa9f02"
+    "mtime": 1793994257.7101693,
+    "seen": 1793994743.0191116,
+    "ast_hash": "2649fa64229ffbdec543f5dd65d5656b",
+    "semantic_hash": ""
   },
   "src/RvtDevHarness.Mcp/StdioHost.cs": {
     "mtime": 1789400720.913231,
@@ -876,9 +876,9 @@
     "semantic_hash": "2e4f39011eafd048789bdfe4dc1e6cab"
   },
   "tests/RvtDevHarness.Tests.Unit/BridgeRelayIntegrationTests.cs": {
-    "mtime": 1793985987.3816345,
-    "seen": 1793988395.9409828,
-    "ast_hash": "6dfc70a4077dcd2b543162d685d7a45f",
+    "mtime": 1793994265.7746048,
+    "seen": 1793994743.019302,
+    "ast_hash": "325ac458a5af1810c5e94f9595b58400",
     "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/BuildCommandTests.cs": {
@@ -894,10 +894,10 @@
     "semantic_hash": "ccbdfacb3087161caffe98d733030dd9"
   },
   "tests/RvtDevHarness.Tests.Unit/CliToolRunnerTests.cs": {
-    "mtime": 1789400720.9455097,
-    "seen": 1793985791.7921546,
-    "ast_hash": "a029cf562573bdd2272d7be4d16f2bb3",
-    "semantic_hash": "a029cf562573bdd2272d7be4d16f2bb3"
+    "mtime": 1793994302.6239815,
+    "seen": 1793994743.0193079,
+    "ast_hash": "d6d5da788021eb1cbab99b444a25a2bb",
+    "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/ConfigCommandTests.cs": {
     "mtime": 1784852535.2047038,
@@ -954,10 +954,10 @@
     "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/HarnessToolsPreviewTests.cs": {
-    "mtime": 1793981880.6543205,
-    "seen": 1793985791.792168,
-    "ast_hash": "58a7a612ad03d6b654ac488ec304c6e3",
-    "semantic_hash": "58a7a612ad03d6b654ac488ec304c6e3"
+    "mtime": 1793994265.831224,
+    "seen": 1793994743.019329,
+    "ast_hash": "743f7c2b62567f668972b6179f6bf8fc",
+    "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/HotReloadConfigTests.cs": {
     "mtime": 1789400720.9500647,
@@ -1164,9 +1164,9 @@
     "semantic_hash": "5bcdeab11fd033017342b8590fde8280"
   },
   "tests/RvtDevHarness.Tests.Unit/ServeHostIntegrationTests.cs": {
-    "mtime": 1793986217.7879221,
-    "seen": 1793988395.941075,
-    "ast_hash": "be5dbb66566666f6794b77c5d0673ef0",
+    "mtime": 1793994265.8590345,
+    "seen": 1793994743.0194023,
+    "ast_hash": "74165461e2e57ce89e536f76d0459249",
     "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/ServeOptionsTests.cs": {
@@ -1218,9 +1218,9 @@
     "semantic_hash": "180dc116d6c53af6f57453fd50baf4b5"
   },
   "tests/RvtDevHarness.Tests.Unit/StaticCatalogTests.cs": {
-    "mtime": 1793985964.2348123,
-    "seen": 1793988395.9410918,
-    "ast_hash": "b512b05cba8d5c1009d5c2f769ee7317",
+    "mtime": 1793992201.1114664,
+    "seen": 1793994743.0194197,
+    "ast_hash": "0350840df6bdbd4e905fbe2620b7d272",
     "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/StatusCommandTests.cs": {
@@ -1266,10 +1266,10 @@
     "semantic_hash": "2c5e7ed07cad99292eff70ccb23554bb"
   },
   ".claude/agents/project-manager.md": {
-    "mtime": 1793982636.5451987,
-    "seen": 1793985791.7922535,
-    "ast_hash": "1611895ec01c6abbea1e010e6bffa4d9",
-    "semantic_hash": "1611895ec01c6abbea1e010e6bffa4d9"
+    "mtime": 1793990068.420711,
+    "seen": 1793994743.019435,
+    "ast_hash": "08aa1423934b72a98281445e4aac1d32",
+    "semantic_hash": ""
   },
   ".claude/agents/researcher.md": {
     "mtime": 1793982636.715758,
@@ -1284,16 +1284,16 @@
     "semantic_hash": "0d1cd54055037bd39345221062d94233"
   },
   ".claude/skills/rvtharness/SKILL.md": {
-    "mtime": 1793981880.537401,
-    "seen": 1793985791.7922592,
-    "ast_hash": "4c31107795fa145666973653ac8abdee",
-    "semantic_hash": "4c31107795fa145666973653ac8abdee"
+    "mtime": 1793992294.2522435,
+    "seen": 1793994743.0194411,
+    "ast_hash": "c993f091cb82b0b5693a6e6472be4a83",
+    "semantic_hash": ""
   },
   ".claude/worklog/execution-strategy.md": {
-    "mtime": 1793984705.022706,
-    "seen": 1793985791.7922614,
-    "ast_hash": "9c079278a83add68032ab0dc27453b70",
-    "semantic_hash": "9c079278a83add68032ab0dc27453b70"
+    "mtime": 1793990068.3883667,
+    "seen": 1793994743.019455,
+    "ast_hash": "486f5ca34c5294eaa422f2e2f5059596",
+    "semantic_hash": ""
   },
   ".claude/worklog/research/RS-06-pyrevit-internals.md": {
     "mtime": 1793982911.247502,
@@ -1332,10 +1332,10 @@
     "semantic_hash": "188f88e1a32bfee0ed9a7540b38708c8"
   },
   "templates/README.md": {
-    "mtime": 1789400720.939462,
-    "seen": 1793985791.792272,
-    "ast_hash": "a2c2473ee34a47530a523d2511253cf9",
-    "semantic_hash": "a2c2473ee34a47530a523d2511253cf9"
+    "mtime": 1793991711.7510746,
+    "seen": 1793994743.0194888,
+    "ast_hash": "550e6a059394c0a3914b28562449e78f",
+    "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Revit/vendor/README.md": {
     "mtime": 1784865041.6738327,
@@ -1350,9 +1350,9 @@
     "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/HarnessToolsArgValidationTests.cs": {
-    "mtime": 1793987955.532386,
-    "seen": 1793988395.9410067,
-    "ast_hash": "fb14ecef87644704b12bbd7538ac8b68",
+    "mtime": 1793994265.8028896,
+    "seen": 1793994743.019327,
+    "ast_hash": "89842cda39a55fdf71054bd00229ab16",
     "semantic_hash": ""
   },
   "tests/RvtDevHarness.Tests.Unit/RepoPolicyTests.cs": {
@@ -1407,6 +1407,72 @@
     "mtime": 1793987940.9443216,
     "seen": 1793988395.9411328,
     "ast_hash": "245bcba340dd9254bd070fd9d4b21973",
+    "semantic_hash": ""
+  },
+  "src/RvtDevHarness.Mcp/HarnessToolResult.cs": {
+    "mtime": 1793992225.323296,
+    "seen": 1793994743.019075,
+    "ast_hash": "44686ed10d016e2529e99e18e0764da3",
+    "semantic_hash": ""
+  },
+  "src/RvtDevHarness.Mcp/McpAuditLog.cs": {
+    "mtime": 1793994217.222641,
+    "seen": 1793994743.0190842,
+    "ast_hash": "60ab837ef1fecfe96dae46a536484235",
+    "semantic_hash": ""
+  },
+  "tests/RvtDevHarness.Tests.Unit/McpAuditLogTests.cs": {
+    "mtime": 1793994138.7526493,
+    "seen": 1793994743.0193512,
+    "ast_hash": "c8a7d0356fa4ef0e11350738ea4eda90",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/audits/WP-0.3.md": {
+    "mtime": 1793992474.1764984,
+    "seen": 1793994743.0194497,
+    "ast_hash": "b81b286e6f6ae6d48494befb33fb5fd6",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/audits/WP-0.4.md": {
+    "mtime": 1793994684.8820825,
+    "seen": 1793994743.0194514,
+    "ast_hash": "df684285ac7ff183ebd94d56dfeecb18",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/audits/WP-0.5.md": {
+    "mtime": 1793992416.4709308,
+    "seen": 1793994743.0194533,
+    "ast_hash": "2c5a6af9235ccd3c29c3632a64721881",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/research/RS-01b-structured-content-and-annotations.md": {
+    "mtime": 1793991668.5348852,
+    "seen": 1793994743.0194588,
+    "ast_hash": "a8ba964eb1c123b004784ed108756d1c",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/wp/WP-0.3.md": {
+    "mtime": 1793992134.8488626,
+    "seen": 1793994743.019473,
+    "ast_hash": "287eb741dd0e41f7c1a816b3a2f6512e",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/wp/WP-0.4.md": {
+    "mtime": 1793994059.2865324,
+    "seen": 1793994743.0194747,
+    "ast_hash": "f3a69a90309c84954e00439375d871ea",
+    "semantic_hash": ""
+  },
+  ".claude/worklog/wp/WP-0.5.md": {
+    "mtime": 1793992257.9192038,
+    "seen": 1793994743.0194764,
+    "ast_hash": "9afa9cba27bd2d858416a20996821802",
+    "semantic_hash": ""
+  },
+  "docs/agent-loop-design.md": {
+    "mtime": 1793992322.3347163,
+    "seen": 1793994743.0194824,
+    "ast_hash": "74aaa69ad117e3247c17978d7d7125e3",
     "semantic_hash": ""
   }
 }
