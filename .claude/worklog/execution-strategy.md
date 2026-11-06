@@ -5,8 +5,7 @@ operating manual for executing it with the orchestrator → project-manager → 
 independent auditor on every work package, and a researcher ahead of every external-API touch. Agents read
 this file; keep it current.
 
-Status: strategy drafted 2026-11-06 on branch `feat/agent-loop-hardening` (off `main` at `a934530`). No code
-changed yet. Awaiting approval to start WP-0.1.
+Status (2026-11-06): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint (`docs\agent-loop-design.md` §3, rows H0.0–H0.7) is still pending; Phase 1 starts only on the user's instruction.
 
 ---
 
@@ -79,10 +78,7 @@ Corrections and decisions the review adds to the plan:
 Subagents never spawn agents. Every handoff passes through the orchestrator, which is the only party that sees
 all three reports for a WP.
 
-Agent registration: the four project agents under `.claude\agents\` are NOT available as agent types in the
-session that created them (2026-11-06: none appeared in the type list). If a role is absent from the session's
-agent-type list, dispatch `general-purpose` with `model` pinned to the role's model and the role file's body
-inlined into the brief; `security-executor` is a user-level type and is always available.
+Agent registration: the four project agents under `.claude\agents\` (auditor, project-manager, researcher, software-engineer) register as agent types once the session's type list is refreshed; in the session that created them they first appeared only after a later refresh (2026-11-06). If a role is absent from the current type list, dispatch `general-purpose` with `model` pinned to the role's model and the role file's body inlined into the brief; `security-executor` is a user-level type and is always available.
 
 Per-WP loop (one WP = one spec = one engineer = one audit):
 
@@ -160,6 +156,8 @@ the same letter. "Needs" = research sheets (§6) and prior WPs.
 Invariants to pin in briefs: the `allowedRepos` file path `%LOCALAPPDATA%\RvtDevHarness\mcp.json`; the `logs.file`
 enum values `shim | clef | cli`; the envelope keys `{exitCode, exitName, runId, ok, summary, data, truncated,
 stdoutTail, stdout, stderr}`; `runId` may be null until Phase 3.
+
+Phase 0 outcome (2026-11-06): all six WPs done and audited. Carry-forwards recorded in `docs\agent-loop-design.md` §4: from 0.3, the wire-level annotation test does not assert the tool count of eleven, stderr and flattened extras are uncapped, no `outputSchema` is advertised (needs a DTO that covers flattened extras; RS-01b), `Tail(s, 1)` on a surrogate pair returns empty; from 0.4, audit findings F2/F4/F6/F7/F8/F9 and re-audit notes R1/R2 (see `.claude\worklog\audits\WP-0.4.md`). Lesson for specs: write pwsh steps with `$env:LOCALAPPDATA`, never `%LOCALAPPDATA%`, which pwsh does not expand (WP-0.4 A2 step 9 led the engineer to report a present file as absent).
 
 **H0 checkpoint** (human): rebuild Mcp, `rvtharness install-mcp`, toggle the ribbon "MCP Server" button off/on.
 Verify with curl: bad Host → 400, any `Origin` → 403, `text/plain` → 415, >1 MiB → 413; Claude Code tools still

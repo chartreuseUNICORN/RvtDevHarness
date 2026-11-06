@@ -15,7 +15,7 @@ lands; for now it exists to hold the phase list and the H0 log]
 
 | Phase | Covers | Status |
 |---|---|---|
-| Phase 0 | MCP/CLI hardening (this phase: loopback auth checks, `allowedRepos`, removing the model-supplied `repo` argument) | in progress |
+| Phase 0 | MCP/CLI hardening (this phase: loopback auth checks, `allowedRepos`, removing the model-supplied `repo` argument) | code complete and audited (2026-11-06); H0 checkpoint open |
 | Phase 1 | The restart cycle | not started |
 | Phase 2 | pyRevit bridge | not started |
 | Phase 3 | Run ledger / streaming | not started |
@@ -63,3 +63,12 @@ lands; for now it exists to hold the phase list and the H0 log]
 - No `outputSchema` is advertised: a hand-built `CallToolResult` passes through the SDK untouched and
   `OutputSchemaType` would only advertise a schema nothing validates; wiring one needs a DTO that also
   covers the flattened per-tool extras (RS-01b).
+- `McpAuditLog` redacts only the positional snippet and the values after `-filter`, `--label`, `--transaction`, `--using`; the `run`/`reload-run`/`build` names, the `-project` value, `--revit-version` and the `--file` path (which contains the Windows user name) are logged in cleartext. Candidate: switch to an allow-list (WP-0.4 audit F2).
+- `argsHash` is an unsalted SHA-256 over `\0`-joined args and the redacted length is logged beside it, so a short snippet can be confirmed by guessing; `[]` and `[""]` collide, as do `["a\0b"]` and `["a","b"]` (WP-0.4 F4; prescribed by the spec, accepted).
+- `revit_preview_clear` is logged as `preview <len=7>`: the audit line does not say which preview operation ran; nothing leaks (WP-0.4 F6).
+- At the five-call boundary a refused sixth call's brief counter bump can cause a transient false exit 5 for a simultaneous caller; never admits more than five (WP-0.4 F7).
+- `CliToolRunner.InFlight` is public for tests only; the audit tests leave empty `%TEMP%` parent folders behind (WP-0.4 F8).
+- The four admitted waiters have no wait bound behind a hung command; a hung Revit request holds the queue until the CLI's own timeout fires (WP-0.4 F9).
+- `McpAuditLog`'s serializer options live in a static field initializer that runs before `Record`'s try block; a type-initialization failure (missing `System.Text.Json`) would throw through the never-throw contract. Not reachable with the shipped bin (WP-0.4 re-audit R2).
+- The guard test `Record_ToTempDir_NeverTouchesTheDefaultAuditDirectory` cannot catch another test using `CreateDefault()`; that is prevented by the required constructor parameter, not the test (WP-0.4 re-audit R1).
+- WP-0.3 envelope: stderr and flattened extras are not length-capped (only text content and `stdout` are); the wire-level annotation test does not assert that exactly eleven tools are listed; no `outputSchema` is advertised because the flattened extras have no DTO (RS-01b); `HarnessToolResult.Tail(s, 1)` on a string ending in a surrogate pair returns an empty string.

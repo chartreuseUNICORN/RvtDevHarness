@@ -379,3 +379,59 @@ amendment has landed in the tree (`HarnessTools.cs` is shared with it).
    `CliToolRunnerTests` → expected **1040**. Verification step 5's scoped diff lists FIVE paths (adds
    `HarnessTools.cs`); add step 7: `git diff -- src\RvtDevHarness.Mcp\HarnessTools.cs` shows only `toolName`
    additions and the two optional parameters (no attribute/description hunk).
+
+## 12. Amendment A2 (orchestrator, 2026-11-06, after audit F1/F3/F5)
+
+Audit `.claude\worklog\audits\WP-0.4.md` returned FAIL on F1: the 2-arg `CliToolRunner` constructor defaults
+to `McpAuditLog.CreateDefault()`, so every test that omits the third argument writes into the user's REAL
+`%LOCALAPPDATA%\RvtDevHarness\audit\mcp-yyyyMMdd.ndjson`. This amendment supersedes §5/§6/§9/A1 where they
+conflict. The orchestrator decided to make the parameter REQUIRED (not a silent no-op default) so that no
+future construction site can reach the real log by omission; the four test files outside the original file
+table JOIN the file table for the mechanical call-site edit only.
+
+1. **`CliToolRunner` constructor** (`src\RvtDevHarness.Mcp\CliToolRunner.cs:50-55`): the third parameter
+   becomes `McpAuditLog? auditLog` with NO default value. `null` means "no audit log" and is documented in
+   the `<param>` doc as "null disables auditing — only for tests and for hosts that register the runner
+   without ever invoking it (the static catalog)". Store as `private readonly McpAuditLog? _auditLog;` and
+   call `_auditLog?.Record(...)` at every existing `Record` site. The §A1 test
+   `Run_WithNoAuditLogArgument_DefaultsToCreateDefault` is DELETED (the 2-arg form no longer compiles).
+2. **Production sites pass it explicitly:**
+   - `src\RvtDevHarness.Mcp\ServeHost.cs:167` → `new CliToolRunner(CliToolRunner.CreateProductionEnvironment, options.Repo, McpAuditLog.CreateDefault())`.
+   - `src\RvtDevHarness.Mcp\StaticCatalog.cs:52` → `new CliToolRunner(CliToolRunner.CreateProductionEnvironment, null, auditLog: null)`
+     (the comment above it already says the runner is never invoked there; append "and it audits nothing").
+   No other line in either file changes.
+3. **Test call sites outside the original table** (mechanical: add a trailing `auditLog: null` argument, nothing
+   else): `tests\RvtDevHarness.Tests.Unit\BridgeRelayIntegrationTests.cs:105`,
+   `HarnessToolsArgValidationTests.cs:25`, `HarnessToolsPreviewTests.cs:59`, `ServeHostIntegrationTests.cs:55`.
+   In `CliToolRunnerTests.cs` every remaining `new CliToolRunner(Env, ...)` / `new CliToolRunner(_ => ..., null)`
+   gains `auditLog: null` EXCEPT where the test is about auditing, which already passes a temp-dir log.
+   `Run_WithSixConcurrentSlowCalls_AdmitsFiveAndRefusesTheSixth` passes `auditLog: null` (its sibling
+   `..._RecordsTheRefusalWithExitCodeFive` keeps its temp log).
+4. **F3 — readable placeholders.** `McpAuditLog.BuildLine` serialises with
+   `new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }`
+   (a single `private static readonly JsonSerializerOptions` field), so `<len=N>` is written literally rather
+   than as `<len=N>`. Engineer verifies the member name against the installed BCL (grep the
+   `System.Text.Encodings.Web` reference assembly or an existing repo usage) and quotes the verification in
+   the report; output must still be ONE physical line per record (existing escaping test stays green).
+5. **F5 — file-level redaction test.** Add `Record_WritesRedactedPlaceholders_NeverTheCleartext` to
+   `McpAuditLogTests`: `Record("revit_eval", ["eval", "SENTINEL_SNIPPET_7f3a", "--transaction", "SENTINEL_TX_9c1b"], 0, 1)`
+   into a temp dir; read the file text; assert it contains `"<len=20>"` and `"<len=14>"` literally (the lengths
+   of the two sentinels), does NOT contain either sentinel, and `JsonDocument.Parse` of the single line succeeds.
+   Red proof: this test fails against the current tree because of the `<` escaping (A2.4 turns it green) —
+   state the verbatim failure message in the report.
+6. **Real-log guard test.** Add `Record_ToTempDir_NeverTouchesTheDefaultAuditDirectory` to `McpAuditLogTests`:
+   compute the default path exactly as `CreateDefault` does (`LocalApplicationData\RvtDevHarness\audit`), record
+   `Directory.Exists` + file count + the length of today's `mcp-yyyyMMdd.ndjson` if present BEFORE, run one
+   `Record` against a temp-dir log, assert the three observations are unchanged AFTER. This reads the real
+   directory and never writes to it.
+7. **Totals.** 1040 − 1 (deleted A1 test) + 2 = **1041**. Verification step 5's scoped diff now lists ELEVEN paths
+   (the five from A1 plus `ServeHost.cs`, `StaticCatalog.cs`, and the four test files above; the
+   shim diff stays empty). Add verification step 8: `grep -rn "new CliToolRunner(" src tests` — every hit has
+   a third argument. Add step 9: BEFORE the first test run, note the line count of the real
+   `%LOCALAPPDATA%\RvtDevHarness\audit\mcp-20261106.ndjson` (read-only; `Get-Content ... | Measure-Object -Line`,
+   or "absent"); AFTER the full suite and the filtered run, re-read and quote both counts — they must be equal.
+   Do NOT delete, truncate or otherwise modify that file; the human decides what to do with it.
+8. **Carry-forward, not in this WP** (recorded in the audit as residuals): F2 allow-list redaction of
+   `-project`/`--file`/`--revit-version`; F4 unsalted hash + `\0`-join collisions; F6 `preview --clear` logged
+   as `preview <len=7>`; F7 transient false exit 5 at the boundary; F8 public `InFlight`, leftover `%TEMP%`
+   folders; F9 unbounded wait behind a hung command.
