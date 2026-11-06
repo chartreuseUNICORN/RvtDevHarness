@@ -1,0 +1,294 @@
+# Execution strategy — agent-loop hardening plan
+
+Plan under execution: `.claude\worklog\we-need-to-harden-adaptive-mist.md` (7 phases). This document is the
+operating manual for executing it with the orchestrator → project-manager → software-engineer chain, an
+independent auditor on every work package, and a researcher ahead of every external-API touch. Agents read
+this file; keep it current.
+
+Status: strategy drafted 2026-11-06 on branch `feat/agent-loop-hardening` (off `main` at `a934530`). No code
+changed yet. Awaiting approval to start WP-0.1.
+
+---
+
+## 1. Plan review — what the review found and what it changes
+
+Verified against the working tree (librarian pass, 17 claims, all TRUE):
+
+| Plan claim | Evidence |
+|---|---|
+| Shim HTTP checks only loopback | `src\RvtDevHarness.Shim\HttpServer.cs:214` |
+| `TransactionGate.Open()` / `SaveSyncGuard.Allow()` public static | `TransactionGate.cs:31`, `SaveSyncGuard.cs:35` |
+| Pipe has no ACL | `PipeServer.cs:92-97` (`PipeOptions.None`) |
+| MCP serve: `AllowEmptyHosts=true`, no bearer; Origin rejected only when non-loopback | `ServeHost.cs:70`, `:96-107` |
+| `harness_logs.file` is an arbitrary path | `HarnessTools.cs:371` |
+| 11 tools, zero annotations, every one takes `repo` | `HarnessTools.cs` |
+| MCP SDK 2.2.0 | `RvtDevHarness.Mcp.csproj:15` |
+| ContractVersion 2, wire `v` | `Messages.cs:16`, `:103` |
+| Exit codes 0-9, highest 9 (`CoreContractMismatch`) | `ExitCodes.cs` |
+| `RailSnapshot` captures GateOpen, SaveGuardActive, ReplayPermitPending; no epoch | `RailSnapshot.cs:83` |
+| `serve` child gets `--port --pid [--repo]` on argv, no env | `McpServerLauncher.cs:648-656` |
+| CoreRouter ops: run, query, eval, preview, preview-clear | `CoreRouter.cs:45-62` |
+| `testRunner` runs a `.ps1` under `-ExecutionPolicy Bypass` | `hotreload.json:36`, `Cli\Commands\TestCommand.cs:61` |
+| All 14 named test classes exist; no `tests\python`, no `pyrevit\` | `tests\RvtDevHarness.Tests.Unit\` |
+
+Corrections and decisions the review adds to the plan:
+
+1. **Delegation caveat is stale.** `security-executor`, `mech-executor`, `task-rabbit` exist at user level. This
+   strategy replaces them for this programme with four project roles (§2). The plan's "python" rows map to
+   `software-engineer` with the Python 2/3 rules in the brief.
+2. **Design doc location.** `C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md` DOES exist on this
+   machine (plan says it does not). Decision: the design and live-verification log for this programme go in
+   **`docs\agent-loop-design.md`** in-repo, following the `docs\change-preview-design.md` precedent; the user doc
+   gets a one-paragraph §21 pointer. Human to confirm at H0.
+3. **Phase 1 is split into 8 WPs** (§4) so every step builds green. Adding members to `IHarnessKernel`/`IHarnessCore`
+   is breaking for Core regardless of "additive" JSON, so the lockstep is inherent; the contract bump lands in
+   WP-1.1 and the live `reload-core` path is unusable from then until H1. All Phase 1 verification is unit-level
+   until the restart.
+4. **Spikes are classified** (§5): S10, S13, S14 need no Revit and run early as engineer throwaways in the
+   scratchpad; S1-S9, S11, S12 are bundled into human checkpoints.
+5. **`py_eval` needs Phase 3's `PyRouter` + CLI `py` verbs**, so checkpoint H2 (bridge live) sits after WP-3.3,
+   not at the end of Phase 2.
+6. **Removing the model-supplied `repo` (WP-0.2) changes the documented MCP surface** (`rvtharness` skill,
+   `.mcp.json`, `templates\README.md`). WP-0.5 updates them; `SKILL.md` is not test-protected, so the human checks
+   its frontmatter at H0.
+7. **Routing conflict, resolved in the user's favour.** CLAUDE.md sends gate/guard/HTTP work to
+   `security-executor` (opus/high); the requested pattern uses `software-engineer` (sonnet/high) everywhere.
+   Compensating control: every `[sec]` WP gets a **blocking** `auditor` pass (opus) with exhaustive abuse probes,
+   and the FIRST audit FAIL on a `[sec]` WP escalates the fix to `security-executor` instead of a second sonnet
+   attempt. `[mech]` WPs get two sonnet attempts before escalation.
+8. **pyRevit facts are now cited** in `research\RS-06-pyrevit-internals.md`: CLI syntax
+   `pyrevit extensions paths add <path>`, startup-script discovery, `execute_command_cls(...)` signature, the
+   Routes `eval`. Four items stay unverified (startup.py executor, reload pickup, `paths` removal verb, full
+   `EXEC_PARAMS` list) and are folded into spike 14 and RS-06b.
+9. **Branch state.** The session opened on `main` (the preview branch was merged as PR #3). Work happens on
+   per-phase branches (§7); nothing is committed without the user's say.
+
+---
+
+## 2. Roles and the dispatch chain
+
+| Role | Agent (`.claude\agents\`) | Model / effort | Gets | Returns |
+|---|---|---|---|---|
+| Orchestrator | this session (Fable) | — | the plan, this strategy | WP boundaries, spec acceptance, audit acceptance, commits, human checkpoints |
+| Researcher | `researcher` | haiku | a fixed question list + sources to pull | `research\RS-nn-<topic>.md`: quoted signatures with URL/`path:line` |
+| Project manager | `project-manager` | sonnet / low | WP id, plan items, file set, analog, fact sheets | `wp\WP-x.y.md` spec (10 fixed headings, ≤250 lines) |
+| Software engineer | `software-engineer` | sonnet / high | the spec path | code + verbatim build/test output |
+| Auditor | `auditor` | opus / medium, read-and-run | spec path, engineer report, diff range | PASS/FAIL + findings table, saved to `audits\WP-x.y.md` |
+| Escalation | `security-executor` (user-level) | opus / high | spec + audit findings | fix (only after a `[sec]` audit FAIL) |
+
+Subagents never spawn agents. Every handoff passes through the orchestrator, which is the only party that sees
+all three reports for a WP.
+
+Per-WP loop (one WP = one spec = one engineer = one audit):
+
+1. **Gap check.** If the WP's plan items name an external API not already quoted in a fact sheet, dispatch
+   `researcher` first (§6 lists the sheets). Never let the PM or engineer read raw sources.
+2. **Spec.** Dispatch `project-manager` with: WP id, plan item numbers, the file set from §4, the analog, the
+   fact sheet paths, sibling WPs running concurrently. Orchestrator reviews the spec against the tightness
+   checklist (§3). One rejection round allowed; then the orchestrator fixes the spec itself.
+3. **Build.** Dispatch `software-engineer` with the spec path. Orchestrator checks the report against the spec's
+   Done list before auditing (a visible miss goes straight back to the engineer, naming the gap).
+4. **Audit.** Dispatch `auditor` with spec path, engineer report, `git diff <base>..HEAD -- <files>`. Save the
+   report under `audits\`. PASS → accept. FAIL → re-dispatch the engineer (same agent via SendMessage keeps its
+   context) with the findings table; `[sec]` FAIL → `security-executor`. After two fix cycles, stop and report to
+   the human with the audit trail.
+5. **Accept.** Orchestrator marks the WP done in §4, records the audit, and commits only when the user asks
+   (suggested cadence: one commit per accepted WP, requested at phase end).
+6. **Phase end** → human checkpoint (§5), then the live-verification rows go into `docs\agent-loop-design.md`.
+
+Concurrency: at most 2 engineers at once, only on WPs the schedule marks as the same parallel group, with each
+brief naming the sibling's file set. Researchers and the PM may run alongside an engineer freely.
+
+---
+
+## 3. Tightness rules — what "tight and specific" means here
+
+A spec is accepted only if:
+
+- **Scope cap:** ≤ 6 files changed (tests included), ≤ ~400 diff lines, one build cluster (shim | Core | CLI |
+  Mcp | Python). Larger → the PM reports "needs splitting" and the orchestrator splits.
+- **File table is exhaustive**; nothing outside it may change. The auditor diffs against it.
+- **Signatures are spelled out** for every new or changed member; behaviour is numbered rules with error paths.
+- **Every external call is quoted** from a fact sheet or an existing repo usage (`path:line`), or marked
+  `UNVERIFIED` and listed under Research gaps (which blocks dispatch of the engineer until resolved).
+- **Tests name the red case** (what fails before the change) and the assertion.
+- **Verification is literal commands** with expected observations, drawn from the definition of done: both shim
+  TFMs (`-c "Debug R24"`, `"Debug R25"`), both Core TFMs, Mcp (`-c Debug`), CLI, `scripts\run-unit-tests.ps1`
+  green, `tests\RvtDevHarness.Tests.Revit` builds; Python WPs add `scripts\run-python-tests.ps1`.
+- **Rails quoted:** the CLAUDE.md "do not weaken" items the WP touches, verbatim, plus the threat-model row.
+- **Invariants shared with sibling WPs** are literal strings in both specs (token header name, file names, env
+  var, exit-code numbers, op names). The orchestrator writes these into the briefs; the PM copies them.
+
+Engineer reports are accepted only with verbatim test counts (`Failed: 0`) and the diff limited to the table.
+
+---
+
+## 4. Work-package schedule
+
+Tags: `[sec]` blocking audit + escalation rule; `[mech]` conformance audit. "Group" = may run concurrently with
+the same letter. "Needs" = research sheets (§6) and prior WPs.
+
+### Phase 0 — MCP/CLI hardening and tool contract (branch `feat/mcp-hardening`; no Revit restart)
+
+| WP | Tag | Plan items | Files (src\RvtDevHarness.Mcp unless noted) | Needs | Group |
+|---|---|---|---|---|---|
+| 0.1 | sec | P0-1 | `ServeHost.cs`; tests `ServeHostIntegrationTests.cs` | RS-02 | A |
+| 0.2a | sec | P0-2 (`repo`) | `HarnessTools.cs` (drop `repo`), `BridgeCore.cs` (overwrite/strip), `Program.cs` (allow-list check at start of `serve` and `stdio`, exit 7), new `RepoPolicy.cs`; tests `BridgeCoreTests`, new `RepoPolicyTests`. Split 2026-11-06: the single-WP spec hit 359 lines / 9 files. `RepoPath.cs` and `HarnessResources.cs` need no change. | — | A (disjoint from 0.1) |
+| 0.2b | sec | P0-2 (`file`, test args) | `HarnessTools.cs` (`HarnessLogs` enum `shim|clef|cli`, `HarnessTest` `filter`/`project`), `HarnessToolArgs.cs`, `scripts\run-unit-tests.ps1` (+ `TestCommand.cs` if token form changes); tests `HarnessToolArgsTests` | after 0.2a (same file) | B |
+| 0.3 | mech | P0-3, P0-4 | `HarnessTools.cs` (attributes), new `HarnessToolResult.cs`, `CliToolRunner.cs` (`ToCallToolResult`, 16 KB cap), `StaticCatalog.cs`; tests `StaticCatalogTests`, `CliToolRunnerTests` | RS-01; after 0.2 | B |
+| 0.4 | mech | P0-5 | `CliToolRunner.cs` (bounded queue → exit 5), new `McpAuditLog.cs`; tests `CliToolRunnerTests` | after 0.3 | C |
+| 0.5 | mech | — (review item 6) | `.claude\skills\rvtharness\SKILL.md`, `templates\README.md`, `.mcp.json` if `repo` wiring changes; new `docs\agent-loop-design.md` skeleton with the live-verification table | after 0.2 | B |
+
+Invariants to pin in briefs: the `allowedRepos` file path `%LOCALAPPDATA%\RvtDevHarness\mcp.json`; the `logs.file`
+enum values `shim | clef | cli`; the envelope keys `{exitCode, exitName, runId, ok, summary, data, truncated,
+stdoutTail, stdout, stderr}`; `runId` may be null until Phase 3.
+
+**H0 checkpoint** (human): rebuild Mcp, `rvtharness install-mcp`, toggle the ribbon "MCP Server" button off/on.
+Verify with curl: bad Host → 400, any `Origin` → 403, `text/plain` → 415, >1 MiB → 413; Claude Code tools still
+work; `SKILL.md` frontmatter still parses (`rvtharness skill`). Confirm the design-doc location decision.
+
+### Phase 1 — the single restart cycle (branch `feat/kernel-v3`)
+
+Pre-step **S10** (no Revit): engineer throwaway console under the scratchpad probing whether a second same-user
+`HttpListener` can register a longer prefix on the shim's port and intercept; researcher RS-04 first. Outcome
+fixes WP-1.2's design (bearer vs HMAC). Default if the probe is inconclusive: bearer + loopback + Host check,
+and record the question in the design doc's unverified register.
+
+| WP | Tag | Plan items | Files | Needs | Group |
+|---|---|---|---|---|---|
+| 1.1 | mech | P1-1 | Protocol: `Messages.cs` (v=2, ContractVersion=3, `runId`/`token` on `PipeRequest`, `runId` on responses, `CoreResultResponse`, `Ops.CorePrefix`), `ExitCodes.cs` (+`Unauthorized`=10, `PyHostUnavailable`=11), `HarnessContract.cs` (`IHarnessAppEventSink`, `SubscribeAppEvents`, `InvokePython`, `PythonHostIdentity`); Core `HarnessCore.cs` (contract 3, no-op sink); Shim `KernelServices.cs` (stub members that return `PyHostUnavailable`/no-op); tests `MessagesTests`, `JsonCodecTests` | — | solo |
+| 1.2 | sec | P1-2, P1-3, P1-4 | Shim: new `SessionSecret.cs`, `HttpRouting.cs`, `HttpServer.cs`, `PipeServer.cs`, `ShimApp.cs` (token lifecycle); tests `HttpRoutingTests`, new `SessionSecretTests` (ACL readback) | RS-03, S10; after 1.1 | D |
+| 1.4 | sec | P1-7, P1-11 | Shim: `TransactionGate.cs` (internal `Open`, epoch), `SaveSyncGuard.cs` (internal `Allow`), `RailSnapshot.cs` (epoch + permit), `ImplLoader.cs` (+ `LoaderNet48`/`LoaderAlc` if the name check lives there), `RvtDevHarness.Shim.csproj` (InternalsVisibleTo Tests.Revit); tests: the existing RailSnapshot/TransactionGate/ImplLoader test files | — ; after 1.1 | D (disjoint from 1.2) |
+| 1.3 | sec | P1-5, P1-10 | CLI `HttpTransport`, pipe client, `SessionLocator` (Mcp), `McpServerLauncher.cs` (shim, env var), `ServeHost.cs` (bearer), `McpClientUpstream.cs`; tests `HttpTransportTests`, `PipeClientTests`, `SessionLocatorTests`, `McpServerLauncherTests`, `ServeHostIntegrationTests` | after 1.2 | E |
+| 1.7 | mech | P1-9 | Shim `ShimLog.cs` (`RunScope`, CLEF `HarnessRun`/`ReqId`), `HarnessEventHandler.cs`, `RequestDispatcher.cs`; tests `ShimLogTests` | after 1.1 | E (disjoint from 1.3) |
+| 1.8 | mech | P1-1 (route) | Shim `HttpRouting.cs` (`POST /core/{name}`, `^[a-z0-9.-]{1,64}$`), `RequestDispatcher.cs`; Core `CoreRouter.cs` (`core.*` → `CoreResultResponse`); tests `HttpRoutingTests`, CoreRouter tests | after 1.2, 1.7 | F |
+| 1.5 | sec | P1-6, P1-12 | Shim: new `PythonBridge.cs`, `PythonHostRegistry.cs`, `PySandbox.cs` + Revit-free `PySandboxDecision.cs`, `KernelServices.cs` (`InvokePython`), `HarnessEventHandler.cs` (work item); tests new `PythonBridgeTests`, `PythonHostRegistryTests`, `PySandboxDecisionTests` (link-compiled) | RS-05; after 1.4, 1.7 | F (disjoint from 1.8 except `HarnessEventHandler` → run 1.8 first) |
+| 1.6 | sec | P1-8 | Shim: new `AppEventRelay.cs`, `KernelServices.cs`, `CoreHost.cs`, `CoreHostLogic.cs`, `ShimApp.cs`; Core `HarnessCore.cs` (sink forward); tests `CoreHostLogicTests` | RS-05; after 1.5 | solo |
+
+Invariants to pin: header `X-RvtHarness-Token`; token file `sessions\<pid>.token` under the existing session
+dir; env var `RVTHARNESS_TOKEN`; exit codes 10/11 as above; `Ops.CorePrefix = "core."`; the epoch is a
+monotonically increasing `long` on `TransactionGate`.
+
+Phase-1 definition of done before H1: all of §3's commands green on the branch; `rvtharness install-shim`
+refused while Revit is open is still intact; `templates\` consumers still build.
+
+**H1 checkpoint** (human): close Revit → agent runs `install-shim`, `install-mcp`, redeploys the CLI → human
+starts Revit, approves the security dialog. Live verification 1 (401/403/415 on `/core/...`, serve 401 without
+bearer); spikes S1 (identity/IsLive), S2 (C# reflection tamper via `revit_eval` → SECURITY + revert), S10 live
+readback of the pipe ACL. Rows go into `docs\agent-loop-design.md`.
+
+### Phase 2 — pyRevit bridge extension (branch `feat/pyrevit-bridge`; pyRevit Reload only)
+
+Pre-steps: RS-07 (IronPython 2.7/3.4/CPython compatibility: `settrace`, `f_locals`, `exec`, `importlib`,
+`clr.AddReference` on net48 vs ALC); RS-06b (the four unverified pyRevit items); **S14** (no Revit: run the CLI
+path command on this machine, inspect the config it writes, keep the Reload question for H2).
+
+| WP | Tag | Plan items | Files | Needs | Group |
+|---|---|---|---|---|---|
+| 2.1 | mech | P2-2 | CLI: new `InstallPyrevitCommand.cs` (+uninstall), `Program.cs` wiring, `StatusCommand` shows host identity; tests for the command | RS-06, S14; after 1.1 | G |
+| 2.2 | sec-reviewed | P2-1, P2-3, P2-4, P2-5, P2-7 | new `pyrevit\RvtDevHarness.extension\startup.py`, `lib\rvtharness_py\{__init__,pyhost,runlog,integrity}.py`; new `tests\python\` with a `clr`/`PythonBridge` fake; new `scripts\run-python-tests.ps1` | RS-06, RS-07 | G (disjoint tree) |
+| 2.3a | mech | P2-6 | `lib\rvtharness_py\{evaluate,serialize}.py`; tests | after 2.2 | H |
+| 2.3b | sec | P2-6 (preflight) | CLI `SnippetPreflight.cs` on Python source; tests `SnippetPreflightTests` | — | H (disjoint) |
+
+Python brief rules (plan P2-8) go verbatim into every Python WP brief: no `StringIO`/`unicode`/`basestring`/
+`iteritems`/py2 `except` syntax; `__func__`/`__globals__`/`__self__`; decode before `json.loads`; `exec(code, ns)`.
+
+### Phase 3 — run ledger, streaming, `py_*` tools (branch `feat/run-ledger`; MCP toggle + `reload-core`)
+
+Pre-step **S13** (no Revit): engineer throwaway test in `ServeHostIntegrationTests` style checking that stateless
+Streamable HTTP delivers mid-call progress; if not, WP-3.4 sets `Stateless=false`.
+
+| WP | Tag | Plan items | Files | Needs | Group |
+|---|---|---|---|---|---|
+| 3.1 | mech | P3-1 | CLI new `Runs\RunId.cs`, `Runs\RunLedger.cs`, `--json` runId; tests `RunLedgerTests` | — | I |
+| 3.3 | mech (audited) | P3-4 | Core new `PyRouter.cs` (+ ledger writers for `events.ndjson`/`result.json`); CLI new `PyCommand.cs` verbs; tests `PyRouterTests` (link-compiled) | after 1.5, 1.8, 3.1 | I (disjoint) |
+| 3.2 | mech | P3-2, P3-3 | CLI new `WatchCommand.cs`, `RunsCommand.cs`, `logs --run/--follow`; tests `WatchCommandTests` on fixtures | after 3.1 | J |
+| 3.4 | mech | P3-5 | Mcp `CliToolRunner.cs` (progress/log/ledger fan-out, `detach`), new `RunTools.cs`, `PyTools.cs`, resource `rvtharness://runs/{runId}`, `ServeHost.cs`/`StaticCatalog.cs` registration; tests `RunToolsTests`, `StaticCatalogTests` | RS-01, S13; after 3.1, 3.3 | J (disjoint) |
+| 3.5 | sec | P3-6 | Mcp `IUpstream.cs`, `McpClientUpstream.cs`, `BridgeCore.cs`; tests `BridgeCoreTests` | after 3.4 | solo |
+| 3.6 | mech | P3-7 | new `templates\hooks\user-prompt-submit.*`, `templates\README.md` | after 3.2 | with 3.5 |
+
+**H2 checkpoint** (after 3.3; human): `install-pyrevit`, pyRevit Reload; `status` shows the host; live
+verification 2 and 3 (bridge unloaded → `PyHostUnavailable`; gate behaviour on `py_eval`; tamper snippet);
+spikes S3, S2 (Python reflection), S12 (`settrace`/`f_locals`), S11 (forms stub reachability).
+
+**H3 checkpoint** (end of Phase 3): live verification 5 (detach, `watch` under Monitor, `run_wait`).
+
+### Phases 4–7 — parallel streams after H3 (specs commissioned when reached)
+
+| Stream | Branch | WPs (outline) | Needs |
+|---|---|---|---|
+| Python loop | `feat/py-devloop` | 4.1 `reloader.py`; 4.2 `testing.py` `RevitTestCase`; 4.3 `py_test` target/source/select; 4.4 fixtures capture/verify/apply; 4.5 `trace.py` + `repro.py`; 4.6 `templates\README.md` pyRevit section | RS-05 (TransactionGroup nesting, FailuresProcessing), S12, S4-S6 at H3 |
+| Headless | same branch, after 4.2 | 5.1 `headless\{bundle,builtins,formsstub,outputrec}.py`; 5.2 `dialogs.py`; 5.3 `py_run_command` emulated/native + timing | RS-06b (`EXEC_PARAMS`), S7, S11 |
+| Liminal KG | `feat/liminal-graph` | 6.1 machine/repo config; 6.2 `SchemaGraphBuilder` stepwise on Idling + `DocKey` + `GraphWriter`; 6.3 `core.graph.*`/`core.inspect`; 6.4 `tools\liminal\extract.py` (L2); 6.5 `graph join`; 6.6 L3 `RunGraphBuilder`; 6.7 CLI/MCP surfaces + SessionStart hook template | RS-08 (2024/2025/2026 member check), 1.6 relay, S8, S9 |
+| API KG | `feat/api-graph` | 7.1 `ApiGraphBuilder` (MetadataLoadContext); 7.2 `api_shape/member/path`; 7.3 `api_verify`; 7.4 fakes export + `LIB\fakes\`; 7.5 pyRevit layer | RS-09; Revit closed is fine |
+
+Concurrency rule holds: two engineers max, disjoint trees (`pyrevit\` vs `src\RvtDevHarness.Core\LiminalGraph\`
+vs `src\RvtDevHarness.Cli\ApiGraph\`). **H4**: live verification 6, 7, 8.
+
+---
+
+## 5. Human checkpoints and spike mapping
+
+| Checkpoint | Human does | Agent verifies live | Spikes |
+|---|---|---|---|
+| H0 (after Phase 0) | toggle "MCP Server"; confirm design-doc location | curl refusals; tools work; SKILL frontmatter | — |
+| H1 (after Phase 1) | close Revit; start Revit after reinstall; approve dialog | live verification 1 | S1, S2 (C#), S10 readback |
+| H2 (after WP-3.3) | pyRevit Reload after `install-pyrevit` | live verification 2, 3 | S3, S2 (Python), S11, S12 |
+| H3 (after Phase 3) | none beyond watching | live verification 4, 5 | S4, S5, S6, S7 |
+| H4 (after 4–7) | open a large workshared model | live verification 6, 7, 8 | S8, S9 |
+
+No-Revit spikes, run before their dependent WP: S10 (before 1.2), S13 (before 3.4), S14 (before 2.1).
+Live probes before Phase 2 use `revit_query`/`revit_eval` with the gate closed (QuerySandbox rolls back);
+after H2 they use `py_eval` with `tx:"rollback"`. The agent never launches, kills or reinstalls over a live Revit.
+
+---
+
+## 6. Research sheets (researcher: haiku), commissioned before the WP that needs them
+
+| Sheet | Questions | Blocks |
+|---|---|---|
+| RS-01 MCP C# SDK 2.2.0 | `McpServerToolAttribute` properties (`ReadOnly`, `Destructive`, `Idempotent`, `OpenWorld`, `UseStructuredContent`, `OutputSchemaType`?), `ResourceLinkBlock`, `IProgress<ProgressNotificationValue>`, logging notifications, `Stateless` option, Tasks support | 0.3, 3.4 |
+| RS-02 ASP.NET Core host filtering / Kestrel | `HostFilteringOptions.AllowEmptyHosts/AllowedHosts`, `MaxRequestBodySize`, 415/413 handling, request-body limits per endpoint | 0.1 |
+| RS-03 .NET secrets/ACL on both TFMs | `RandomNumberGenerator` fill, constant-time compare (`CryptographicOperations.FixedTimeEquals` is net8-only → net48 hand-rolled), `FileSecurity`/`File.SetAccessControl` on net48 vs `FileSystemAclExtensions` on net8, `NamedPipeServerStream(..., PipeSecurity)` net48 vs `NamedPipeServerStreamAcl.Create` net8 (`System.IO.Pipes.AccessControl`, in-box?) | 1.2 |
+| RS-04 http.sys prefix precedence | longest-match routing, urlacl requirements for `127.0.0.1:<port>` by a non-admin, same-port co-registration | S10, 1.2 |
+| RS-05 Revit API (2024/2025, via the `revit-api` skill) | `TransactionGroup` Start/Assimilate/RollBack/nesting, `DocumentChangedEventArgs` members, `DocumentOpened/Closing`, `Idling`, `OpenDocumentFile`, `Document.Close(bool)`, `DialogBoxShowing`/`OverrideResult`, `FailuresProcessing` | 1.5, 1.6, 4.x, 5.x |
+| RS-06 pyRevit internals | **done** (`research\RS-06-pyrevit-internals.md`); RS-06b for its four unverified items | 2.x, 5.x |
+| RS-07 IronPython 2.7 / 3.4 / CPython | `sys.settrace`, `f_locals`, `exec`, `importlib.invalidate_caches`, `linecache`, `clr.AddReference` resolution on net48 vs ALC, bytes/str rules | 2.2, 4.1, 4.5 |
+| RS-08 Revit API for L1 | `ParameterBindings.ForwardIterator`, `Definition.GetDataType`, `InternalDefinition.BuiltInParameter`, `ExternalDefinition.GUID`, `FilteredWorksetCollector`, link/cloud path members, per version | 6.2 |
+| RS-09 MetadataLoadContext | package, resolver setup for net48 reference assemblies from a net8 host, XML doc pairing | 7.1 |
+
+---
+
+## 7. Branches, commits, PRs
+
+- Per-phase branches off `main`, each PR'd after its checkpoint, matching the repo's history (PR #1 MCP, PR #3
+  preview): `feat/mcp-hardening` (Phase 0 + this strategy and the agent definitions), `feat/kernel-v3`,
+  `feat/pyrevit-bridge`, `feat/run-ledger`, then the four stream branches.
+- The current branch `feat/agent-loop-hardening` holds only the strategy, the four agents and RS-06; it becomes
+  `feat/mcp-hardening` when WP-0.1 starts (rename, no new branch).
+- Commits only on the user's instruction. Proposed cadence: one commit per accepted WP, message
+  `WP-x.y: <objective>`, with the audit verdict in the body. PR bodies via the `pr` skill.
+- Never on `main`. Worktrees only when `git status` is clean (user rule).
+
+---
+
+## 8. Budget (rough, per WP, tokens)
+
+| Role | Typical | Notes |
+|---|---|---|
+| researcher (haiku) | 60–80k | one sheet; RS-06 cost 72k |
+| project-manager (sonnet/low) | 60–120k | reads the WP's files once |
+| software-engineer (sonnet/high) | 150–400k | builds dominate; Phase 1 WPs at the top of the range |
+| auditor (opus/medium) | 100–250k | `[sec]` at the top of the range |
+
+Phases 0–3: 23 WPs + 3 spikes; Phases 4–7: ~20 WPs. Orchestrator context stays small because every report is
+a file under `wp\`, `audits\` or `research\`.
+
+---
+
+## 9. First actions on approval
+
+1. Researchers RS-01 and RS-02 in parallel (no dependencies).
+2. PM specs for WP-0.1 and WP-0.2 (group A, disjoint files) once RS-02 lands; WP-0.2 can start before RS-01.
+3. Engineers for 0.1 and 0.2 in parallel; auditor on each; then 0.3 → 0.4, with 0.5 beside 0.3.
+4. H0 with the human; design-doc location confirmed; then rename the branch and commit on request.
