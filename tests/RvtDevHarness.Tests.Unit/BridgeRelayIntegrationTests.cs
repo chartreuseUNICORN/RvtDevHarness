@@ -119,7 +119,8 @@ namespace RvtDevHarness.Tests.Unit
                         new StringWriter(),
                         repo ?? _serveRepo);
                 },
-                _serveRepo);
+                _serveRepo,
+                auditLog: null);
 
             var paths = new ResourcePaths(_serveRepo, _serveRepo);
 

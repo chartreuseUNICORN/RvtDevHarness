@@ -28,7 +28,8 @@ namespace RvtDevHarness.Tests.Unit
                     _factoryCalls++;
                     throw new InvalidOperationException("runner must not be called");
                 },
-                null);
+                null,
+                auditLog: null);
         }
 
         private static string Text(CallToolResult result)

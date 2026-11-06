@@ -164,7 +164,7 @@ namespace RvtDevHarness.Mcp
         {
             try
             {
-                var runner = new CliToolRunner(CliToolRunner.CreateProductionEnvironment, options.Repo);
+                var runner = new CliToolRunner(CliToolRunner.CreateProductionEnvironment, options.Repo, McpAuditLog.CreateDefault());
                 var paths = ResourcePaths.CreateDefault(options.Repo);
                 var app = Build(options, runner, paths);
                 app.Run();

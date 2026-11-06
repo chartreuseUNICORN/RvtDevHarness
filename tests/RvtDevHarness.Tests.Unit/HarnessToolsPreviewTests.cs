@@ -65,7 +65,8 @@ namespace RvtDevHarness.Tests.Unit
                     new StringWriter(),
                     new StringWriter(),
                     repo ?? Path.GetTempPath()),
-                null);
+                null,
+                auditLog: null);
         }
 
         private static string StatusPayload(bool? gateOpen)

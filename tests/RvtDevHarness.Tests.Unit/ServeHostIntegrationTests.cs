@@ -61,7 +61,8 @@ namespace RvtDevHarness.Tests.Unit
                     new StringWriter(),
                     new StringWriter(),
                     repo ?? _tempDir),
-                _tempDir);
+                _tempDir,
+                auditLog: null);
 
             var paths = new ResourcePaths(_tempDir, _tempDir);
 

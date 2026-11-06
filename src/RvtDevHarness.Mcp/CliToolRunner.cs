@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using ModelContextProtocol.Protocol;
 using RvtDevHarness.Cli;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Mcp
 {
@@ -35,13 +37,25 @@ namespace RvtDevHarness.Mcp
         private readonly Func<string?, CliEnvironment> _environmentFactory;
         private readonly string? _defaultRepo;
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
+        private readonly McpAuditLog? _auditLog;
+        private int _inFlight;
+        private const int MaxQueued = 4; // waiters behind the one holding the gate
+
+        /// <summary>Number of calls currently admitted into <see cref="Run"/> (running or waiting on the gate). Tests only.</summary>
+        public int InFlight => Volatile.Read(ref _inFlight);
 
         /// <param name="environmentFactory">Builds a CliEnvironment for a resolved repo directory.</param>
         /// <param name="defaultRepo">Repo used when a tool call does not name one.</param>
-        public CliToolRunner(Func<string?, CliEnvironment> environmentFactory, string? defaultRepo)
+        /// <param name="auditLog">
+        /// Required - there is no default. <c>null</c> disables auditing: only for tests and for hosts
+        /// that register the runner without ever invoking it (the static catalog). A production caller
+        /// that wants the real ledger passes <see cref="McpAuditLog.CreateDefault"/> explicitly.
+        /// </param>
+        public CliToolRunner(Func<string?, CliEnvironment> environmentFactory, string? defaultRepo, McpAuditLog? auditLog)
         {
             _environmentFactory = environmentFactory ?? throw new ArgumentNullException(nameof(environmentFactory));
             _defaultRepo = defaultRepo;
+            _auditLog = auditLog;
         }
 
         /// <param name="args">
@@ -49,8 +63,13 @@ namespace RvtDevHarness.Mcp
         /// verb is stripped before the command runs, because <see cref="RvtDevHarness.Cli.Program"/>
         /// hands each <see cref="ICommand"/> only the arguments that follow its own name.
         /// </param>
-        public ToolOutcome Run(ICommand command, string[] args, string? repo)
+        /// <param name="toolName">
+        /// The MCP tool name this invocation belongs to, recorded on every audit line this call produces.
+        /// </param>
+        public ToolOutcome Run(ICommand command, string[] args, string? repo, string? toolName = null)
         {
+            var originalArgsForAudit = args; // before verb stripping: the verb itself was actually invoked.
+
             if (args.Length > 0 && string.Equals(args[0], command.Name, StringComparison.Ordinal))
             {
                 var rest = new string[args.Length - 1];
@@ -60,29 +79,52 @@ namespace RvtDevHarness.Mcp
 
             var resolvedRepo = string.IsNullOrWhiteSpace(repo) ? _defaultRepo : repo;
 
-            _gate.Wait();
+            var started = Stopwatch.StartNew();
+            var inFlight = Interlocked.Increment(ref _inFlight);
+            if (inFlight > MaxQueued + 1)
+            {
+                Interlocked.Decrement(ref _inFlight);
+                var refusal = new ToolOutcome(ExitCodes.BusyOrTimeout, string.Empty,
+                    $"rvtharness MCP queue is full ({MaxQueued} already waiting); try again shortly.");
+                _auditLog?.Record(toolName, originalArgsForAudit, refusal.ExitCode, started.ElapsedMilliseconds);
+                return refusal;
+            }
+
             try
             {
-                var env = _environmentFactory(resolvedRepo);
-                int exitCode;
+                _gate.Wait();
                 try
                 {
-                    exitCode = command.Run(args, env);
-                }
-                catch (Exception ex)
-                {
-                    return new ToolOutcome(1, Text(env.Out), Append(Text(env.Error), $"Unhandled error: {ex.Message}"));
-                }
+                    ToolOutcome outcome;
+                    try
+                    {
+                        var env = _environmentFactory(resolvedRepo);
+                        try
+                        {
+                            var exitCode = command.Run(args, env);
+                            outcome = new ToolOutcome(exitCode, Text(env.Out), Text(env.Error));
+                        }
+                        catch (Exception ex)
+                        {
+                            outcome = new ToolOutcome(1, Text(env.Out), Append(Text(env.Error), $"Unhandled error: {ex.Message}"));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        outcome = new ToolOutcome(1, string.Empty, $"Unhandled error: {ex.Message}");
+                    }
 
-                return new ToolOutcome(exitCode, Text(env.Out), Text(env.Error));
-            }
-            catch (Exception ex)
-            {
-                return new ToolOutcome(1, string.Empty, $"Unhandled error: {ex.Message}");
+                    _auditLog?.Record(toolName, originalArgsForAudit, outcome.ExitCode, started.ElapsedMilliseconds);
+                    return outcome;
+                }
+                finally
+                {
+                    _gate.Release();
+                }
             }
             finally
             {
-                _gate.Release();
+                Interlocked.Decrement(ref _inFlight);
             }
         }
 
@@ -98,8 +140,9 @@ namespace RvtDevHarness.Mcp
         /// <summary>
         /// The same shaping with two seams the preview tools need: <paramref name="textOverride"/> replaces
         /// stdout as the human-readable body (stderr is still appended behind the separator), and
-        /// <paramref name="extraStructured"/> adds fields alongside exitCode/stdout/stderr. Extra fields
-        /// never overwrite those three - an agent must be able to read exitCode unconditionally.
+        /// <paramref name="extraStructured"/> adds fields alongside the envelope. Extra fields never
+        /// overwrite the ten envelope keys (exitCode, exitName, runId, ok, summary, data, truncated,
+        /// stdoutTail, stdout, stderr) - an agent must be able to read exitCode and ok unconditionally.
         /// </summary>
         public static CallToolResult ToCallToolResult(
             ToolOutcome outcome,
@@ -126,14 +169,26 @@ namespace RvtDevHarness.Mcp
             }
 
             fields["exitCode"] = outcome.ExitCode;
-            fields["stdout"] = outcome.Stdout;
+
+            var (cappedText, textTruncated) = HarnessToolResult.CapUtf8(text.ToString(), 16384);
+            var (cappedStdout, stdoutTruncated) = HarnessToolResult.CapUtf8(outcome.Stdout, 16384);
+            var truncated = textTruncated || stdoutTruncated;
+
+            fields["exitName"] = HarnessToolResult.ExitNameFor(outcome.ExitCode);
+            fields["runId"] = null;          // Phase 3 mints this; always null until then
+            fields["ok"] = outcome.ExitCode == 0;
+            fields["summary"] = null;        // reserved for Phase 3; no tool populates it yet
+            fields["data"] = null;           // reserved for Phase 3; existing per-tool extras stay flattened at top level
+            fields["truncated"] = truncated;
+            fields["stdoutTail"] = stdoutTruncated ? HarnessToolResult.Tail(outcome.Stdout, 4096) : null;
+            fields["stdout"] = cappedStdout; // was outcome.Stdout
             fields["stderr"] = outcome.Stderr;
 
             var structured = JsonSerializer.SerializeToElement(fields);
 
             return new CallToolResult
             {
-                Content = new List<ContentBlock> { new TextContentBlock { Text = text.ToString() } },
+                Content = new List<ContentBlock> { new TextContentBlock { Text = cappedText } }, // was text.ToString()
                 StructuredContent = structured,
                 IsError = outcome.ExitCode != 0,
             };

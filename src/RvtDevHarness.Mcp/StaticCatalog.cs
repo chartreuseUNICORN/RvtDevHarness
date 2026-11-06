@@ -48,8 +48,8 @@ namespace RvtDevHarness.Mcp
 
             // The same two services serve mode registers. They are never invoked here - they exist only so
             // the SDK recognises the CliToolRunner / ResourcePaths parameters as injected services and omits
-            // them from the generated input schemas, exactly as it does in ServeHost.
-            services.AddSingleton(new CliToolRunner(CliToolRunner.CreateProductionEnvironment, null));
+            // them from the generated input schemas, exactly as it does in ServeHost, and it audits nothing.
+            services.AddSingleton(new CliToolRunner(CliToolRunner.CreateProductionEnvironment, null, auditLog: null));
             services.AddSingleton(ResourcePaths.CreateDefault(null));
 
             services
