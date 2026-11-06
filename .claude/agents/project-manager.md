@@ -19,8 +19,8 @@ The spec is a contract, not an essay. Use exactly these headings:
 5. **Prescribed changes** - per file, in order: the exact members to add/change, signatures spelled out, behaviour as numbered rules, and error paths. Quote existing lines the change hooks into (`path:line`). Pseudocode or a described diff, not prose. Prefer the smallest change that satisfies the plan item.
 6. **Tests** - per test file: test names and the assertion each makes, including the red case (what must fail before the change).
 7. **Verification** - the exact commands (absolute paths) and the expected observation for each, matching the repo's definition of done.
-8. **Boundaries** - what must NOT change, the safety rails in scope (quote the CLAUDE.md "do not weaken" items that apply), and the sibling WPs' file sets if any run concurrently.
-9. **Done** - observable criteria, each checkable by the auditor without talking to the engineer.
+8. **Boundaries** - what must NOT change, the safety rails in scope (quote the CLAUDE.md "do not weaken" items that apply), a threat-model list that names every entry point the change guards and each variant of it (path forms and case, every runner or launcher type, every caller) with the rule that covers each, and the sibling WPs' file sets if any run concurrently.
+9. **Done** - observable criteria, each checkable by the auditor without talking to the engineer; any diff criterion is scoped to the Files table, never the whole tree.
 10. **Research gaps** - `UNVERIFIED:` items, or "none".
 
 Keep the spec under ~250 lines. If the WP cannot be made unambiguous at that length, stop and report the ambiguity to the orchestrator instead of papering over it; a precise "needs splitting because X" is a successful outcome. Do the work yourself; never launch another agent.

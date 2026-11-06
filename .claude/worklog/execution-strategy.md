@@ -79,6 +79,11 @@ Corrections and decisions the review adds to the plan:
 Subagents never spawn agents. Every handoff passes through the orchestrator, which is the only party that sees
 all three reports for a WP.
 
+Agent registration: the four project agents under `.claude\agents\` are NOT available as agent types in the
+session that created them (2026-11-06: none appeared in the type list). If a role is absent from the session's
+agent-type list, dispatch `general-purpose` with `model` pinned to the role's model and the role file's body
+inlined into the brief; `security-executor` is a user-level type and is always available.
+
 Per-WP loop (one WP = one spec = one engineer = one audit):
 
 1. **Gap check.** If the WP's plan items name an external API not already quoted in a fact sheet, dispatch
@@ -87,7 +92,11 @@ Per-WP loop (one WP = one spec = one engineer = one audit):
    fact sheet paths, sibling WPs running concurrently. Orchestrator reviews the spec against the tightness
    checklist (§3). One rejection round allowed; then the orchestrator fixes the spec itself.
 3. **Build.** Dispatch `software-engineer` with the spec path. Orchestrator checks the report against the spec's
-   Done list before auditing (a visible miss goes straight back to the engineer, naming the gap).
+   Done list before auditing (a visible miss goes straight back to the engineer, naming the gap). The engineer
+   brief always carries this boilerplate: never `git stash`, `git reset`, `git checkout --` or `git clean`
+   (siblings' uncommitted edits share the tree; prove a red case by inverting the assertion or building a copy);
+   on MSB3027/MSB3021 file-in-use retry once before reporting; use `--no-build` for repeated test runs after the
+   first green build.
 4. **Audit.** Dispatch `auditor` with spec path, engineer report, `git diff <base>..HEAD -- <files>`. Save the
    report under `audits\`. PASS → accept. FAIL → re-dispatch the engineer (same agent via SendMessage keeps its
    context) with the findings table; `[sec]` FAIL → `security-executor`. After two fix cycles, stop and report to
@@ -115,7 +124,16 @@ A spec is accepted only if:
 - **Verification is literal commands** with expected observations, drawn from the definition of done: both shim
   TFMs (`-c "Debug R24"`, `"Debug R25"`), both Core TFMs, Mcp (`-c Debug`), CLI, `scripts\run-unit-tests.ps1`
   green, `tests\RvtDevHarness.Tests.Revit` builds; Python WPs add `scripts\run-python-tests.ps1`.
-- **Rails quoted:** the CLAUDE.md "do not weaken" items the WP touches, verbatim, plus the threat-model row.
+- **Rails quoted:** the CLAUDE.md "do not weaken" items the WP touches, verbatim, plus the threat-model row. The
+  threat-model row enumerates every entry point the change guards and each variant of it (path forms and case,
+  every runner or launcher type, every caller), naming the rule that covers each (2026-11-06: WP-0.1 said
+  "exact `/mcp`" and missed `/mcp/`; WP-0.2b validated against the `.ps1` runner and missed `.cmd`/`.bat`).
+- **Existing behaviour is quoted, not assumed:** any claim the spec relies on about what a consumer renders, a
+  launcher parses or a caller passes is quoted from the consuming code (`path:line`) (2026-11-06: WP-0.2b promised
+  `shim.log` output that `LogsCommand` cannot render).
+- **Done and diff criteria are scoped to the WP's file table**, never to the whole tree: sibling WPs stay
+  uncommitted until phase end, so a "diff lists only these paths" criterion over the tree is uncheckable (all
+  three Phase 0 auditors flagged it).
 - **Invariants shared with sibling WPs** are literal strings in both specs (token header name, file names, env
   var, exit-code numbers, op names). The orchestrator writes these into the briefs; the PM copies them.
 
