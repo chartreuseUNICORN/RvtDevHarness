@@ -251,7 +251,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task CallToolAsync_WithAnExplicitRepoArgument_DoesNotOverwriteIt()
+        public async Task CallToolAsync_WithAnExplicitRepoArgument_OverwritesItWithTheBridgeDefault()
         {
             var harness = new Harness();
             harness.Locator.Next = SessionLocation.Active(100, 7500);
@@ -265,7 +265,7 @@ namespace RvtDevHarness.Tests.Unit
             await bridge.CallToolAsync("harness_status", args);
 
             var upstream = harness.Connected.Single();
-            Assert.That(((JsonElement)upstream.LastArgs!["repo"]!).GetString(), Is.EqualTo(@"D:\other"));
+            Assert.That(((JsonElement)upstream.LastArgs!["repo"]!).GetString(), Is.EqualTo(Repo));
         }
 
         [Test]
@@ -277,6 +277,23 @@ namespace RvtDevHarness.Tests.Unit
 
             await bridge.CallToolAsync("revit_query", new Dictionary<string, JsonElement>
             {
+                ["snippet"] = JsonSerializer.SerializeToElement("doc.Title"),
+            });
+
+            var upstream = harness.Connected.Single();
+            Assert.That(upstream.LastArgs!.Keys, Is.EqualTo(new[] { "snippet" }));
+        }
+
+        [Test]
+        public async Task CallToolAsync_WithNoDefaultRepoConfigured_StripsAnyClientSuppliedRepoArgument()
+        {
+            var harness = new Harness();
+            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            await using var bridge = harness.Build(defaultRepo: null);
+
+            await bridge.CallToolAsync("revit_query", new Dictionary<string, JsonElement>
+            {
+                ["repo"] = JsonSerializer.SerializeToElement(@"D:\other"),
                 ["snippet"] = JsonSerializer.SerializeToElement("doc.Title"),
             });
 

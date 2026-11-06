@@ -23,8 +23,8 @@ namespace RvtDevHarness.Tests.Unit
     /// <see cref="ServeHostIntegrationTests"/> proves the server's SDK wiring and
     /// <see cref="StdioBridgeRoundTripTests"/> proves the bridge's — but only with no server in sight, so
     /// nothing until now exercised the RELAY: the tool list coming from upstream rather than the static
-    /// catalog, the injected <c>repo</c> argument actually arriving at the harness, the allow-list, and the
-    /// drop-and-reconnect path against a transport that really dies. The locator is faked (there is no
+    /// catalog, that the bridge's own repo is stripped/ignored and the server's own repo wins, the
+    /// allow-list, and the drop-and-reconnect path against a transport that really dies. The locator is faked (there is no
     /// Revit here, and the session stamp is the wrong seam to fake) — everything downstream of it is real.
     /// </para>
     /// </summary>
@@ -198,7 +198,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task CallToolAsync_HarnessStatus_ReachesTheHarnessWithTheBridgesRepoInjected()
+        public async Task CallToolAsync_HarnessStatus_ReachesTheHarnessWithTheServersRepoNotTheBridges()
         {
             PointAt(await StartHostAsync());
             await using var bridge = BuildBridge();
@@ -212,9 +212,10 @@ namespace RvtDevHarness.Tests.Unit
                 Is.EqualTo(ExitCodes.NoRevit),
                 result.StructuredContent!.Value.ToString());
 
-            // The serve host's own default repo is _serveRepo, so seeing _bridgeRepo here can only mean the
-            // bridge's injected `repo` argument travelled the whole way to the CLI environment factory.
-            Assert.That(ObservedRepos(), Is.EqualTo(new List<string?> { _bridgeRepo }));
+            // No tool accepts a `repo` argument any more, so the bridge's injected value is dropped by the
+            // MCP SDK before it reaches HarnessTools; the CLI environment factory always falls back to the
+            // serve host's own configured repo, _serveRepo - the bridge cannot steer this.
+            Assert.That(ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo }));
         }
 
         [Test]
@@ -277,8 +278,8 @@ namespace RvtDevHarness.Tests.Unit
                 afterRestart.StructuredContent!.Value.GetProperty("exitCode").GetInt32(),
                 Is.EqualTo(ExitCodes.NoRevit));
             Assert.That(
-                ObservedRepos(), Is.EqualTo(new List<string?> { _bridgeRepo, _bridgeRepo }),
-                "The reconnected call must reach the harness with the same injected repo.");
+                ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo, _serveRepo }),
+                "The reconnected call must reach the harness with the server's own repo; the bridge cannot steer it.");
         }
     }
 }

@@ -40,7 +40,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void Tools_EveryTool_DeclaresARepoPropertyInItsInputSchema()
+        public void Tools_NoTool_DeclaresARepoPropertyInItsInputSchema()
         {
             var catalog = new StaticCatalog();
 
@@ -52,8 +52,8 @@ namespace RvtDevHarness.Tests.Unit
                     $"{tool.Name} has no 'properties' in its input schema: {tool.InputSchema}");
                 Assert.That(
                     properties.TryGetProperty(BridgeCore.RepoArgument, out _),
-                    Is.True,
-                    $"{tool.Name} does not accept a '{BridgeCore.RepoArgument}' argument: {tool.InputSchema}");
+                    Is.False,
+                    $"{tool.Name} still accepts a '{BridgeCore.RepoArgument}' argument");
             }
         }
 

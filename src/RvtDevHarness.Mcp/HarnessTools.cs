@@ -32,9 +32,6 @@ namespace RvtDevHarness.Mcp
         /// <summary>Same code the CLI would have returned for a malformed invocation, so agents branch once.</summary>
         private const int UsageExitCode = RvtDevHarness.Protocol.ExitCodes.UsageOrConfig;
 
-        private const string RepoDescription =
-            "Absolute path of a directory containing hotreload.json; defaults to the server's --repo.";
-
         private const string ExitCodeTail =
             " Exit code in structuredContent: 0 ok; 2 no Revit; 3 no shim / no HTTP port; 5 busy or timed out " +
             "(a modal dialog may be blocking Revit's UI thread); 6 stale load; 7 usage/config error or preflight refusal; " +
@@ -57,10 +54,9 @@ namespace RvtDevHarness.Mcp
         public static CallToolResult HarnessStatus(
             CliToolRunner runner,
             [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
-            [Description("Revit version year, e.g. \"2024\". Defaults to the live session's version or hotreload.json.")] string? revitVersion = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Revit version year, e.g. \"2024\". Defaults to the live session's version or hotreload.json.")] string? revitVersion = null)
         {
-            return CliToolRunner.ToCallToolResult(runner.Run(new StatusCommand(), HarnessToolArgs.Status(pid, revitVersion), repo));
+            return CliToolRunner.ToCallToolResult(runner.Run(new StatusCommand(), HarnessToolArgs.Status(pid, revitVersion), null));
         }
 
         [McpServerTool(Name = "revit_query")]
@@ -74,11 +70,10 @@ namespace RvtDevHarness.Mcp
             [Description("Extra namespaces to import, in addition to the defaults.")] string[]? usings = null,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
-            [Description("Timeout in seconds (default 30).")] int? timeoutSeconds = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Timeout in seconds (default 30).")] int? timeoutSeconds = null)
         {
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new QueryCommand(), HarnessToolArgs.Query(snippet, usings, pid, revitVersion, timeoutSeconds), repo));
+                runner.Run(new QueryCommand(), HarnessToolArgs.Query(snippet, usings, pid, revitVersion, timeoutSeconds), null));
         }
 
         [McpServerTool(Name = "revit_eval")]
@@ -101,15 +96,14 @@ namespace RvtDevHarness.Mcp
             [Description("Extra namespaces to import, in addition to the defaults.")] string[]? usings = null,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
-            [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null)
         {
             return EvalOrPreview(
                 runner,
                 new StatusCommand(),
                 new EvalCommand(),
                 new PreviewCommand(),
-                snippet, transaction, preview, usings, pid, revitVersion, timeoutSeconds, repo);
+                snippet, transaction, preview, usings, pid, revitVersion, timeoutSeconds, null);
         }
 
         /// <summary>
@@ -186,11 +180,10 @@ namespace RvtDevHarness.Mcp
             [Description("Extra namespaces to import, in addition to the defaults.")] string[]? usings = null,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
-            [Description("Timeout in seconds per option (default 120).")] int? timeoutSeconds = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Timeout in seconds per option (default 120).")] int? timeoutSeconds = null)
         {
             return PreviewOptions(
-                runner, new PreviewCommand(), options, transaction, usings, pid, revitVersion, timeoutSeconds, repo);
+                runner, new PreviewCommand(), options, transaction, usings, pid, revitVersion, timeoutSeconds, null);
         }
 
         /// <summary>
@@ -296,11 +289,10 @@ namespace RvtDevHarness.Mcp
             CliToolRunner runner,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
-            [Description("Timeout in seconds (default 30).")] int? timeoutSeconds = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Timeout in seconds (default 30).")] int? timeoutSeconds = null)
         {
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new PreviewCommand(), HarnessToolArgs.PreviewClear(pid, revitVersion, timeoutSeconds), repo));
+                runner.Run(new PreviewCommand(), HarnessToolArgs.PreviewClear(pid, revitVersion, timeoutSeconds), null));
         }
 
         [McpServerTool(Name = "revit_run")]
@@ -313,14 +305,13 @@ namespace RvtDevHarness.Mcp
             [Description("Rebuild and hot-reload the assembly before executing (uses the 'reload-run' verb).")] bool rebuild = false,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
-            [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null)
         {
             return CliToolRunner.ToCallToolResult(
                 runner.Run(
                     rebuild ? (RvtDevHarness.Cli.ICommand)new ReloadRunCommand() : new RunCommand(),
                     HarnessToolArgs.Run(name, rebuild, pid, revitVersion, timeoutSeconds),
-                    repo));
+                    null));
         }
 
         [McpServerTool(Name = "harness_build")]
@@ -328,10 +319,9 @@ namespace RvtDevHarness.Mcp
                      "edit compiles before running it." + ExitCodeTail)]
         public static CallToolResult HarnessBuild(
             CliToolRunner runner,
-            [Description("Command name from hotreload.json; omit to build the single/default command.")] string? name = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Command name from hotreload.json; omit to build the single/default command.")] string? name = null)
         {
-            return CliToolRunner.ToCallToolResult(runner.Run(new BuildCommand(), HarnessToolArgs.Build(name), repo));
+            return CliToolRunner.ToCallToolResult(runner.Run(new BuildCommand(), HarnessToolArgs.Build(name), null));
         }
 
         [McpServerTool(Name = "harness_reload_core")]
@@ -342,22 +332,30 @@ namespace RvtDevHarness.Mcp
             CliToolRunner runner,
             [Description("Target a specific Revit process id.")] int? pid = null,
             [Description("Revit version year, e.g. \"2024\".")] string? revitVersion = null,
-            [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null)
         {
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new ReloadCoreCommand(), HarnessToolArgs.ReloadCore(pid, revitVersion, timeoutSeconds), repo));
+                runner.Run(new ReloadCoreCommand(), HarnessToolArgs.ReloadCore(pid, revitVersion, timeoutSeconds), null));
         }
 
         [McpServerTool(Name = "harness_test")]
-        [Description("Runs the repo's test runner as configured by 'testRunner' in hotreload.json. Extra arguments " +
-                     "are passed through to that script verbatim." + ExitCodeTail)]
+        [Description("Runs the repo's test runner as configured by 'testRunner' in hotreload.json, with an optional " +
+                     "NUnit filter and/or test project." + ExitCodeTail)]
         public static CallToolResult HarnessTest(
             CliToolRunner runner,
-            [Description("Arguments passed through to the test runner script.")] string[]? args = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("NUnit --filter expression forwarded as '-filter <value>'.")] string? filter = null,
+            [Description("Repo-relative test project path forwarded as '-project <value>'; must not be rooted or " +
+                         "escape the repo via '..'.")] string? project = null)
         {
-            return CliToolRunner.ToCallToolResult(runner.Run(new TestCommand(), HarnessToolArgs.Test(args), repo));
+            if (!HarnessToolArgs.TryValidateTestFilter(filter, out var filterError))
+            {
+                return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, filterError!));
+            }
+            if (!HarnessToolArgs.TryValidateTestProject(project, out var projectError))
+            {
+                return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, projectError!));
+            }
+            return CliToolRunner.ToCallToolResult(runner.Run(new TestCommand(), HarnessToolArgs.Test(filter, project), null));
         }
 
         [McpServerTool(Name = "harness_logs")]
@@ -368,10 +366,15 @@ namespace RvtDevHarness.Mcp
             [Description("How many trailing log entries to show.")] int tail = 50,
             [Description("Show only warnings and errors.")] bool errorsOnly = false,
             [Description("Show only entries since the last run/eval this CLI issued.")] bool sinceRun = false,
-            [Description("Read a specific log file instead of the default shim log.")] string? file = null,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Which log to read: \"shim\" (the shim's structured log, shim.clef — the default; \"clef\" is " +
+                         "an alias) or \"cli\" (cli.log, reserved for a future run ledger).")] string? file = null)
         {
-            return CliToolRunner.ToCallToolResult(runner.Run(new LogsCommand(), HarnessToolArgs.Logs(tail, errorsOnly, sinceRun, file), repo));
+            if (!HarnessToolArgs.TryResolveLogFile(file, out var resolvedFile, out var fileError))
+            {
+                return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, fileError!));
+            }
+            return CliToolRunner.ToCallToolResult(
+                runner.Run(new LogsCommand(), HarnessToolArgs.Logs(tail, errorsOnly, sinceRun, resolvedFile), null));
         }
 
         [McpServerTool(Name = "harness_config")]
@@ -379,10 +382,9 @@ namespace RvtDevHarness.Mcp
                      "projects and assemblies. Use it to discover valid names for revit_run and harness_build." + ExitCodeTail)]
         public static CallToolResult HarnessConfig(
             CliToolRunner runner,
-            [Description("Also validate that every declared project and assembly path exists.")] bool validate = true,
-            [Description(RepoDescription)] string? repo = null)
+            [Description("Also validate that every declared project and assembly path exists.")] bool validate = true)
         {
-            return CliToolRunner.ToCallToolResult(runner.Run(new ConfigCommand(), HarnessToolArgs.Config(validate), repo));
+            return CliToolRunner.ToCallToolResult(runner.Run(new ConfigCommand(), HarnessToolArgs.Config(validate), null));
         }
     }
 }
