@@ -16,8 +16,10 @@ namespace RvtDevHarness.Mcp
         /// </summary>
         public int? RevitPid { get; set; }
 
-        /// <summary>Default working directory injected as the <c>repo</c> argument of every tool call.
-        /// Null means "the bridge's own current directory".</summary>
+        /// <summary>The bridge's own working-directory override. No tool call takes a <c>repo</c>
+        /// argument any more (see <see cref="RepoPolicy"/>) — this value is unused by every tool; it
+        /// exists only so <c>stdio</c> accepts the same <c>--repo</c> flag the human may already have
+        /// scripted. Null means "the bridge's own current directory".</summary>
         public string? Repo { get; set; }
 
         /// <summary>Option names accepted by <c>stdio</c>, shared with the parser and the usage text.</summary>
