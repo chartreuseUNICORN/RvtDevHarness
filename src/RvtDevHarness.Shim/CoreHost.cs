@@ -393,7 +393,7 @@ namespace RvtDevHarness.Shim
             LoadedImpl impl;
             try
             {
-                impl = ImplLoader.Load(dllPath, LogDelegate);
+                impl = ImplLoader.LoadCore(dllPath, LogDelegate);
             }
             catch (Exception ex)
             {

@@ -240,6 +240,42 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void IsExcluded_BareDottedHarnessNames_AreExcluded()
+        {
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Shim"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Protocol"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("rvtdevharness.shim"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RVTDEVHARNESS.PROTOCOL"), Is.True);
+        }
+
+        [Test]
+        public void IsExcluded_EveryResolverForm_IsExcluded()
+        {
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Shim.exe"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded(@"C:\x\y\RvtDevHarness.Shim.dll"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded(@"C:\a,b\RvtDevHarness.Shim.dll"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("C:/x/RvtDevHarness.Protocol.dll"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Shim, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Shim."), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Shim .dll"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Protocol, Version=1.0.0.0"), Is.True);
+        }
+
+        [Test]
+        public void IsExcluded_OtherBareNames_AreNotExcluded()
+        {
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.SampleAddin"), Is.False);
+            Assert.That(LoaderNet48.IsExcluded("RvtDevHarness.Tests.HotLoadTarget"), Is.False);
+            Assert.That(LoaderNet48.IsExcluded("RvtSnippet"), Is.False);
+            Assert.That(LoaderNet48.IsExcluded("YourAddin"), Is.False);
+            Assert.That(LoaderNet48.IsExcluded("Foo.Bar"), Is.False);
+            Assert.That(LoaderNet48.IsExcluded(""), Is.False);
+            Assert.That(LoaderNet48.IsExcluded("Serilog.Sinks.File"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("RevitAPI"), Is.True);
+            Assert.That(LoaderNet48.IsExcluded("AdWindows"), Is.True);
+        }
+
+        [Test]
         public void Lifecycle_HooksAndSetsEnvDuringScope_RestoresAfterDispose()
         {
             // Use a real, loadable netstandard assembly (the Protocol dll) as the target.
