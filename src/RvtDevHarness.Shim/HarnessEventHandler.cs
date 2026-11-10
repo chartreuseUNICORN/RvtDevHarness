@@ -28,10 +28,18 @@ namespace RvtDevHarness.Shim
             OpLabel = opLabel;
             Work = work ?? throw new ArgumentNullException(nameof(work));
             Completion = new TaskCompletionSource<PipeResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RunId = RunScope.CurrentRunId;
         }
 
         /// <summary>Protocol request id; stamped onto the response the work produces.</summary>
         public string Id { get; }
+
+        /// <summary>
+        /// Run id of the request that produced this item, captured on the TRANSPORT thread when the item is
+        /// built (from that thread's <see cref="RunScope"/>, already sanitised); log-only, never a permission
+        /// input.
+        /// </summary>
+        public string? RunId { get; }
 
         /// <summary>The clamped wait the dispatching transport applies; diagnostic on this side.</summary>
         public long TimeoutMs { get; }
@@ -98,6 +106,11 @@ namespace RvtDevHarness.Shim
                 SafeLog("HarnessEventHandler.Execute fired with no work item; ignoring.", null);
                 return;
             }
+
+            // Log tagging only (never a rail input): a [ThreadStatic] scope set on the transport thread is
+            // invisible here, so the item carries the run id across the hop. Method-level, so it covers the
+            // try, the catch's failure line, the rail bracket's SECURITY lines and the finally.
+            using var runScope = RunScope.Enter(item.RunId, item.Id);
 
             try
             {

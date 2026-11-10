@@ -655,6 +655,8 @@ namespace RvtDevHarness.Tests.Unit
         private int _routeCalls;
         private string? _lastOp;
         private string? _lastBody;
+        private string? _scopeRunId;
+        private string? _scopeReqId;
 
         [SetUp]
         public void SetUp()
@@ -663,6 +665,8 @@ namespace RvtDevHarness.Tests.Unit
             _routeCalls = 0;
             _lastOp = null;
             _lastBody = null;
+            _scopeRunId = null;
+            _scopeReqId = null;
             _server = new HttpServer(
                 _secret,
                 () => new PingResultResponse { Ok = true, Pid = 42, ShimHash = "deadbeef", HttpPort = 1 },
@@ -671,6 +675,9 @@ namespace RvtDevHarness.Tests.Unit
                     Interlocked.Increment(ref _routeCalls);
                     _lastOp = op;
                     _lastBody = body;
+                    // The router runs on the request's pool thread: record the log scope it sees there.
+                    _scopeRunId = RunScope.CurrentRunId;
+                    _scopeReqId = RunScope.CurrentReqId;
                     return new PingResultResponse { Ok = true };
                 });
 
@@ -895,6 +902,40 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Send("POST", "/nothing").Status, Is.EqualTo(401));
             Assert.That(Send("GET", "/run").Status, Is.EqualTo(401));
             Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        // -------- request log scope (WP-1.7) --------
+
+        [Test]
+        public void Router_RunsInsideTheRequestScope_AndTheScopeIsGoneAfterwards()
+        {
+            var body = new RunRequest { Id = "abcd1234", Op = Ops.Run, AssemblyPath = "x.dll", FullClassName = "A.B", TimeoutMs = 1000, RunId = "r-7" }.Encode();
+
+            var (status, _) = Send("POST", "/run", token: _secret.Reveal(), body: body);
+
+            Assert.That(status, Is.EqualTo(200));
+            Assert.That(_routeCalls, Is.EqualTo(1));
+            Assert.That(_scopeRunId, Is.EqualTo("r-7"));
+            Assert.That(_scopeReqId, Is.EqualTo("abcd1234"));
+            Assert.That(RunScope.Current, Is.Null);
+        }
+
+        [Test]
+        public void Router_SeesTheSanitisedRunId_AndAFollowingRequestWithoutOneSeesNone()
+        {
+            var hostile = new RunRequest { Id = "q]1", Op = Ops.Run, AssemblyPath = "x.dll", FullClassName = "A.B", TimeoutMs = 1000, RunId = "r\r\n[ERR] x" + new string('z', 200) }.Encode();
+
+            Assert.That(Send("POST", "/run", token: _secret.Reveal(), body: hostile).Status, Is.EqualTo(200));
+            Assert.That(_scopeRunId, Is.EqualTo(RunScope.Sanitize("r\r\n[ERR] x" + new string('z', 200))));
+            Assert.That(_scopeRunId, Does.StartWith("r___ERR__x"));
+            Assert.That(_scopeRunId!.Length, Is.EqualTo(RunScope.MaxLength));
+            Assert.That(_scopeReqId, Is.EqualTo("q_1"));
+
+            // The next request carries no runId: nothing from the previous one may leak into its scope.
+            Assert.That(Send("POST", "/run", token: _secret.Reveal()).Status, Is.EqualTo(200));
+            Assert.That(_routeCalls, Is.EqualTo(2));
+            Assert.That(_scopeRunId, Is.Null);
+            Assert.That(_scopeReqId, Is.EqualTo("abcd1234"));
         }
 
         // -------- ping --------

@@ -349,6 +349,11 @@ namespace RvtDevHarness.Shim
                 // (Only logging depends on it — the gate decides on the loaded type, not the op.)
                 parsed.Op = op;
 
+                // Authenticated and parsed from here on: tag every log line this request produces on this
+                // thread (the router, the response Debug line) with its sanitised run/request ids. Log
+                // metadata only; disposed when this try block exits.
+                using var runScope = RunScope.Enter(parsed.RunId, parsed.Id);
+
                 if (parsed.V > ProtocolConstants.Version)
                 {
                     Respond(ctx, 400, new ErrorResponse

@@ -331,6 +331,11 @@ namespace RvtDevHarness.Shim
                 return;
             }
 
+            // Authenticated from here on: tag every log line this request produces on this thread (the
+            // router, the ack callback, the response Debug line) with its sanitised run/request ids. Log
+            // metadata only; disposed when this method returns.
+            using var runScope = RunScope.Enter(request.RunId, request.Id);
+
             // What the router (and so the core) receives never carries the envelope token.
             var forward = SessionSecret.WithoutToken(requestLine);
             if (forward == null)
