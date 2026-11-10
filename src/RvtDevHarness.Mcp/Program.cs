@@ -33,6 +33,18 @@ namespace RvtDevHarness.Mcp
                         PrintUsage();
                         return ExitCodes.UsageOrConfig;
                     }
+
+                    var effectiveRepo = options.Repo ?? Environment.CurrentDirectory;
+                    var policy = RepoPolicy.Check(effectiveRepo, RepoPolicy.DefaultConfigPath);
+                    if (!policy.Allowed)
+                    {
+                        Console.Error.WriteLine(policy.Error);
+                        return ExitCodes.UsageOrConfig;
+                    }
+
+                    // Pin the checked value: the runner and resources must use exactly what was allowed,
+                    // not a lazily re-read Environment.CurrentDirectory that could differ by the time they run.
+                    options.Repo = effectiveRepo;
                     return ServeHost.Run(options);
 
                 case "stdio":
@@ -42,6 +54,10 @@ namespace RvtDevHarness.Mcp
                         PrintUsage();
                         return ExitCodes.UsageOrConfig;
                     }
+
+                    // No RepoPolicy.Check here: the bridge's repo never reaches the harness (WithDefaultRepo's
+                    // injected value is dropped by every tool, §5.2/§5.3), so the serve process is the only
+                    // place an effective repo is chosen, and it is gated above - and only ever human-started.
                     return StdioHost.RunAsync(bridgeOptions).GetAwaiter().GetResult();
 
                 case "--help":

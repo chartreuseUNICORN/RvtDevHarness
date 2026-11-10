@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -59,7 +61,8 @@ namespace RvtDevHarness.Tests.Unit
                     new StringWriter(),
                     new StringWriter(),
                     repo ?? _tempDir),
-                _tempDir);
+                _tempDir,
+                auditLog: null);
 
             var paths = new ResourcePaths(_tempDir, _tempDir);
 
@@ -197,6 +200,163 @@ namespace RvtDevHarness.Tests.Unit
             var response = await http.SendAsync(request);
 
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+        }
+
+        [Test]
+        public async Task GetHealthz_WithEmptyHostHeader_IsRejected()
+        {
+            // HttpClient refuses to send an empty Host header, so this goes over a raw socket.
+            var response = await SendRawGetRequestAsync("/healthz", hostHeaderValue: "");
+
+            Assert.That(response, Does.StartWith("HTTP/1.1 400"));
+            // The port middleware would also 400 an empty Host (no port); this body text is the host-filtering
+            // middleware's own, so the assertion fails if AllowEmptyHosts ever regresses to true.
+            Assert.That(response, Does.Contain("Invalid Hostname"));
+        }
+
+        [Test]
+        public async Task GetHealthz_WithWrongPortInHostHeader_IsRejected()
+        {
+            using var http = new HttpClient();
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_port}/healthz");
+            request.Headers.Host = "127.0.0.1:1";
+
+            var response = await http.SendAsync(request);
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+        }
+
+        [Test]
+        public async Task GetHealthz_WithLoopbackOriginHeader_IsForbidden()
+        {
+            using var http = new HttpClient();
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_port}/healthz");
+            request.Headers.Add("Origin", "http://127.0.0.1");
+
+            var response = await http.SendAsync(request);
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+        }
+
+        [Test]
+        public async Task PostMcp_WithTextPlainContentType_IsUnsupportedMediaType()
+        {
+            using var http = new HttpClient();
+            using var content = new StringContent("not json", Encoding.UTF8, "text/plain");
+
+            var response = await http.PostAsync($"http://127.0.0.1:{_port}/mcp", content);
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.UnsupportedMediaType));
+        }
+
+        [Test]
+        public async Task PostMcp_WithJsonContentTypeAndCharset_IsNotRejectedForMediaType()
+        {
+            using var http = new HttpClient();
+            // StringContent(..., Encoding.UTF8, "application/json") produces
+            // "Content-Type: application/json; charset=utf-8".
+            using var content = new StringContent(
+                "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"id\":1,\"params\":{}}",
+                Encoding.UTF8,
+                "application/json");
+
+            var response = await http.PostAsync($"http://127.0.0.1:{_port}/mcp", content);
+
+            Assert.That(response.StatusCode, Is.Not.EqualTo(HttpStatusCode.UnsupportedMediaType));
+        }
+
+        [Test]
+        public async Task PostMcp_WithBodyOverOneMebibyte_IsPayloadTooLarge()
+        {
+            var bytes = new byte[1024 * 1024 + 1];
+
+            using var http = new HttpClient();
+
+            // The MCP endpoint itself 406s a POST whose Accept header doesn't name both media types
+            // (checked against headers alone, before the body is read) - that 406 would otherwise mask
+            // Kestrel's own 413 from MaxRequestBodySize, so both are required here to reach the body read.
+            HttpRequestMessage MakeRequest()
+            {
+                var content = new ByteArrayContent(bytes);
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+
+                var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{_port}/mcp")
+                {
+                    Content = content,
+                };
+                request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+                request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+                return request;
+            }
+
+            // Single attempt, no retry: a retry would hide the first failure.
+            using var request = MakeRequest();
+            using var response = await http.SendAsync(request);
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.RequestEntityTooLarge));
+        }
+
+        [Test]
+        public async Task PostMcpWithTrailingSlash_WithPlusJsonContentType_IsUnsupportedMediaType()
+        {
+            // Routing sends /mcp/ to MapMcp("/mcp") too, and the SDK's own check accepts any +json media
+            // type, so the Content-Type gate must cover the trailing-slash path as well.
+            using var http = new HttpClient();
+            using var request = MakeMcpPost("/mcp/", "application/x+json");
+
+            using var response = await http.SendAsync(request);
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.UnsupportedMediaType));
+        }
+
+        [Test]
+        public async Task PostMcpWithTrailingSlash_WithJsonContentType_IsNotRejectedForMediaType()
+        {
+            using var http = new HttpClient();
+            using var request = MakeMcpPost("/mcp/", "application/json");
+
+            using var response = await http.SendAsync(request);
+
+            Assert.That(response.StatusCode, Is.Not.EqualTo(HttpStatusCode.UnsupportedMediaType));
+        }
+
+        /// <summary>
+        /// A small JSON-RPC <c>tools/list</c> POST to <paramref name="path"/> with the given media type and
+        /// the Accept header the MCP endpoint requires (without it the SDK answers 406 before any
+        /// Content-Type check is observable).
+        /// </summary>
+        private HttpRequestMessage MakeMcpPost(string path, string mediaType)
+        {
+            var content = new ByteArrayContent(
+                Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"));
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
+
+            var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{_port}{path}")
+            {
+                Content = content,
+            };
+            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+            return request;
+        }
+
+        /// <summary>
+        /// Sends a raw HTTP/1.1 GET over a bare socket, for header values (an empty <c>Host</c>) that
+        /// <see cref="HttpClient"/> itself refuses to send. Returns the whole raw response (status line,
+        /// headers and body); the request asks for <c>Connection: close</c> so the read ends with the response.
+        /// </summary>
+        private async Task<string> SendRawGetRequestAsync(string path, string hostHeaderValue)
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, _port);
+            using var stream = client.GetStream();
+
+            var request = $"GET {path} HTTP/1.1\r\nHost: {hostHeaderValue}\r\nConnection: close\r\n\r\n";
+            var requestBytes = Encoding.ASCII.GetBytes(request);
+            await stream.WriteAsync(requestBytes, 0, requestBytes.Length);
+
+            using var reader = new StreamReader(stream, Encoding.ASCII);
+            return await reader.ReadToEndAsync();
         }
 
         [Test]

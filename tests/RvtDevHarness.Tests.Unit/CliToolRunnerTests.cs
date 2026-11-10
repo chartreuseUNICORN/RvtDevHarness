@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using RvtDevHarness.Cli;
 using RvtDevHarness.Mcp;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Tests.Unit
 {
@@ -52,13 +56,18 @@ namespace RvtDevHarness.Tests.Unit
         private sealed class OverlapDetectingCommand : ICommand
         {
             private int _inside;
+            private int _entryCount;
             public string Name => "overlap";
             public bool SawOverlap { get; private set; }
+
+            /// <summary>Total number of times <see cref="Run"/> was entered, across all calls (not just concurrent ones).</summary>
+            public int EntryCount => Volatile.Read(ref _entryCount);
             public ManualResetEventSlim FirstEntered { get; } = new ManualResetEventSlim(false);
             public ManualResetEventSlim Release { get; } = new ManualResetEventSlim(false);
 
             public int Run(string[] args, CliEnvironment env)
             {
+                Interlocked.Increment(ref _entryCount);
                 if (Interlocked.Increment(ref _inside) > 1)
                 {
                     SawOverlap = true;
@@ -86,7 +95,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Run_WithSuccessfulCommand_CapturesStdoutAndExitCode()
         {
-            var runner = new CliToolRunner(Env, null);
+            var runner = new CliToolRunner(Env, null, auditLog: null);
             var command = new FakeCommand { ExitCode = 0, StdoutLine = "all good" };
 
             var outcome = runner.Run(command, new[] { "--json" }, null);
@@ -100,7 +109,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Run_WithLeadingVerb_StripsItBeforeTheCommandSeesTheArguments()
         {
-            var runner = new CliToolRunner(Env, null);
+            var runner = new CliToolRunner(Env, null, auditLog: null);
             var command = new FakeCommand();
 
             runner.Run(command, new[] { "fake", "--json", "--pid", "7" }, null);
@@ -112,7 +121,7 @@ namespace RvtDevHarness.Tests.Unit
         public void Run_WithRepoArgument_PassesItToTheEnvironmentFactory()
         {
             var repo = Path.Combine(Path.GetTempPath(), "RvtDevHarnessTests", Guid.NewGuid().ToString("N"));
-            var runner = new CliToolRunner(Env, null);
+            var runner = new CliToolRunner(Env, null, auditLog: null);
             var command = new FakeCommand();
 
             runner.Run(command, new string[0], repo);
@@ -124,7 +133,7 @@ namespace RvtDevHarness.Tests.Unit
         public void Run_WithNoRepoArgument_FallsBackToTheDefaultRepo()
         {
             var defaultRepo = Path.Combine(Path.GetTempPath(), "RvtDevHarnessTests", "default");
-            var runner = new CliToolRunner(Env, defaultRepo);
+            var runner = new CliToolRunner(Env, defaultRepo, auditLog: null);
             var command = new FakeCommand();
 
             runner.Run(command, new string[0], null);
@@ -135,7 +144,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Run_WhenTheCommandThrows_ReportsExitCodeOneAndTheMessage()
         {
-            var runner = new CliToolRunner(Env, null);
+            var runner = new CliToolRunner(Env, null, auditLog: null);
             var command = new FakeCommand { Throw = new InvalidOperationException("boom") };
 
             var outcome = runner.Run(command, new string[0], null);
@@ -147,7 +156,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Run_WhenTheEnvironmentFactoryThrows_ReportsExitCodeOne()
         {
-            var runner = new CliToolRunner(_ => throw new IOException("no repo"), null);
+            var runner = new CliToolRunner(_ => throw new IOException("no repo"), null, auditLog: null);
 
             var outcome = runner.Run(new FakeCommand(), new string[0], null);
 
@@ -158,7 +167,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Run_WithTwoConcurrentCalls_SerializesThem()
         {
-            var runner = new CliToolRunner(Env, null);
+            var runner = new CliToolRunner(Env, null, auditLog: null);
             var command = new OverlapDetectingCommand();
 
             var first = Task.Run(() => runner.Run(command, new string[0], null));
@@ -170,6 +179,193 @@ namespace RvtDevHarness.Tests.Unit
             command.Release.Set();
             Assert.That(Task.WaitAll(new[] { first, second }, TimeSpan.FromSeconds(10)), Is.True);
             Assert.That(command.SawOverlap, Is.False);
+        }
+
+        private static string NewTempAuditDir()
+        {
+            return Path.Combine(Path.GetTempPath(), "RvtDevHarnessTests", Guid.NewGuid().ToString("N"));
+        }
+
+        private static void DeleteIfExists(string dir)
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+
+        [Test]
+        public void Run_OnSuccess_RecordsOneAuditLineWithTheToolNameAndExitCode()
+        {
+            var tempDir = NewTempAuditDir();
+            try
+            {
+                var runner = new CliToolRunner(Env, null, new McpAuditLog(tempDir));
+                var command = new FakeCommand { ExitCode = 0, StdoutLine = "all good" };
+
+                runner.Run(command, new[] { "fake", "--json" }, null, "revit_query");
+
+                var file = Directory.GetFiles(tempDir).Single();
+                var line = File.ReadAllLines(file).Single();
+                var root = JsonSerializer.Deserialize<JsonElement>(line);
+
+                Assert.That(root.GetProperty("tool").GetString(), Is.EqualTo("revit_query"));
+                Assert.That(root.GetProperty("exitCode").GetInt32(), Is.EqualTo(0));
+            }
+            finally
+            {
+                DeleteIfExists(tempDir);
+            }
+        }
+
+        [Test]
+        public void Run_WhenTheCommandThrows_StillRecordsAnAuditLine()
+        {
+            var tempDir = NewTempAuditDir();
+            try
+            {
+                var runner = new CliToolRunner(Env, null, new McpAuditLog(tempDir));
+                var command = new FakeCommand { Throw = new InvalidOperationException("boom") };
+
+                runner.Run(command, new string[0], null, "revit_eval");
+
+                var file = Directory.GetFiles(tempDir).Single();
+                var line = File.ReadAllLines(file).Single();
+                var root = JsonSerializer.Deserialize<JsonElement>(line);
+
+                Assert.That(root.GetProperty("exitCode").GetInt32(), Is.EqualTo(1));
+            }
+            finally
+            {
+                DeleteIfExists(tempDir);
+            }
+        }
+
+        [Test]
+        public void Run_WhenTheEnvironmentFactoryThrows_StillRecordsAnAuditLine()
+        {
+            var tempDir = NewTempAuditDir();
+            try
+            {
+                var runner = new CliToolRunner(_ => throw new IOException("no repo"), null, new McpAuditLog(tempDir));
+
+                var outcome = runner.Run(new FakeCommand(), new string[0], null, "harness_status");
+
+                Assert.That(outcome.ExitCode, Is.EqualTo(1));
+
+                var file = Directory.GetFiles(tempDir).Single();
+                var line = File.ReadAllLines(file).Single();
+                var root = JsonSerializer.Deserialize<JsonElement>(line);
+
+                Assert.That(root.GetProperty("exitCode").GetInt32(), Is.EqualTo(1));
+            }
+            finally
+            {
+                DeleteIfExists(tempDir);
+            }
+        }
+
+        [Test]
+        public void Run_WithSixConcurrentSlowCalls_AdmitsFiveAndRefusesTheSixth()
+        {
+            // No [Timeout]/[CancelAfter]: NUnit's TimeoutAttribute throws "TargetFramework doesn't support
+            // timeout on tests" on net8.0 (Thread.Abort no longer exists), and CancelAfterAttribute's
+            // cancellation token has to be actively monitored by the test body - it cannot interrupt a
+            // blocking synchronous call such as runner.Run. Instead, the one call that could hang forever
+            // under the pre-fix behaviour (the refusal) runs on its own task with a bounded Wait, so a
+            // regression fails this test instead of hanging the run.
+            var runner = new CliToolRunner(Env, null, auditLog: null);
+            var command = new OverlapDetectingCommand();
+
+            var first = Task.Run(() => runner.Run(command, new string[0], null));
+            Assert.That(command.FirstEntered.Wait(TimeSpan.FromSeconds(5)), Is.True, "the first call never entered Run");
+
+            var others = new List<Task<ToolOutcome>>();
+            for (var i = 0; i < 4; i++)
+            {
+                others.Add(Task.Run(() => runner.Run(command, new string[0], null)));
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (runner.InFlight != 5 && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(10);
+            }
+            Assert.That(runner.InFlight, Is.EqualTo(5), "expected five admitted calls (one running, four waiting)");
+
+            var sixth = Task.Run(() => runner.Run(command, new string[0], null));
+            Assert.That(sixth.Wait(TimeSpan.FromSeconds(10)), Is.True,
+                "the sixth call must return promptly with a refusal instead of blocking forever on the gate");
+            var refusal = sixth.Result;
+
+            Assert.That(refusal.ExitCode, Is.EqualTo(ExitCodes.BusyOrTimeout));
+            Assert.That(refusal.Stderr, Does.Contain("queue is full"));
+            Assert.That(command.EntryCount, Is.EqualTo(1), "the sixth call must never have entered the command");
+
+            command.Release.Set();
+
+            var all = new List<Task<ToolOutcome>>(others) { first };
+            Assert.That(Task.WaitAll(all.ToArray(), TimeSpan.FromSeconds(5)), Is.True);
+            foreach (var task in all)
+            {
+                Assert.That(task.Result.ExitCode, Is.EqualTo(0));
+            }
+            Assert.That(command.EntryCount, Is.EqualTo(5));
+            Assert.That(runner.InFlight, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Run_WithTheSixthConcurrentCall_RecordsTheRefusalWithExitCodeFive()
+        {
+            // See the no-[Timeout] note on Run_WithSixConcurrentSlowCalls_AdmitsFiveAndRefusesTheSixth above.
+            var tempDir = NewTempAuditDir();
+            try
+            {
+                var runner = new CliToolRunner(Env, null, new McpAuditLog(tempDir));
+                var command = new OverlapDetectingCommand();
+
+                var first = Task.Run(() => runner.Run(command, new string[0], null, "revit_eval"));
+                Assert.That(command.FirstEntered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+
+                var others = new List<Task<ToolOutcome>>();
+                for (var i = 0; i < 4; i++)
+                {
+                    others.Add(Task.Run(() => runner.Run(command, new string[0], null, "revit_eval")));
+                }
+
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (runner.InFlight != 5 && DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(10);
+                }
+                Assert.That(runner.InFlight, Is.EqualTo(5));
+
+                var sixth = Task.Run(() => runner.Run(command, new string[0], null, "revit_eval"));
+                Assert.That(sixth.Wait(TimeSpan.FromSeconds(10)), Is.True,
+                    "the sixth call must return promptly with a refusal instead of blocking forever on the gate");
+                var refusal = sixth.Result;
+                Assert.That(refusal.ExitCode, Is.EqualTo(ExitCodes.BusyOrTimeout));
+
+                command.Release.Set();
+                var all = new List<Task<ToolOutcome>>(others) { first };
+                Assert.That(Task.WaitAll(all.ToArray(), TimeSpan.FromSeconds(5)), Is.True);
+
+                var file = Directory.GetFiles(tempDir).Single();
+                var lines = File.ReadAllLines(file);
+                Assert.That(lines, Has.Length.EqualTo(6));
+
+                var refusalLines = lines
+                    .Select(l => JsonSerializer.Deserialize<JsonElement>(l))
+                    .Where(e => e.GetProperty("exitCode").GetInt32() == 5)
+                    .ToArray();
+                Assert.That(refusalLines, Has.Length.EqualTo(1));
+                Assert.That(refusalLines[0].GetProperty("durationMs").GetInt64(), Is.LessThan(50));
+                Assert.That(command.EntryCount, Is.EqualTo(5), "the refused sixth call must never have entered the command");
+            }
+            finally
+            {
+                DeleteIfExists(tempDir);
+            }
         }
 
         [Test]
@@ -202,6 +398,124 @@ namespace RvtDevHarness.Tests.Unit
             var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "only stdout", string.Empty));
 
             Assert.That(Text(result), Does.Not.Contain("--- stderr ---"));
+        }
+
+        [Test]
+        public void ToCallToolResult_WithOkExitCode_SetsExitNameOkTrueAndNullRunIdDataSummary()
+        {
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "hi", string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("exitName").GetString(), Is.EqualTo("Ok"));
+            Assert.That(fields.GetProperty("ok").GetBoolean(), Is.True);
+            Assert.That(fields.GetProperty("runId").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.GetProperty("data").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.GetProperty("summary").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        }
+
+        [Test]
+        public void ToCallToolResult_WithGateClosedExitCode_MapsExitNameToGateClosed()
+        {
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(8, string.Empty, string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("exitName").GetString(), Is.EqualTo("GateClosed"));
+            Assert.That(fields.GetProperty("ok").GetBoolean(), Is.False);
+        }
+
+        [Test]
+        public void ToCallToolResult_WithUnmappedExitCode_ExitNameIsUnknown()
+        {
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(42, string.Empty, string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("exitName").GetString(), Is.EqualTo("Unknown"));
+        }
+
+        [Test]
+        public void ToCallToolResult_WithShortStdout_IsNotTruncatedAndStdoutTailIsNull()
+        {
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "short", string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.False);
+            Assert.That(fields.GetProperty("stdoutTail").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.GetProperty("stdout").GetString(), Is.EqualTo("short"));
+        }
+
+        [Test]
+        public void ToCallToolResult_WithStdoutOverSixteenKb_TruncatesStdoutAndSetsStdoutTail()
+        {
+            var stdout = new string('a', 20000);
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, stdout, string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.True);
+            Assert.That(Encoding.UTF8.GetByteCount(fields.GetProperty("stdout").GetString()!), Is.LessThanOrEqualTo(16384));
+            Assert.That(fields.GetProperty("stdoutTail").GetString(), Is.EqualTo(stdout.Substring(stdout.Length - 4096)));
+        }
+
+        [Test]
+        public void CapUtf8_WithSurrogatePairStraddlingTheCap_DoesNotSplitThePair()
+        {
+            var s = "a" + string.Concat(Enumerable.Repeat("\U0001F600", 5000));
+
+            var (text, truncated) = HarnessToolResult.CapUtf8(s, 16384);
+
+            Assert.That(truncated, Is.True);
+            Assert.That(char.IsHighSurrogate(text[text.Length - 1]), Is.False);
+            Assert.That(char.IsLowSurrogate(text[text.Length - 1]), Is.True);
+            Assert.That(Encoding.UTF8.GetByteCount(text), Is.LessThanOrEqualTo(16384));
+        }
+
+        [Test]
+        public void Tail_WhenTheCutLandsOnALowSurrogate_StartsOnTheNextChar()
+        {
+            var s = string.Concat(Enumerable.Repeat("\U0001F600", 9000)) + "z";
+
+            var tail = HarnessToolResult.Tail(s, 4096);
+
+            Assert.That(char.IsLowSurrogate(tail[0]), Is.False);
+        }
+
+        [Test]
+        public void ToCallToolResult_WithLongTextOverrideAndShortStdout_IsTruncatedWithNullStdoutTail()
+        {
+            var textOverride = new string('a', 20000);
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "short", string.Empty), textOverride, null);
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.True);
+            Assert.That(fields.GetProperty("stdoutTail").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.GetProperty("stdout").GetString(), Is.EqualTo("short"));
+        }
+
+        [Test]
+        public void ToCallToolResult_ExtrasNamedLikeEnvelopeKeys_AreOverwritten()
+        {
+            var extras = new Dictionary<string, object?>
+            {
+                ["ok"] = "forged",
+                ["data"] = 123,
+                ["exitCode"] = 99,
+            };
+
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "hi", string.Empty), null, extras);
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("ok").GetBoolean(), Is.True);
+            Assert.That(fields.GetProperty("data").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.GetProperty("exitCode").GetInt32(), Is.EqualTo(0));
+
+            var names = new List<string>();
+            foreach (var prop in fields.EnumerateObject())
+            {
+                names.Add(prop.Name);
+            }
+            foreach (var expectedName in new[] { "exitCode", "exitName", "runId", "ok", "summary", "data", "truncated", "stdoutTail", "stdout", "stderr" })
+            {
+                Assert.That(names, Does.Contain(expectedName));
+            }
         }
 
         private static string Text(ModelContextProtocol.Protocol.CallToolResult result)

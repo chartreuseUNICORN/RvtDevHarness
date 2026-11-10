@@ -376,9 +376,25 @@ An MCP client (Claude Code, Claude Desktop, or any other MCP host) can drive the
 design doc §20.
 
 - **Machine locations:** exe deployed to `%LOCALAPPDATA%\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe`;
-  optional overlay config `%LOCALAPPDATA%\RvtDevHarness\mcp.json` (`exePath`, `port`, `repo`); the
-  server's loopback port is published as `mcpPort` in the session stamp
+  optional overlay config `%LOCALAPPDATA%\RvtDevHarness\mcp.json` (`exePath`, `port`, `repo`,
+  `allowedRepos`); the server's loopback port is published as `mcpPort` in the session stamp
   (`%LOCALAPPDATA%\RvtDevHarness\sessions\<pid>.json`), `0` when not running.
+- **`allowedRepos` (human-maintained allow-list):** `RvtDevHarness.Mcp.exe serve` refuses to start (exit **7**,
+  stderr names the file, or, for the reparse-point and could-not-be-inspected refusals, the offending path)
+  unless `mcp.json` has a top-level `"allowedRepos": ["<full path>", …]` array and
+  the repo it would serve (`--repo`, or `mcp.json`'s `repo` key when the ribbon launches it, else the
+  process's current directory) canonicalizes to an entry in that array. Rules: every entry must be a
+  fully-qualified path to an existing directory; no segment of the candidate's full path may be a reparse
+  point (symlink/junction) — refused with "behind a junction or symlink"; an ancestor directory whose
+  attributes cannot be read is refused with "could not be inspected" (fix the folder's ACL or move the
+  repo, then retry). `rvtharness install-mcp` does **not** add anything to `allowedRepos` — edit this file
+  by hand once per repo you want the MCP server to serve. The `stdio` bridge is never checked against this
+  list: its own working directory/`--repo` no longer reaches any tool call (see "Tools" below). The ribbon
+  launch requires the `repo` key in `mcp.json` (without it the server serves its own install folder and exits 7).
+  `repo`, `port` and `exePath` are read once at Revit startup, so changing them needs a Revit restart, whereas
+  `allowedRepos` is re-read on every "MCP Server" toggle. A minimal working file is
+  `{"repo":"C:\\path\\to\\repo","allowedRepos":["C:\\path\\to\\repo"]}`; when the button stays off after a click,
+  read `shim.log` for `exit code 7`.
 - **Ribbon:** the "MCP Server" button in Revit toggles the HTTP server on/off. Labels: `(N/A)` — no
   launcher was built at startup (see shim log); `(NOT INSTALLED)` — run `rvtharness install-mcp`;
   `(OFF)`; `(ON :port)`. Nothing MCP-shaped runs inside Revit itself — the server is a separate process,
@@ -404,6 +420,10 @@ design doc §20.
   | `harness_test` | `test` |
   | `harness_logs` | `logs` |
   | `harness_config` | `config` |
+
+  No tool takes a `repo` argument. Which repo's `hotreload.json` a tool call runs against is fixed for the
+  whole MCP server process by the `allowedRepos` check above, at `serve` startup — the model cannot steer it
+  per call.
 
   Resources: `rvtharness://skill` (this file), `rvtharness://hotreload.json`, `rvtharness://logs/shim`
   (last 200 lines).
@@ -442,6 +462,20 @@ frontmatter (`name:` and `description:` required), backs the current file up bes
 `<repo root>\.claude\skills\rvtharness\SKILL.md`; `--path P` for another skill, which must live under a
 `.claude\skills\` folder. Prefer this over editing in place when you are handing the human a revised
 skill: the backup makes the change reviewable and reversible.
+
+## Tool result envelope
+
+Every MCP tool result's `structuredContent` carries a typed envelope: `exitCode`, `exitName` (the
+`ExitCodes` constant name, e.g. `GateClosed`), `runId` (null until Phase 3), `ok` (`exitCode == 0`),
+`summary` and `data` (reserved, null for now), `truncated`, `stdoutTail`, plus the legacy `stdout`/`stderr`
+(kept). The text content and the `stdout` key are capped at 16 KB (16384 UTF-8 bytes, never splitting a
+character); when `stdout` itself was cut, `stdoutTail` holds its last 4096 characters, otherwise it is null;
+`truncated` is true when either the text or `stdout` was cut. `stderr` and any per-tool extra fields
+(`previewed`, `gateOpen`, `changeSetId`, …) are not capped. Tool annotations on the wire: `harness_status`,
+`revit_query`, `harness_logs`, `harness_config` are `readOnlyHint: true`; `revit_eval`/`revit_run` are
+`destructiveHint: true`; every other tool is `destructiveHint: false` (a preview always rolls back; clear only
+removes a pending set; build/reload/test change files, not the model) and `revit_preview_clear` is also
+`idempotentHint: true`; all eleven are `openWorldHint: false`.
 
 ## Troubleshooting
 

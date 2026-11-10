@@ -349,8 +349,10 @@ namespace RvtDevHarness.Mcp
         }
 
         /// <summary>
-        /// Fills in the bridge's configured repo when the client did not name one. An explicitly supplied
-        /// <c>repo</c> is never overwritten - the client's own choice wins.
+        /// The bridge owns <c>repo</c>: when a default repo is configured, the upstream always sees that
+        /// default, regardless of what the client sent (overwrite, not merge); with no default configured,
+        /// any client-supplied <c>repo</c> is stripped instead. A client-supplied value is never forwarded
+        /// unchanged, so a compromised MCP client cannot redirect a call at an arbitrary repo.
         /// </summary>
         private IReadOnlyDictionary<string, object?>? WithDefaultRepo(IDictionary<string, JsonElement>? args)
         {
@@ -363,9 +365,13 @@ namespace RvtDevHarness.Mcp
                 }
             }
 
-            if (_defaultRepo != null && !forwarded.ContainsKey(RepoArgument))
+            if (_defaultRepo != null)
             {
                 forwarded[RepoArgument] = JsonSerializer.SerializeToElement(_defaultRepo);
+            }
+            else
+            {
+                forwarded.Remove(RepoArgument);
             }
 
             return forwarded.Count == 0 ? null : forwarded;
