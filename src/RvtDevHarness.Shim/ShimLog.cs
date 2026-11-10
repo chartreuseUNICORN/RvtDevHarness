@@ -214,7 +214,7 @@ namespace RvtDevHarness.Shim
     /// exactly once, in <see cref="Enter"/> (<see cref="Sanitize"/>), so a stored id can never carry a
     /// line break, a tag-closing bracket or more than <see cref="MaxLength"/> characters into a log line.
     /// </summary>
-    public sealed class RunScope : IDisposable
+    internal sealed class RunScope : IDisposable
     {
         /// <summary>Longest id kept; anything beyond it is dropped.</summary>
         internal const int MaxLength = 64;
@@ -288,8 +288,15 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Restores the scope that was current when this one was entered. Idempotent: a second call does
-        /// nothing.
+        /// Ends this scope. Idempotent: a second call does nothing. Chain-aware, so out-of-order disposal
+        /// never leaves an already-disposed scope current:
+        /// <list type="bullet">
+        /// <item>When this scope is on the calling thread's current chain (it is current, or an inner
+        /// scope entered after it still is), the current scope becomes this scope's nearest
+        /// NOT-yet-disposed predecessor. That also unwinds any inner scope that leaked.</item>
+        /// <item>When it is not on the chain (an outer scope already unwound it, or it belongs to another
+        /// thread), nothing changes: the scope that is current now belongs to someone else.</item>
+        /// </list>
         /// </summary>
         public void Dispose()
         {
@@ -299,7 +306,21 @@ namespace RvtDevHarness.Shim
             }
 
             _disposed = true;
-            _current = _previous;
+
+            for (var s = _current; s != null; s = s._previous)
+            {
+                if (ReferenceEquals(s, this))
+                {
+                    var restore = _previous;
+                    while (restore != null && restore._disposed)
+                    {
+                        restore = restore._previous;
+                    }
+
+                    _current = restore;
+                    return;
+                }
+            }
         }
     }
 }

@@ -222,7 +222,12 @@ namespace RvtDevHarness.Shim
             {
                 var request = ctx.Request;
                 var method = request.HttpMethod ?? string.Empty;
-                var path = request.Url?.AbsolutePath ?? string.Empty;
+                // Routes are matched on the RAW request target, never on Url.AbsolutePath (which net48
+                // collapses and decodes and net8 does not): "" for anything malformed, which matches no
+                // route. The result carries no control character into the log lines below, and those
+                // lines print only logPath, whose query string (if any) is replaced by a constant marker.
+                var path = HttpRouting.CanonicalPath(request.RawUrl);
+                var logPath = HttpRouting.PathForLog(path);
 
                 // Defence in depth: the prefix already restricts this listener to loopback, so a
                 // non-loopback peer should be impossible. Refuse rather than serve if that ever changes.
@@ -256,7 +261,7 @@ namespace RvtDevHarness.Shim
                 switch (decision.Action)
                 {
                     case HttpAction.Reject:
-                        ShimLog.Debug("HttpServer rejected " + method + " " + path + ": " + decision.Status);
+                        ShimLog.Debug("HttpServer rejected " + method + " " + logPath + ": " + decision.Status);
                         Respond(ctx, decision.Status, new ErrorResponse
                         {
                             Code = decision.Code,
@@ -265,12 +270,12 @@ namespace RvtDevHarness.Shim
                         return;
 
                     case HttpAction.PingMinimal:
-                        ShimLog.Debug("HttpServer request: " + method + " " + path + " (unauthenticated ping)");
+                        ShimLog.Debug("HttpServer request: " + method + " " + logPath + " (unauthenticated ping)");
                         Respond(ctx, 200, HttpRouting.MinimalPingBody());
                         return;
 
                     case HttpAction.PingFull:
-                        ShimLog.Debug("HttpServer request: " + method + " " + path);
+                        ShimLog.Debug("HttpServer request: " + method + " " + logPath);
                         var ping = _pingFactory();
                         Respond(ctx, 200, ping.Encode());
                         return;
@@ -313,7 +318,7 @@ namespace RvtDevHarness.Shim
                 // The token travels only in the header; if a client also put one in the body it must not
                 // reach the log (or, below, the core).
                 ShimLog.Debug(
-                    "HttpServer request: " + method + " " + path + " " +
+                    "HttpServer request: " + method + " " + logPath + " " +
                     (SessionSecret.WithoutToken(body) ?? "<unparseable body, " + body.Length + " chars>"));
 
                 PipeRequest parsed;
@@ -333,7 +338,8 @@ namespace RvtDevHarness.Shim
 
                 // Shape check, not a permission check: every dispatch route but "preview-clear" carries
                 // a run-shaped payload. "preview-clear" deliberately carries none, so Parse hands back a
-                // bare PipeRequest for it and rejecting that here would make the route unreachable.
+                // bare PipeRequest for it and rejecting that here would make the route unreachable. A
+                // core.* op is exempt too: its payload is defined by the Core feature it names.
                 if (HttpRouting.RequiresRunPayload(op) && !(parsed is RunRequest))
                 {
                     Respond(ctx, 400, new ErrorResponse
@@ -369,7 +375,9 @@ namespace RvtDevHarness.Shim
                 // stripped (a core may read fields this shim never heard of, but never the secret; the
                 // HTTP token carrier is ONLY the header). `op` — derived from the URL path above — is what
                 // decides where it goes, and the parsed request's Op was overwritten with it so logging
-                // reflects the authoritative op.
+                // reflects the authoritative op. For a core.* op the forwarded JSON's own `op` member is
+                // rewritten to that URL-derived op as well (never consulted), so a Core handler reading the
+                // body sees the same op the router was given.
                 var forward = SessionSecret.WithoutToken(body);
                 if (forward == null)
                 {
@@ -380,6 +388,21 @@ namespace RvtDevHarness.Shim
                         Message = "malformed request: expected a JSON object",
                     }.Encode());
                     return;
+                }
+
+                if (op.StartsWith(Ops.CorePrefix, StringComparison.Ordinal))
+                {
+                    forward = HttpRouting.WithOp(forward, op);
+                    if (forward == null)
+                    {
+                        Respond(ctx, 400, new ErrorResponse
+                        {
+                            Id = parsed.Id,
+                            Code = ErrorCodes.Exception,
+                            Message = "malformed request: expected a JSON object",
+                        }.Encode());
+                        return;
+                    }
                 }
 
                 var response = _routeRequest(op, forward, null);

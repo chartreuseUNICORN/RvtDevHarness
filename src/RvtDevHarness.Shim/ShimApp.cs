@@ -581,6 +581,10 @@ namespace RvtDevHarness.Shim
         /// <item><c>core-reload</c> — kernel-handled, and dispatched onto the UI thread through the ONE
         /// work-item slot, so a swap cannot interleave with a run (and arrives rail-bracketed via
         /// <see cref="HarnessEventHandler.Execute"/>).</item>
+        /// <item><c>core.&lt;name&gt;</c> with a name that fails <see cref="HttpRouting"/>'s core-name rule — a
+        /// constant <c>unknown op</c> (never echoing the client's op), so the pipe, whose op is the
+        /// envelope field, gets the same name rule as HTTP (where <c>OpForPost</c> already enforced it).
+        /// A valid <c>core.*</c> op falls through to the core like any other op.</item>
         /// <item>everything else — the loaded core, which is the ONLY path to hot-loaded impl code. With
         /// no core (null) EVERY op, run/query/eval included, is an honest <c>no-core</c>: the kernel runs
         /// nothing hot-loaded of its own accord apart from the core swap above and the ribbon's "Re-run
@@ -603,6 +607,12 @@ namespace RvtDevHarness.Shim
                 if (string.Equals(opLabel, Ops.CoreReload, StringComparison.Ordinal))
                 {
                     return RouteCoreReload(requestJson, onQueued);
+                }
+
+                if (opLabel.StartsWith(Ops.CorePrefix, StringComparison.Ordinal) &&
+                    !HttpRouting.IsValidCoreName(opLabel.Substring(Ops.CorePrefix.Length)))
+                {
+                    return new ErrorResponse { Code = ErrorCodes.Exception, Message = "unknown op" };
                 }
 
                 var fromCore = _coreHost?.HandleRequest(opLabel, requestJson, onQueued);

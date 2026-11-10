@@ -37,6 +37,14 @@ namespace RvtDevHarness.Tests.Unit
         private string? _lastRequestJson;
         private bool _ackOnQueued;
 
+        // Request log scope as seen on the loop thread (WP-1.8b A2 / audit WP-1.7 F2).
+        private string? _routerScopeRunId;
+        private string? _routerScopeReqId;
+        private bool _routerSawScope;
+        private int _routerThread;
+        private bool _pingSawScope;
+        private int _pingThread;
+
         [SetUp]
         public void SetUp()
         {
@@ -46,6 +54,12 @@ namespace RvtDevHarness.Tests.Unit
             _lastOp = null;
             _lastRequestJson = null;
             _ackOnQueued = false;
+            _routerScopeRunId = null;
+            _routerScopeReqId = null;
+            _routerSawScope = false;
+            _routerThread = 0;
+            _pingSawScope = false;
+            _pingThread = 0;
             _stopped = false;
             _pid = RandomPid();
             _pipeName = PipeNaming.ForPid(_pid);
@@ -72,6 +86,8 @@ namespace RvtDevHarness.Tests.Unit
                 () =>
                 {
                     Interlocked.Increment(ref _pingCalls);
+                    _pingSawScope = RunScope.Current != null;
+                    _pingThread = Environment.CurrentManagedThreadId;
                     return new PingResultResponse { Ok = true, Pid = 42, ShimHash = "h" };
                 },
                 (op, requestJson, onQueued) =>
@@ -79,6 +95,10 @@ namespace RvtDevHarness.Tests.Unit
                     Interlocked.Increment(ref _routeCalls);
                     _lastOp = op;
                     _lastRequestJson = requestJson;
+                    _routerSawScope = RunScope.Current != null;
+                    _routerScopeRunId = RunScope.CurrentRunId;
+                    _routerScopeReqId = RunScope.CurrentReqId;
+                    _routerThread = Environment.CurrentManagedThreadId;
                     if (_ackOnQueued)
                     {
                         // No delay after the ack: the terminal line follows at once, the worst case for a
@@ -299,6 +319,80 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_lastRequestJson, Does.Contain("assemblyPath"));
             Assert.That(_lastRequestJson, Does.Contain(Id));
             Assert.That(lines[0], Does.Not.Contain(Good));
+        }
+
+        /// <summary>WP-1.8b test 13: an authenticated <c>core.*</c> pipe op reaches the router unchanged in op, token-free.</summary>
+        [Test]
+        public void ValidToken_CoreOp_ReachesRouterAsCoreOp_WithoutToken()
+        {
+            var lines = Exchange("{\"v\":" + ProtocolConstants.Version + ",\"op\":\"core.status\",\"id\":\"p1\",\"token\":\"" + Good + "\"}");
+
+            var response = ExpectOne(lines);
+            Assert.That(response.Id, Is.EqualTo("p1"));
+            Assert.That(_routeCalls, Is.EqualTo(1));
+            Assert.That(_lastOp, Is.EqualTo("core.status"));
+            var forwarded = (Dictionary<string, object?>)JsonCodec.Parse(_lastRequestJson!)!;
+            Assert.That(forwarded.ContainsKey("token"), Is.False);
+            Assert.That(forwarded["op"], Is.EqualTo("core.status"));
+            Assert.That(forwarded["id"], Is.EqualTo("p1"));
+            Assert.That(_lastRequestJson, Does.Not.Contain(Good));
+            Assert.That(lines[0], Does.Not.Contain(Good));
+        }
+
+        // ---- 3b. request log scope on the pipe (WP-1.8b A2, audit WP-1.7 F2) ------------------------------
+        // The pipe has ONE loop thread, so successive connections run on the same thread and a leaked scope
+        // would be visible to the next one. The full-ping factory runs before any scope is entered.
+
+        [Test]
+        public void Scope_AuthedRequest_RouterRunsInsideIt_AndItIsGoneAfterwards()
+        {
+            ExpectOne(Exchange(Line("run", "\"@GOOD@\"", id: "q1", extra: "\"runId\":\"r-9\"")));
+
+            Assert.That(_routeCalls, Is.EqualTo(1));
+            Assert.That(_routerSawScope, Is.True);
+            Assert.That(_routerScopeRunId, Is.EqualTo("r-9"));
+            Assert.That(_routerScopeReqId, Is.EqualTo("q1"));
+
+            ExpectOne(Exchange(Line("ping", "\"@GOOD@\"")));
+            Assert.That(_pingCalls, Is.EqualTo(1));
+            Assert.That(_pingThread, Is.EqualTo(_routerThread), "both connections ran on the one loop thread");
+            Assert.That(_pingSawScope, Is.False, "the request scope must be gone once its connection is answered");
+        }
+
+        [Test]
+        public void Scope_UnauthenticatedRequest_AndPings_NeverEnterAScope()
+        {
+            // An unauthenticated run carrying a runId: refused before any scope, router never called.
+            var refused = ExpectOne(Exchange(Line("run", null, id: "u1", extra: "\"runId\":\"EVIL\""))) as ErrorResponse;
+            Assert.That(refused, Is.Not.Null);
+            Assert.That(refused!.Code, Is.EqualTo(ErrorCodes.Unauthorized));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+
+            // The minimal (unauthenticated) ping with a runId: answered without any callback.
+            Assert.That(Exchange(Line("ping", null, extra: "\"runId\":\"MINPING\"")), Has.Count.EqualTo(1));
+            Assert.That(_pingCalls, Is.EqualTo(0));
+
+            // An authenticated ping with a runId: answered BEFORE the scope, so its factory sees none, and
+            // nothing from the two requests above leaked onto the loop thread either.
+            ExpectOne(Exchange(Line("ping", "\"@GOOD@\"", extra: "\"runId\":\"PINGRUN\"")));
+            Assert.That(_pingCalls, Is.EqualTo(1));
+            Assert.That(_pingSawScope, Is.False);
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Scope_TwoSuccessiveConnections_DoNotLeakATag()
+        {
+            ExpectOne(Exchange(Line("run", "\"@GOOD@\"", id: "first", extra: "\"runId\":\"r-1\"")));
+            var firstThread = _routerThread;
+            Assert.That(_routerScopeRunId, Is.EqualTo("r-1"));
+
+            ExpectOne(Exchange(Line("run", "\"@GOOD@\"", id: "second")));
+
+            Assert.That(_routeCalls, Is.EqualTo(2));
+            Assert.That(_routerThread, Is.EqualTo(firstThread), "both connections ran on the one loop thread");
+            Assert.That(_routerScopeRunId, Is.Null, "the second request carries no runId and must see none");
+            Assert.That(_routerScopeReqId, Is.EqualTo("second"));
         }
 
         [Test]

@@ -81,7 +81,6 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("/core/reload/x")]
         [TestCase("/core/reload//")]
         [TestCase("/core//reload")]
-        [TestCase("/core/reloads")]
         [TestCase("/Core/reload")]
         [TestCase("/api/core/reload")]
         [TestCase("core/reload")]
@@ -246,6 +245,240 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(HttpRouting.BasePort, Is.EqualTo(51100));
             Assert.That(HttpRouting.PortAttempts, Is.EqualTo(50));
             Assert.That(HttpRouting.MaxBodyBytes, Is.EqualTo(1048576L));
+        }
+
+        // -------- WP-1.8b: CanonicalPath (the raw request target, identical on net48 and net8) --------
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("core/x")]
+        [TestCase("http://127.0.0.1:1/run")]
+        [TestCase("http://example.invalid/core/x")]
+        [TestCase("*")]
+        [TestCase("/a%2fb")]
+        [TestCase("/a%2Fb")]
+        [TestCase("/a%2e%2e")]
+        [TestCase("/a\\b")]
+        [TestCase("/a b")]
+        [TestCase("/a\tb")]
+        [TestCase("/a\r\nb")]
+        [TestCase("/a\0b")]
+        [TestCase("/a#f")]
+        [TestCase("/a\u007fb")]
+        [TestCase("/a\u0001b")]
+        public void CanonicalPath_Table_Rejected(string? raw)
+        {
+            Assert.That(HttpRouting.CanonicalPath(raw), Is.EqualTo(string.Empty));
+        }
+
+        [TestCase("/run")]
+        [TestCase("//run")]
+        [TestCase("/core/x?y=1")]
+        [TestCase("/core/x/")]
+        [TestCase("/core/../run")]
+        [TestCase("/CORE/X")]
+        [TestCase("/")]
+        [TestCase("/core/\u00e9")]
+        public void CanonicalPath_Table_ReturnedUnchanged(string raw)
+        {
+            Assert.That(HttpRouting.CanonicalPath(raw), Is.SameAs(raw));
+        }
+
+        [Test]
+        public void CanonicalPath_LengthCap_Is2048()
+        {
+            var atCap = "/" + new string('a', 2047);
+            var overCap = "/" + new string('a', 2048);
+
+            Assert.That(HttpRouting.CanonicalPath(atCap), Is.EqualTo(atCap));
+            Assert.That(HttpRouting.CanonicalPath(overCap), Is.EqualTo(string.Empty));
+        }
+
+        // -------- WP-1.8b: PathForLog (no query text ever reaches a log line) --------
+
+        private const string Hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        [TestCase("/run", "/run", TestName = "PathForLog_NoQuery_Unchanged")]
+        [TestCase("/core/status", "/core/status", TestName = "PathForLog_CorePath_Unchanged")]
+        [TestCase("/run?", "/run?<query>", TestName = "PathForLog_BareQuestionMark")]
+        [TestCase("/run?token=" + Hex64, "/run?<query>", TestName = "PathForLog_TokenQuery")]
+        [TestCase("/core/status?x=1&token=" + Hex64, "/core/status?<query>", TestName = "PathForLog_CoreTokenQuery")]
+        [TestCase("/run??x=1", "/run?<query>", TestName = "PathForLog_DoubleQuestionMark")]
+        [TestCase("?x", "?<query>", TestName = "PathForLog_OnlyAQuery")]
+        [TestCase("", "", TestName = "PathForLog_Empty")]
+        [TestCase(null, "", TestName = "PathForLog_Null")]
+        public void PathForLog_Table(string? path, string expected)
+        {
+            Assert.That(HttpRouting.PathForLog(path), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void PathForLog_OfACanonicalTargetWithATokenQuery_NeverContainsTheToken()
+        {
+            var raw = "/run?token=" + Hex64;
+            var canonical = HttpRouting.CanonicalPath(raw);
+
+            Assert.That(canonical, Is.EqualTo(raw), "routing keeps the untruncated target");
+            Assert.That(HttpRouting.PathForLog(canonical), Does.Not.Contain(Hex64));
+            Assert.That(HttpRouting.PathForLog(canonical), Does.Not.Contain("token"));
+        }
+
+        // -------- WP-1.8b: IsValidCoreName --------
+
+        public static IEnumerable<TestCaseData> ValidCoreNames()
+        {
+            yield return new TestCaseData("a");
+            yield return new TestCaseData("status");
+            yield return new TestCaseData("a.b-c9");
+            yield return new TestCaseData("0");
+            yield return new TestCaseData("reloads");
+            yield return new TestCaseData("reload.");
+            yield return new TestCaseData(new string('a', 64)).SetName("IsValidCoreName_Accepts_64a");
+        }
+
+        [TestCaseSource(nameof(ValidCoreNames))]
+        public void IsValidCoreName_Accepts(string name)
+        {
+            Assert.That(HttpRouting.IsValidCoreName(name), Is.True);
+        }
+
+        public static IEnumerable<TestCaseData> InvalidCoreNames()
+        {
+            var rows = new (string? Name, string Label)[]
+            {
+                (null, "null"), ("", "empty"), (new string('a', 65), "65a"), ("Status", "Status"), ("sTatus", "sTatus"),
+                (".", "dot"), ("..", "dotdot"), ("-x", "dash-x"), (".x", "dot-x"), ("a..b", "a..b"), ("a/b", "a-slash-b"),
+                ("a b", "a-space-b"), ("a\n", "a-LF"), ("a%2e", "a-pct2e"), ("reload", "reload"), ("\u00e9", "e-acute"),
+                ("\uff41", "fullwidth-a"), ("a_b", "a_b"), ("a\0", "a-NUL"), ("a\\b", "a-backslash-b"), ("a?b", "a-query"),
+                ("a#b", "a-hash"), ("\u0430", "cyrillic-a"), ("a\u2028", "a-LS"), ("x/", "trailing-slash"), ("A", "A"),
+                ("a:b", "a-colon-b"), ("\u0131", "dotless-i"),
+            };
+            foreach (var (name, label) in rows)
+            {
+                yield return new TestCaseData(name).SetName("IsValidCoreName_Rejects_" + label);
+            }
+        }
+
+        [TestCaseSource(nameof(InvalidCoreNames))]
+        public void IsValidCoreName_Rejects(string? name)
+        {
+            Assert.That(HttpRouting.IsValidCoreName(name), Is.False);
+        }
+
+        // -------- WP-1.8b: OpForPost /core/{name} --------
+
+        public static IEnumerable<TestCaseData> CoreNameRoutes()
+        {
+            yield return new TestCaseData("/core/status", "core.status");
+            yield return new TestCaseData("/core/a.b-c", "core.a.b-c");
+            yield return new TestCaseData("/core/reloads", "core.reloads");
+            yield return new TestCaseData("/core/reload.", "core.reload.");
+            yield return new TestCaseData("/core/run", "core.run");
+            yield return new TestCaseData("/core/" + new string('a', 64), "core." + new string('a', 64)).SetName("OpForPost_MapsCoreNames_64a");
+        }
+
+        [TestCaseSource(nameof(CoreNameRoutes))]
+        public void OpForPost_MapsCoreNames(string path, string expected)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.EqualTo(expected));
+            Assert.That(HttpRouting.CoreOpForPath(path), Is.EqualTo(expected));
+        }
+
+        [TestCase("/core/reload")]
+        [TestCase("/core/reload/")]
+        public void OpForPost_CoreReloadStaysTheFixedKernelRoute(string path)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.EqualTo(Ops.CoreReload));
+            Assert.That(HttpRouting.CoreOpForPath(path), Is.Null, "reload is never a generic core name");
+        }
+
+        public static IEnumerable<TestCaseData> CoreNearMisses()
+        {
+            var rows = new[]
+            {
+                "/core", "/core/", "/core//x", "/core/x/", "/core/x/y", "/core/X", "/Core/x", "/core/..", "/core/.",
+                "/core/reload/x", "/core/reload//", "/api/core/x", "core/x", "/core/x?y=1", "/core/a%2eb", "/core/../run",
+                "/core/./x", "//core/x", "/CORE/x", "/core/x#y", "/core/a\\b", "/core/-x",
+            };
+            foreach (var path in rows)
+            {
+                yield return new TestCaseData(path);
+            }
+
+            yield return new TestCaseData("/core/" + new string('a', 65)).SetName("OpForPost_CoreNearMisses_AreNull_65a");
+        }
+
+        [TestCaseSource(nameof(CoreNearMisses))]
+        public void OpForPost_CoreNearMisses_AreNull(string path)
+        {
+            Assert.That(HttpRouting.OpForPost(path), Is.Null);
+        }
+
+        [Test]
+        public void CoreOpForPath_Null_IsNull()
+        {
+            Assert.That(HttpRouting.CoreOpForPath(null), Is.Null);
+        }
+
+        // -------- WP-1.8b: RequiresRunPayload for core.* --------
+
+        [TestCase("core.status")]
+        [TestCase("core.x")]
+        public void RequiresRunPayload_IsFalseForCoreOps(string op)
+        {
+            Assert.That(HttpRouting.RequiresRunPayload(op), Is.False);
+        }
+
+        [TestCase("core")]
+        [TestCase("Core.x")]
+        [TestCase("CORE.x")]
+        [TestCase("core-x")]
+        [TestCase(" core.x")]
+        public void RequiresRunPayload_IsTrueForCoreLookalikes(string op)
+        {
+            Assert.That(HttpRouting.RequiresRunPayload(op), Is.True);
+        }
+
+        // -------- WP-1.8b: WithOp --------
+
+        [Test]
+        public void WithOp_ReplacesOp_InPlace_KeepingEveryOtherMemberAndTheOrder()
+        {
+            var result = HttpRouting.WithOp("{\"v\":2,\"op\":\"run\",\"id\":\"c1\",\"runId\":\"r-7\",\"x\":[1],\"o\":{\"op\":\"inner\"}}", "core.status");
+
+            Assert.That(result, Is.EqualTo("{\"v\":2,\"op\":\"core.status\",\"id\":\"c1\",\"runId\":\"r-7\",\"x\":[1],\"o\":{\"op\":\"inner\"}}"));
+        }
+
+        [Test]
+        public void WithOp_AppendsOp_WhenTheBodyHasNone()
+        {
+            Assert.That(HttpRouting.WithOp("{\"id\":\"c1\"}", "core.x"), Is.EqualTo("{\"id\":\"c1\",\"op\":\"core.x\"}"));
+            Assert.That(HttpRouting.WithOp("{}", "core.x"), Is.EqualTo("{\"op\":\"core.x\"}"));
+        }
+
+        [Test]
+        public void WithOp_DuplicateOpKeys_EndUpAsOneUrlOp()
+        {
+            var result = HttpRouting.WithOp("{\"op\":\"run\",\"id\":\"c1\",\"op\":\"core-reload\"}", "core.status");
+            var parsed = (Dictionary<string, object?>)JsonCodec.Parse(result!)!;
+
+            Assert.That(parsed["op"], Is.EqualTo("core.status"));
+            Assert.That(parsed.Keys.Count(k => k == "op"), Is.EqualTo(1));
+            Assert.That(result!.IndexOf("core-reload", StringComparison.Ordinal), Is.EqualTo(-1));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("{bad")]
+        [TestCase("null")]
+        [TestCase("[1]")]
+        [TestCase("\"op\"")]
+        [TestCase("42")]
+        [TestCase("{\"a\":1e999}")]
+        [TestCase("{\"a\":-1e999}")]
+        public void WithOp_NotAReserialisableObject_IsNull(string? json)
+        {
+            Assert.That(HttpRouting.WithOp(json, "core.x"), Is.Null);
         }
     }
 
@@ -637,6 +870,204 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(parsed["v"], Is.EqualTo((long)ProtocolConstants.Version));
             Assert.That(body, Is.EqualTo("{\"ok\":true,\"v\":" + ProtocolConstants.Version + "}"));
         }
+
+        // -------- WP-1.8b: POST /core/{name} behind the same gate --------
+
+        /// <summary>A test-name-safe spelling of a path (no '/', '.', '?').</summary>
+        private static string Label(string path) =>
+            path.Replace("/", "_").Replace(".", "dot").Replace("?", "q").Replace("=", "eq");
+
+        [Test]
+        public void Evaluate_CoreName_ValidTokenAndJson_Dispatches_WithTheUrlOp()
+        {
+            var d = E("POST", "/core/status");
+
+            Assert.That(d.Action, Is.EqualTo(HttpAction.Dispatch));
+            Assert.That(d.Op, Is.EqualTo("core.status"));
+            Assert.That(d.Status, Is.EqualTo(200));
+        }
+
+        public static IEnumerable<TestCaseData> CoreRequestsWithoutAValidToken()
+        {
+            foreach (var path in new[] { "/core/status", "/core/Bad", "/core/a/b", "/core/", "/core/reload.", "/core/" + new string('a', 65) })
+            {
+                foreach (var kind in AllTokenVariants)
+                {
+                    yield return new TestCaseData(path, kind).SetName("Evaluate_CoreName_NoValidToken_" + (path.Length > 20 ? "65a" : Label(path)) + "_" + kind);
+                }
+            }
+        }
+
+        [TestCaseSource(nameof(CoreRequestsWithoutAValidToken))]
+        public void Evaluate_CoreName_WithoutAValidToken_Is401_WhetherOrNotTheNameExists(string path, string kind)
+        {
+            var d = E("POST", path, token: TokenVariant(kind));
+
+            AssertReject(d, 401, ErrorCodes.Unauthorized);
+            Assert.That(d.Message, Is.EqualTo("missing or invalid " + SessionSecret.HeaderName), "route existence must not leak");
+        }
+
+        public static IEnumerable<TestCaseData> CoreNotFoundWithAToken()
+        {
+            foreach (var path in new[] { "/core/Bad", "/core/a/b", "/core/", "/core", "/core/x?y=1", "/core/x/", "/core/..", "/core/reload/x", "" })
+            {
+                yield return new TestCaseData(path).SetName("Evaluate_CoreName_ValidToken_404_" + (path.Length == 0 ? "empty" : Label(path)));
+            }
+
+            yield return new TestCaseData("/core/" + new string('a', 65)).SetName("Evaluate_CoreName_ValidToken_404_65a");
+        }
+
+        [TestCaseSource(nameof(CoreNotFoundWithAToken))]
+        public void Evaluate_CoreName_InvalidName_WithAValidToken_Is404(string path)
+        {
+            var d = E("POST", path);
+
+            AssertReject(d, 404, ErrorCodes.Exception);
+            Assert.That(d.Message, Is.EqualTo(HttpRouting.UnknownRouteMessage));
+        }
+
+        [TestCase("GET")]
+        [TestCase("PUT")]
+        [TestCase("HEAD")]
+        [TestCase("post")]
+        public void Evaluate_CoreName_NonPost_Is404(string method)
+        {
+            AssertReject(E(method, "/core/status"), 404, ErrorCodes.Exception);
+        }
+
+        [Test]
+        public void Evaluate_CoreName_WrongContentType_Is415()
+        {
+            AssertReject(E("POST", "/core/status", ct: "text/plain"), 415, ErrorCodes.Exception);
+        }
+
+        [Test]
+        public void Evaluate_CoreName_Order_HostThenOriginThenTokenThenRouteThenContentType()
+        {
+            var bad = new[] { "evil.example" };
+            var origin = new[] { "http://evil.example" };
+
+            AssertReject(HttpRouting.Evaluate("POST", "/core/status", Port, bad, origin, None, "text/plain", Secret), 400, ErrorCodes.Denied);
+            AssertReject(HttpRouting.Evaluate("POST", "/core/status", Port, DefaultHost, origin, ValidToken, "application/json", Secret), 403, ErrorCodes.Denied);
+            AssertReject(HttpRouting.Evaluate("POST", "/core/Bad", Port, DefaultHost, None, None, "text/plain", Secret), 401, ErrorCodes.Unauthorized);
+            AssertReject(HttpRouting.Evaluate("POST", "/core/Bad", Port, DefaultHost, None, ValidToken, "text/plain", Secret), 404, ErrorCodes.Exception);
+            AssertReject(HttpRouting.Evaluate("POST", "/core/status", Port, DefaultHost, None, ValidToken, "text/plain", Secret), 415, ErrorCodes.Exception);
+            Assert.That(HttpRouting.Evaluate("POST", "/core/status", Port, DefaultHost, None, ValidToken, "application/json", Secret).Op, Is.EqualTo("core.status"));
+        }
+
+        [Test]
+        public void UnknownRouteMessage_NamesTheCoreRoute()
+        {
+            Assert.That(
+                HttpRouting.UnknownRouteMessage,
+                Is.EqualTo("unknown route; use GET /ping or POST /run|/query|/eval|/core/reload|/core/<name>|/preview|/preview/clear"));
+        }
+
+        // -------- WP-1.8b: the raw-target canonicalisation matrix, end to end through the pure gate --------
+        // Each raw request target goes through exactly what HttpServer does (CanonicalPath(RawUrl), then
+        // Evaluate). With the token it must resolve to EITHER the one expected core.<name> op OR 404 -
+        // never run/query/eval/preview/preview-clear/core-reload; without it, always 401.
+
+        private const string GateRelevant = "run|query|eval|preview|preview-clear|core-reload";
+
+        public static IEnumerable<TestCaseData> RawTargetMatrix()
+        {
+            var rows = new (string Raw, string? Op, string Label)[]
+            {
+                ("/core/x", "core.x", "core-x"),
+                ("/core/status", "core.status", "core-status"),
+                ("/core/run", "core.run", "core-run-name"),
+                ("/core/query", "core.query", "core-query-name"),
+                ("/core/eval", "core.eval", "core-eval-name"),
+                ("/core/preview", "core.preview", "core-preview-name"),
+                ("/core/core-reload", "core.core-reload", "core-core-reload-name"),
+                ("/core/ping", "core.ping", "core-ping-name"),
+                ("/core/reloads", "core.reloads", "core-reloads"),
+                ("/core/reload.", "core.reload.", "core-reload-dot"),
+                ("/core/", null, "core-slash"),
+                ("/core", null, "core"),
+                ("/CORE/x", null, "CORE-x"),
+                ("/Core/x", null, "Core-x"),
+                ("/core/X", null, "core-X"),
+                ("/core/x/", null, "core-x-slash"),
+                ("/core/x/y", null, "core-x-y"),
+                ("/core//x", null, "core-slashslash-x"),
+                ("//core/x", null, "slashslash-core-x"),
+                ("/core/..", null, "core-dotdot"),
+                ("/core/.", null, "core-dot"),
+                ("/core/../run", null, "core-dotdot-run"),
+                ("/core/./x", null, "core-dot-x"),
+                ("/core/..%2frun", null, "core-dotdot-pct2f-run"),
+                ("/core/%2e%2e/run", null, "core-pct2e-run"),
+                ("/core/%2e%2e", null, "core-pct2e"),
+                ("/core/a%2fb", null, "core-a-pct2f-b"),
+                ("/core/a%2Fb", null, "core-a-pct2F-b"),
+                ("/core/a%5cb", null, "core-a-pct5c-b"),
+                ("/core/a\\b", null, "core-a-backslash-b"),
+                ("/core/x%00", null, "core-x-pct00"),
+                ("/core/x\0", null, "core-x-NUL"),
+                ("/core/%zz", null, "core-pctzz"),
+                ("/core/x?y", null, "core-x-query"),
+                ("/core/x?y=1", null, "core-x-query-y1"),
+                ("/core/x#y", null, "core-x-fragment"),
+                ("/core/a b", null, "core-a-space-b"),
+                ("/core/x\r\nHost: evil", null, "core-x-CRLF"),
+                ("/core/x\u007f", null, "core-x-DEL"),
+                ("/core/\u00e9", null, "core-e-acute"),
+                ("/core/\uff41", null, "core-fullwidth-a"),
+                ("/core/a\u2028", null, "core-a-LS"),
+                ("/core/reload/x", null, "core-reload-x"),
+                ("/core/Reload", null, "core-Reload"),
+                ("/core/-x", null, "core-dash-x"),
+                ("/core/a..b", null, "core-a-dotdot-b"),
+                ("/core/a_b", null, "core-a_b"),
+                ("/core/" + new string('a', 65), null, "core-65a"),
+                ("/core/" + new string('a', 3000), null, "core-3000a"),
+                ("http://127.0.0.1:51100/core/x", null, "absolute-core-x"),
+                ("http://127.0.0.1:51100/run", null, "absolute-run"),
+                ("http://example.invalid/core/x", null, "absolute-foreign-core-x"),
+                ("*", null, "asterisk"),
+                ("core/x", null, "no-leading-slash"),
+                ("", null, "empty"),
+            };
+
+            foreach (var (raw, op, label) in rows)
+            {
+                yield return new TestCaseData(raw, op).SetName("RawTarget_" + label);
+            }
+
+            yield return new TestCaseData("/core/" + new string('a', 64), "core." + new string('a', 64)).SetName("RawTarget_core-64a");
+        }
+
+        [TestCaseSource(nameof(RawTargetMatrix))]
+        public void RawTarget_ResolvesToTheExpectedCoreOp_Or404_NeverAGateRelevantOp(string raw, string? expectedOp)
+        {
+            var path = HttpRouting.CanonicalPath(raw);
+            var op = HttpRouting.OpForPost(path);
+
+            Assert.That(op, Is.EqualTo(expectedOp));
+            if (op != null)
+            {
+                Assert.That(op, Does.StartWith(Ops.CorePrefix));
+                Assert.That(HttpRouting.IsValidCoreName(op.Substring(Ops.CorePrefix.Length)), Is.True);
+            }
+
+            Assert.That(GateRelevant.Split('|'), Does.Not.Contain(op));
+
+            var authed = E("POST", path);
+            if (expectedOp == null)
+            {
+                AssertReject(authed, 404, ErrorCodes.Exception);
+            }
+            else
+            {
+                Assert.That(authed.Action, Is.EqualTo(HttpAction.Dispatch));
+                Assert.That(authed.Op, Is.EqualTo(expectedOp));
+            }
+
+            AssertReject(E("POST", path, token: None), 401, ErrorCodes.Unauthorized);
+            Assert.That(E("GET", path, token: None).Action, Is.Not.EqualTo(HttpAction.PingFull));
+        }
     }
 
     /// <summary>
@@ -657,6 +1088,9 @@ namespace RvtDevHarness.Tests.Unit
         private string? _lastBody;
         private string? _scopeRunId;
         private string? _scopeReqId;
+        private RunScope? _routerScope;
+        private int _pingCalls;
+        private int _pingsThatSawAScope;
 
         [SetUp]
         public void SetUp()
@@ -667,9 +1101,23 @@ namespace RvtDevHarness.Tests.Unit
             _lastBody = null;
             _scopeRunId = null;
             _scopeReqId = null;
+            _routerScope = null;
+            _pingCalls = 0;
+            _pingsThatSawAScope = 0;
             _server = new HttpServer(
                 _secret,
-                () => new PingResultResponse { Ok = true, Pid = 42, ShimHash = "deadbeef", HttpPort = 1 },
+                () =>
+                {
+                    // The full ping is answered BEFORE any request scope is entered: a scope seen here is
+                    // one that leaked from an earlier request on this pool thread.
+                    Interlocked.Increment(ref _pingCalls);
+                    if (RunScope.Current != null)
+                    {
+                        Interlocked.Increment(ref _pingsThatSawAScope);
+                    }
+
+                    return new PingResultResponse { Ok = true, Pid = 42, ShimHash = "deadbeef", HttpPort = 1 };
+                },
                 (op, body, _) =>
                 {
                     Interlocked.Increment(ref _routeCalls);
@@ -678,6 +1126,7 @@ namespace RvtDevHarness.Tests.Unit
                     // The router runs on the request's pool thread: record the log scope it sees there.
                     _scopeRunId = RunScope.CurrentRunId;
                     _scopeReqId = RunScope.CurrentReqId;
+                    _routerScope = RunScope.Current;
                     return new PingResultResponse { Ok = true };
                 });
 
@@ -938,6 +1387,141 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_scopeReqId, Is.EqualTo("abcd1234"));
         }
 
+        // -------- request log scope: leaks and out-of-order disposal (WP-1.8b A2, audit WP-1.7 F2/F3) --------
+
+        private static bool IsDisposed(RunScope scope) =>
+            (bool)typeof(RunScope)
+                .GetField("_disposed", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(scope)!;
+
+        /// <summary>
+        /// Order-independent HTTP leak check (WP-1.7 F2): the scope the router saw must be disposed on its
+        /// pool thread once the request is answered, so no later request on ANY pool thread - here a run of
+        /// authenticated full pings, answered before any scope is entered - and no following request
+        /// without a runId sees it.
+        /// </summary>
+        [Test]
+        public void HttpRequestScope_IsDisposedAfterTheResponse_AndNoLaterRequestSeesIt()
+        {
+            var withRunId = new RunRequest { Id = "leak1", Op = Ops.Run, AssemblyPath = "x.dll", FullClassName = "A.B", TimeoutMs = 1000, RunId = "leak-run" }.Encode();
+
+            Assert.That(Send("POST", "/run", token: _secret.Reveal(), body: withRunId).Status, Is.EqualTo(200));
+            var scope = _routerScope;
+            Assert.That(scope, Is.Not.Null, "the router runs inside the request scope");
+            Assert.That(scope!.RunId, Is.EqualTo("leak-run"));
+
+            // Disposed when Handle's try block exits, just after the response is written: wait briefly.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (!IsDisposed(scope) && sw.ElapsedMilliseconds < 5000)
+            {
+                Thread.Sleep(5);
+            }
+
+            Assert.That(IsDisposed(scope), Is.True, "the HTTP request scope must be disposed on its pool thread");
+
+            for (var i = 0; i < 20; i++)
+            {
+                Assert.That(Send("GET", "/ping", token: _secret.Reveal()).Status, Is.EqualTo(200));
+            }
+
+            Assert.That(_pingCalls, Is.EqualTo(20));
+            Assert.That(_pingsThatSawAScope, Is.EqualTo(0), "a full ping is answered outside any scope; seeing one means a leak");
+
+            Assert.That(Send("POST", "/run", token: _secret.Reveal()).Status, Is.EqualTo(200));
+            Assert.That(_scopeRunId, Is.Null, "the following request without a runId sees none");
+            Assert.That(_scopeReqId, Is.EqualTo("abcd1234"));
+            Assert.That(_routerScope, Is.Not.SameAs(scope));
+        }
+
+        /// <summary>WP-1.7 F3: a late dispose of a leaked inner scope must never re-install a disposed outer one.</summary>
+        [Test]
+        public void RunScope_OutOfOrderDisposal_LeavesNoStaleScope()
+        {
+            var outer = RunScope.Enter("A", "1");
+            var leaked = RunScope.Enter("X", "2");
+            try
+            {
+                outer.Dispose();
+                Assert.That(RunScope.Current, Is.Null, "disposing the outer scope also unwinds the inner one it encloses");
+
+                leaked.Dispose();
+                Assert.That(RunScope.Current, Is.Null, "the late inner dispose must not make the disposed outer scope current again");
+            }
+            finally
+            {
+                leaked.Dispose();
+                outer.Dispose();
+            }
+
+            Assert.That(RunScope.Current, Is.Null);
+        }
+
+        /// <summary>
+        /// WP-1.7 F3, the follow-on: after out-of-order disposal, the next request on the same thread sees no
+        /// scope but its own, and a stale handle disposed while that request runs does not pop it.
+        /// </summary>
+        [Test]
+        public void RunScope_AfterOutOfOrderDisposal_AFollowingRequestOnTheSameThreadSeesNone()
+        {
+            var outer = RunScope.Enter("A", "1");
+            var leaked = RunScope.Enter("X", "2");
+            outer.Dispose();
+
+            string? runIdSeenByNext;
+            string? reqIdSeenByNext;
+            using (var next = RunScope.Enter(null, "3"))
+            {
+                leaked.Dispose();
+                Assert.That(RunScope.Current, Is.SameAs(next), "a stale handle must not pop the current request's scope");
+                runIdSeenByNext = RunScope.CurrentRunId;
+                reqIdSeenByNext = RunScope.CurrentReqId;
+            }
+
+            Assert.That(runIdSeenByNext, Is.Null, "nothing of A or X leaks into the next request");
+            Assert.That(reqIdSeenByNext, Is.EqualTo("3"));
+            Assert.That(RunScope.Current, Is.Null);
+
+            using (RunScope.Enter(null, "4"))
+            {
+                Assert.That(RunScope.CurrentRunId, Is.Null);
+            }
+
+            Assert.That(RunScope.Current, Is.Null);
+        }
+
+        /// <summary>
+        /// A predecessor disposed from ANOTHER thread is a no-op there (not on that thread's chain) and is
+        /// skipped, never re-installed, when the inner scope is disposed on its own thread.
+        /// </summary>
+        [Test]
+        public void RunScope_PredecessorDisposedOnAnotherThread_IsSkippedWhenRestoring()
+        {
+            var outer = RunScope.Enter("A", "1");
+            var inner = RunScope.Enter("X", "2");
+            try
+            {
+                RunScope? seenOnTheOtherThread = outer;
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    outer.Dispose();
+                    seenOnTheOtherThread = RunScope.Current;
+                }).Wait();
+
+                Assert.That(seenOnTheOtherThread, Is.Null, "a scope of another thread must not leak into this one");
+                Assert.That(RunScope.Current, Is.SameAs(inner), "this thread's chain is untouched by the foreign dispose");
+
+                inner.Dispose();
+                Assert.That(RunScope.Current, Is.Null, "the disposed predecessor is skipped, never re-installed");
+            }
+            finally
+            {
+                inner.Dispose();
+                outer.Dispose();
+            }
+
+            Assert.That(RunScope.Current, Is.Null);
+        }
+
         // -------- ping --------
 
         [Test]
@@ -1128,6 +1712,244 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(status, Is.EqualTo(400));
             Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        // -------- WP-1.8b: POST /core/{name} on the real listener --------
+
+        private string TokenHeader() => SessionSecret.HeaderName + ": " + _secret.Reveal() + "\r\n";
+
+        private string RawNoBody(string method, string target, string extraHeaders) =>
+            method + " " + target + " HTTP/1.1\r\n" +
+            "Host: 127.0.0.1:" + _port + "\r\n" +
+            extraHeaders +
+            (method == "GET" ? string.Empty : "Content-Length: 0\r\n") +
+            "Connection: close\r\n\r\n";
+
+        [Test]
+        public void CoreRoute_ValidToken_RoutesWithUrlOpAndRewrittenBody()
+        {
+            var body = "{\"v\":2,\"op\":\"run\",\"id\":\"c1\",\"runId\":\"r-7\",\"token\":\"other-token-value\",\"x\":[1]}";
+
+            var (status, responseText) = Send("POST", "/core/status", token: _secret.Reveal(), body: body);
+
+            Assert.That(status, Is.EqualTo(200));
+            Assert.That(_routeCalls, Is.EqualTo(1));
+            Assert.That(_lastOp, Is.EqualTo("core.status"));
+            Assert.That(_lastBody, Is.EqualTo("{\"v\":2,\"op\":\"core.status\",\"id\":\"c1\",\"runId\":\"r-7\",\"x\":[1]}"));
+            var forwarded = (Dictionary<string, object?>)JsonCodec.Parse(_lastBody!)!;
+            Assert.That(forwarded["op"], Is.EqualTo("core.status"));
+            Assert.That(forwarded["id"], Is.EqualTo("c1"));
+            Assert.That(forwarded["runId"], Is.EqualTo("r-7"));
+            Assert.That(forwarded["x"], Is.EqualTo(new List<object?> { 1L }));
+            Assert.That(forwarded.ContainsKey("token"), Is.False);
+            Assert.That(_lastBody, Does.Not.Contain("other-token-value"));
+            Assert.That(_lastBody, Does.Not.Contain(_secret.Reveal()));
+            Assert.That(PipeResponse.Parse(responseText).Id, Is.EqualTo("c1"));
+            Assert.That(_scopeRunId, Is.EqualTo("r-7"), "a core request runs inside its scope like every route");
+        }
+
+        [Test]
+        public void CoreRoute_BodyWithoutAnOp_GetsTheUrlOp()
+        {
+            var (status, _) = Send("POST", "/core/status", token: _secret.Reveal(), body: "{\"id\":\"c2\"}");
+
+            Assert.That(status, Is.EqualTo(200));
+            Assert.That(_lastOp, Is.EqualTo("core.status"));
+            Assert.That(_lastBody, Is.EqualTo("{\"id\":\"c2\",\"op\":\"core.status\"}"));
+        }
+
+        [Test]
+        public void CoreRoute_NoToken_Is401_AndNothingRouted()
+        {
+            var (status, body) = Send("POST", "/core/status", body: "{}");
+
+            Assert.That(status, Is.EqualTo(401));
+            Assert.That(ParseError(body).Code, Is.EqualTo(ErrorCodes.Unauthorized));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void CoreRoute_WrongContentType_Is415()
+        {
+            var (status, _) = Send("POST", "/core/status", token: _secret.Reveal(), contentType: "text/plain", body: "{}");
+
+            Assert.That(status, Is.EqualTo(415));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        [TestCase("", TestName = "CoreRoute_EmptyBody_Is400")]
+        [TestCase("[1]", TestName = "CoreRoute_ArrayBody_Is400")]
+        [TestCase("\"s\"", TestName = "CoreRoute_StringBody_Is400")]
+        [TestCase("{bad", TestName = "CoreRoute_UnparseableBody_Is400")]
+        [TestCase("{\"a\":1e999}", TestName = "CoreRoute_InfinityBody_Is400")]
+        public void CoreRoute_MalformedBody_Is400_AndNeverRouted(string body)
+        {
+            var (status, text) = Send("POST", "/core/status", token: _secret.Reveal(), body: body);
+
+            Assert.That(status, Is.EqualTo(400));
+            Assert.That(ParseError(text).Message, Does.StartWith("malformed request: "));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        /// <summary>
+        /// Raw sockets (HttpClient would normalise dots and escapes). Expected statuses follow RS-13: the
+        /// listener sees every target below except the four http.sys rejects (NUL, fragment, bad escape,
+        /// literal space), which http.sys answers with 400 itself. A foreign absolute-form authority
+        /// replaces the Host value (audit WP-1.2a F5), so the Host check answers 400 first.
+        /// </summary>
+        public static IEnumerable<TestCaseData> InvalidCoreTargets()
+        {
+            var rows = new (string Target, int WithToken, int WithoutToken, string Label)[]
+            {
+                ("/core/Status", 404, 401, "Status"),
+                ("/core/", 404, 401, "empty-name"),
+                ("/core", 404, 401, "no-slash"),
+                ("/core/a/b", 404, 401, "a-b"),
+                ("/core/status/", 404, 401, "trailing-slash"),
+                ("/core/status?x=1", 404, 401, "query"),
+                ("/core//status", 404, 401, "double-slash-inside"),
+                ("//core/status", 404, 401, "double-slash-lead"),
+                ("/CORE/STATUS", 404, 401, "upper"),
+                ("/core/%2e%2e", 404, 401, "pct-dotdot"),
+                ("/core/%2e%2e/run", 404, 401, "pct-dotdot-run"),
+                ("/core/../run", 404, 401, "dotdot-run"),
+                ("/core/..", 404, 401, "dotdot"),
+                ("/core/./status", 404, 401, "dot-status"),
+                ("/core/a%2fb", 404, 401, "pct2f"),
+                ("/core/a%2Fb", 404, 401, "pct2F"),
+                ("/core/a\\b", 404, 401, "backslash"),
+                ("/core/reload/x", 404, 401, "reload-x"),
+                ("/core/" + new string('a', 65), 404, 401, "65a"),
+                ("@ABS@/core/status", 404, 401, "absolute-own-authority"),
+                ("@ABS@/run", 404, 401, "absolute-own-authority-run"),
+                ("http://example.invalid/core/status", 400, 400, "absolute-foreign-authority"),
+                ("/core/status%00", 400, 400, "pct00-httpsys"),
+                ("/core/status#f", 400, 400, "fragment-httpsys"),
+                ("/core/%zz", 400, 400, "bad-escape-httpsys"),
+                ("/core/a b", 400, 400, "space-httpsys"),
+            };
+
+            foreach (var (target, withToken, withoutToken, label) in rows)
+            {
+                yield return new TestCaseData(target, withToken, withoutToken).SetName("CoreRoute_InvalidTarget_" + label);
+            }
+        }
+
+        [TestCaseSource(nameof(InvalidCoreTargets))]
+        public void CoreRoute_InvalidTargets_AreNeverRouted_404WithToken_401Without(string target, int withToken, int withoutToken)
+        {
+            target = target.Replace("@ABS@", "http://127.0.0.1:" + _port);
+
+            var (authedStatus, _) = Raw(RawPost(target, TokenHeader(), "{}"));
+            var (anonStatus, _) = Raw(RawPost(target, string.Empty, "{}"));
+
+            Assert.That(authedStatus, Is.EqualTo(withToken), "with the token");
+            Assert.That(anonStatus, Is.EqualTo(withoutToken), "without the token");
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void OptionsAsterisk_IsNeverRouted_404WithToken_401Without()
+        {
+            Assert.That(Raw(RawNoBody("OPTIONS", "*", TokenHeader())).Status, Is.EqualTo(404));
+            Assert.That(Raw(RawNoBody("OPTIONS", "*", string.Empty)).Status, Is.EqualTo(401));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        /// <summary>
+        /// Documents the audit WP-1.2a F3 fix: every fixed route is matched on the raw target too, so these
+        /// spellings answer the same on net48 (where Url.AbsolutePath collapsed or decoded them into a route)
+        /// and net8.
+        /// </summary>
+        [TestCase("//run")]
+        [TestCase("/run//")]
+        [TestCase("/run%2f")]
+        [TestCase("/preview%2Fclear")]
+        [TestCase("/preview%2fclear")]
+        [TestCase("/run?x=1")]
+        [TestCase("/%72un")]
+        [TestCase("/./run")]
+        [TestCase("/a/../run")]
+        [TestCase("/core/../run")]
+        [TestCase("/core/%2e%2e/run")]
+        [TestCase("/run\\")]
+        [TestCase("@ABS@/run")]
+        public void FixedRoutes_RawTargetRules_NearMissesAre404_AndNeverRouted(string target)
+        {
+            target = target.Replace("@ABS@", "http://127.0.0.1:" + _port);
+
+            var (status, _) = Raw(RawPost(target, TokenHeader(), RunBody()));
+
+            Assert.That(status, Is.EqualTo(404));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        [TestCase("/run", Ops.Run)]
+        [TestCase("/run/", Ops.Run)]
+        [TestCase("/core/reload", Ops.CoreReload)]
+        [TestCase("/core/reload/", Ops.CoreReload)]
+        [TestCase("/preview/clear", Ops.PreviewClear)]
+        public void FixedRoutes_RawTargetRules_ExactTargetsStillRoute(string target, string op)
+        {
+            var (status, _) = Raw(RawPost(target, TokenHeader(), RunBody()));
+
+            Assert.That(status, Is.EqualTo(200));
+            Assert.That(_routeCalls, Is.EqualTo(1));
+            Assert.That(_lastOp, Is.EqualTo(op));
+        }
+
+        [Test]
+        public void FixedRoutes_RawTargetRules_Ping()
+        {
+            var full = Raw(RawNoBody("GET", "/ping", TokenHeader()));
+            Assert.That(full.Status, Is.EqualTo(200));
+            Assert.That(full.Text, Does.Contain("\"pid\":42"), "GET /ping with the token is still the full ping");
+
+            Assert.That(Raw(RawNoBody("GET", "/ping?x=1", string.Empty)).Status, Is.EqualTo(401), "a query string makes it no longer the ping");
+            Assert.That(Raw(RawNoBody("GET", "/ping?x=1", TokenHeader())).Status, Is.EqualTo(404));
+            Assert.That(Raw(RawNoBody("GET", "//ping", string.Empty)).Status, Is.EqualTo(401));
+
+            var minimal = Raw(RawNoBody("GET", "/ping/", string.Empty));
+            Assert.That(minimal.Status, Is.EqualTo(200));
+            Assert.That(minimal.Text, Does.EndWith(HttpRouting.MinimalPingBody()));
+            Assert.That(_routeCalls, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void CoreRoute_BodyOpRunOnCoreUrl_StillCoreOp()
+        {
+            var (status, _) = Send("POST", "/core/status", token: _secret.Reveal(), body: "{\"op\":\"run\",\"assemblyPath\":\"x.dll\",\"fullClassName\":\"A.B\"}");
+
+            Assert.That(status, Is.EqualTo(200));
+            Assert.That(_routeCalls, Is.EqualTo(1));
+            Assert.That(_lastOp, Is.EqualTo("core.status"), "the URL decides the op; the body's op is never consulted");
+            var forwarded = (Dictionary<string, object?>)JsonCodec.Parse(_lastBody!)!;
+            Assert.That(forwarded["op"], Is.EqualTo("core.status"));
+            Assert.That(forwarded["assemblyPath"], Is.EqualTo("x.dll"));
+        }
+
+        [TestCase("core-reload")]
+        [TestCase("ping")]
+        [TestCase("preview")]
+        [TestCase("core.other")]
+        public void CoreRoute_AnyBodyOp_IsOverwrittenByTheUrlOp(string bodyOp)
+        {
+            Send("POST", "/core/status", token: _secret.Reveal(), body: "{\"op\":\"" + bodyOp + "\",\"id\":\"c3\"}");
+
+            Assert.That(_lastOp, Is.EqualTo("core.status"));
+            Assert.That(_lastBody, Is.EqualTo("{\"op\":\"core.status\",\"id\":\"c3\"}"));
+        }
+
+        [Test]
+        public void CoreRoute_CoreReloadUrl_IsNotAGenericCoreOp()
+        {
+            Assert.That(Raw(RawPost("/core/reload", TokenHeader(), RunBody())).Status, Is.EqualTo(200));
+            Assert.That(_lastOp, Is.EqualTo(Ops.CoreReload));
+            Assert.That(_lastBody, Is.EqualTo(RunBody()), "the fixed kernel route's body is not rewritten");
+
+            Assert.That(Raw(RawPost("/core/reload.", TokenHeader(), "{}")).Status, Is.EqualTo(200));
+            Assert.That(_lastOp, Is.EqualTo("core.reload."));
+            Assert.That(_routeCalls, Is.EqualTo(2));
         }
 
         // -------- construction / binding --------
