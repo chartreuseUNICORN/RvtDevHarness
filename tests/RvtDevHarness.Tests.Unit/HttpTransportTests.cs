@@ -829,7 +829,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void EchoingPeer_PingResult_NeverReturnsTheToken()
         {
-            // A full ping result is not field-scrubbed (status prints it): only the literal scrub of the raw body covers it.
+            // A literal echo: the scrub of the raw body covers it (the escaped shape is the WP-1.9d test below).
             PublishSession(Hex);
             _responder = (header, _) => new PingResultResponse
             {
@@ -874,6 +874,58 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(ping, Is.Null);
             Assert.That(_lastResponse, Does.Not.Contain(Hex), "sanity: the raw body does not carry the literal token");
             Assert.That(problem, Is.EqualTo("/ping returned an error [exception]: echo " + PipeClient.RedactedText));
+        }
+
+        // ---- WP-1.9d: audit WP-1.3a re-audit R2 (escaped echoes in ping fields and parse-error text) --------------
+
+        [Test]
+        public void EchoingPeer_EscapedPingFields_AreRedactedFromTheParsedPing()
+        {
+            PublishSession(Hex);
+            _responder = (_, _) => PipeClientTests.EscapedPingReply(Hex);
+
+            var ping = new HttpTransport().Ping(_port, Timeout, out var problem);
+
+            Assert.That(problem, Is.Null);
+            Assert.That(ping, Is.Not.Null);
+            Assert.That(_lastTokenValues, Is.EqualTo(new[] { Hex }), "sanity: the token went out");
+            Assert.That(_lastResponse, Does.Not.Contain(Hex), "sanity: the raw body does not carry the literal token");
+            Assert.That(ping!.ShimVersion, Is.EqualTo(PipeClient.RedactedText));
+            Assert.That(ping.CoreStamp, Is.EqualTo(PipeClient.RedactedText));
+            Assert.That(ping.CoreAssembly, Is.EqualTo(PipeClient.RedactedText));
+            Assert.That(ping.Encode(), Does.Not.Contain(Hex).IgnoreCase);
+        }
+
+        [Test]
+        public void EchoingPeer_EscapedType_Ping_MalformedProblem_NeverContainsTheToken()
+        {
+            PublishSession(Hex);
+            _responder = (_, _) => PipeClientTests.EscapedTypeReply(Hex);
+
+            var ping = new HttpTransport().Ping(_port, Timeout, out var problem);
+
+            Assert.That(ping, Is.Null);
+            Assert.That(_lastTokenValues, Is.EqualTo(new[] { Hex }), "sanity: the token went out");
+            Assert.That(_lastResponse, Does.Not.Contain(Hex), "sanity: the raw body does not carry the literal token");
+            Assert.That(problem, Does.StartWith("Malformed /ping response from port "));
+            Assert.That(problem, Does.Contain("Unknown response type '" + PipeClient.RedactedText + "'"));
+            Assert.That(problem, Does.Not.Contain(Hex).IgnoreCase);
+        }
+
+        [Test]
+        public void EchoingPeer_EscapedType_Execute_MalformedProblem_NeverContainsTheToken()
+        {
+            PublishSession(Hex);
+            _responder = (_, _) => PipeClientTests.EscapedTypeReply(Hex);
+
+            var result = new HttpTransport().Execute(_port, "/query", SampleRequest(), Timeout);
+
+            Assert.That(_lastTokenValues, Is.EqualTo(new[] { Hex }), "sanity: the token went out");
+            Assert.That(_lastResponse, Does.Not.Contain(Hex), "sanity: the raw body does not carry the literal token");
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.BusyOrTimeout));
+            Assert.That(result.TransportProblem, Does.StartWith("Malformed response from the shim's HTTP listener: "));
+            Assert.That(result.TransportProblem, Does.Contain("Unknown response type '" + PipeClient.RedactedText + "'"));
+            AssertNoToken(result, Hex);
         }
 
         [Test]

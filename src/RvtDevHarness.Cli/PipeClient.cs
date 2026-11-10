@@ -32,11 +32,20 @@ namespace RvtDevHarness.Cli
         internal const string RedactedText = "<redacted>";
 
         /// <summary>
-        /// The ONLY options the client pipe is opened with (pinned by a test, audit F5/M4): <c>Asynchronous</c> for
-        /// the deadline strategy below, <c>CurrentUserOnly</c> so the token is never written to a pipe another user
-        /// (or another elevation level) created.
+        /// The ONLY options the client pipe is opened with: <c>Asynchronous</c> for the deadline strategy below,
+        /// <c>CurrentUserOnly</c> so the token is never written to a pipe another user (or another elevation level)
+        /// created. Pinned by tests twice (audit F5/M4, WP-1.3a R3): the property value itself, and the options
+        /// <see cref="ExecuteRun"/> actually hands to <see cref="PipeFactory"/>.
         /// </summary>
         internal static PipeOptions ClientPipeOptions => PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
+        /// <summary>
+        /// Test seam (WP-1.3a R3): <see cref="ExecuteRun"/> creates its client pipe ONLY through this factory and
+        /// always passes <see cref="ClientPipeOptions"/>, so a test can capture the options really used. The default
+        /// opens the local pipe named by its parameter; it resolves to no user location. No production code sets it.
+        /// </summary>
+        internal static Func<string, PipeOptions, NamedPipeClientStream> PipeFactory { get; set; } =
+            (name, options) => new NamedPipeClientStream(".", name, PipeDirection.InOut, options);
 
         /// <summary>
         /// Connects to <c>\\.\pipe\&lt;pipeName&gt;</c>, sends <paramref name="request"/>, and reads
@@ -53,21 +62,15 @@ namespace RvtDevHarness.Cli
         {
             // Token (WP-1.3a): a caller-supplied request.Token wins; otherwise the per-session file / env var.
             // The caller's object is never left holding the token (restored in the finally below).
+            // WP-1.3a R1/F9: the same rule as HTTP. A caller token that is not 64 lower-case hex is neither sent nor
+            // used to redact (a short token would rewrite the reply); lookup.Problem then says it was dropped.
             var priorToken = request.Token;
-            TokenLookup lookup;
-            if (priorToken != null)
-            {
-                lookup = new TokenLookup { Token = priorToken, Source = "caller" };
-            }
-            else
-            {
-                lookup = SessionToken.ForPipe(pipeName);
-            }
+            var lookup = priorToken != null ? HttpTransport.CallerLookup(priorToken) : SessionToken.ForPipe(pipeName);
 
             // CurrentUserOnly on the client: only connect to a server created by the same user (and elevation
             // level), so the token is never written to a pipe another user squatted. Exception type on an
             // identity mismatch is UNVERIFIED, hence the widened connect catch below.
-            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, ClientPipeOptions);
+            using var pipe = PipeFactory(pipeName, ClientPipeOptions);
 
             try
             {
@@ -85,10 +88,9 @@ namespace RvtDevHarness.Cli
                 byte[] requestBytes;
                 try
                 {
-                    if (priorToken == null)
-                    {
-                        request.Token = lookup.Token;
-                    }
+                    // Unconditional: a dropped (non-well-formed) caller token is replaced by null, so the
+                    // envelope carries no token member at all.
+                    request.Token = lookup.Token;
 
                     requestBytes = new UTF8Encoding(false).GetBytes(request.Encode() + "\n");
                 }
@@ -156,7 +158,9 @@ namespace RvtDevHarness.Cli
                 }
                 catch (FormatException ex)
                 {
-                    return Transport(ExitCodes.BusyOrTimeout, $"Malformed response from the shim: {ex.Message}");
+                    // WP-1.3a R2(b): Parse echoes the DECODED type value, so a \u-escaped token that slipped past the
+                    // literal scrub of the raw line is literal again here.
+                    return Transport(ExitCodes.BusyOrTimeout, $"Malformed response from the shim: {Redact(ex.Message, lookup.Token)}");
                 }
 
                 switch (response)
@@ -289,6 +293,71 @@ namespace RvtDevHarness.Cli
             }
 
             return p;
+        }
+
+        /// <summary>
+        /// Scrubs every server-supplied text field of a full ping result (WP-1.3a R2(a)): <c>status</c> prints them and
+        /// <c>reload-core</c> reads <see cref="PingResultResponse.CoreStamp"/>. The string values of the
+        /// <see cref="PingResultResponse.CoreStatus"/> and <see cref="PingResultResponse.PendingChange"/> bags are scrubbed
+        /// at any nesting depth. Keys and non-string values are left alone (the literal scrub of the raw body covers a
+        /// literal key echo). Mutates and returns <paramref name="p"/>.
+        /// </summary>
+        internal static PingResultResponse Redact(PingResultResponse p, string? token)
+        {
+            if (string.IsNullOrEmpty(token))
+            {
+                return p;
+            }
+
+            p.Id = Redact(p.Id, token);
+            p.RevitVersion = Redact(p.RevitVersion, token);
+            p.ShimVersion = Redact(p.ShimVersion, token);
+            p.ShimHash = Redact(p.ShimHash, token);
+            p.CoreStamp = Redact(p.CoreStamp, token);
+            p.CoreAssembly = Redact(p.CoreAssembly, token);
+            RedactBag(p.CoreStatus, token);
+            RedactBag(p.PendingChange, token);
+            return p;
+        }
+
+        /// <summary>
+        /// Replaces every string value in <paramref name="bag"/>, recursing into nested objects and arrays. Only the two
+        /// container types <see cref="JsonCodec.Parse"/> produces are walked (<c>Dictionary&lt;string, object?&gt;</c>,
+        /// <c>List&lt;object?&gt;</c>); its <see cref="JsonCodec.MaxDepth"/> bounds the recursion and a parsed value
+        /// has no cycles.
+        /// </summary>
+        private static void RedactBag(System.Collections.Generic.Dictionary<string, object?>? bag, string token)
+        {
+            if (bag == null)
+            {
+                return;
+            }
+
+            foreach (var key in new System.Collections.Generic.List<string>(bag.Keys))
+            {
+                bag[key] = RedactValue(bag[key], token);
+            }
+        }
+
+        private static object? RedactValue(object? value, string token)
+        {
+            switch (value)
+            {
+                case string s:
+                    return Redact(s, token);
+                case System.Collections.Generic.Dictionary<string, object?> nested:
+                    RedactBag(nested, token);
+                    return nested;
+                case System.Collections.Generic.List<object?> list:
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        list[i] = RedactValue(list[i], token);
+                    }
+
+                    return list;
+                default:
+                    return value;
+            }
         }
 
         /// <summary>

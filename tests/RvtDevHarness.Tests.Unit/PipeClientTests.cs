@@ -408,6 +408,28 @@ namespace RvtDevHarness.Tests.Unit
             }
         }
 
+        /// <summary>
+        /// A reply whose <c>type</c> is the token with its first character \u-escaped: the literal scrub cannot see it,
+        /// and <c>PipeResponse.Parse</c> echoes the DECODED value in its <c>Unknown response type</c> message (WP-1.3a R2(b)).
+        /// </summary>
+        internal static string EscapedTypeReply(string hex)
+        {
+            return "{\"type\":\"" + "\\u0061" + hex.Substring(1) + "\"}";
+        }
+
+        /// <summary>
+        /// A full ping result carrying the token (first character \u-escaped) in three string fields and nested in the
+        /// <c>coreStatus</c> / <c>pendingChange</c> bags (dict value, array element, object inside an array; WP-1.3a R2(a)).
+        /// </summary>
+        internal static string EscapedPingReply(string hex)
+        {
+            var esc = "\\u0061" + hex.Substring(1);
+            return "{\"type\":\"result\",\"op\":\"ping\",\"id\":\"p1\",\"ok\":true,\"pid\":4242"
+                + ",\"shimVersion\":\"" + esc + "\",\"coreStamp\":\"" + esc + "\",\"coreAssembly\":\"" + esc + "\""
+                + ",\"coreStatus\":{\"k\":\"" + esc + "\",\"n\":[\"" + esc + "\"]}"
+                + ",\"pendingChange\":{\"opt\":[{\"label\":\"" + esc + "\"}]}}";
+        }
+
         [TestCase("error")]
         [TestCase("result")]
         [TestCase("preview")]
@@ -515,6 +537,144 @@ namespace RvtDevHarness.Tests.Unit
             // F5/M4: the client half of the different-user-squatter control. A behavioural test needs a pipe owned
             // by another SID, which an unelevated process cannot create; ExecuteRun opens the pipe with exactly this.
             Assert.That(PipeClient.ClientPipeOptions, Is.EqualTo(PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly));
+        }
+
+        // ---- WP-1.9d: audit WP-1.3a re-audit R1 (+F9), R2, R3 ----------------------------------------------------
+
+        [TestCase("ok")]
+        [TestCase("true")]
+        [TestCase("e")]
+        [TestCase("a")]
+        [TestCase(" ")]
+        [TestCase("not valid")]
+        [TestCase("")]
+        public void CallerToken_NotWellFormed_IsNeitherSentNorUsedToRedact(string token)
+        {
+            // R1/F9: the pipe applies the HTTP rule. A short token used as the "sent" token would rewrite the raw reply
+            // ("ok" flips ok:true, "true"/"e" break the JSON); a dropped one is not on the wire at all.
+            using var server = new OneShotErrorServer(NewPipeName(), line => new RunResultResponse
+            {
+                Id = IdOf(line),
+                Ok = true,
+                Message = "ok true e a",
+            }.Encode());
+            var request = MakeRequest();
+            request.Token = token;
+
+            var result = PipeClient.ExecuteRun(server.PipeName, request, TimeSpan.FromSeconds(10));
+
+            Assert.That(result.TransportProblem, Is.Null);
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.Ok));
+            Assert.That(result.Result, Is.Not.Null);
+            Assert.That(result.Result!.Ok, Is.True);
+            Assert.That(result.Result.Message, Is.EqualTo("ok true e a"), "not redacted with the dropped token");
+            Assert.That(server.ReceivedLine, Is.Not.Null);
+            Assert.That(server.ReceivedLine, Does.Not.Contain("\"token\""), "a dropped caller token is not sent");
+            Assert.That(request.Token, Is.EqualTo(token), "the caller's own value is left as it was");
+        }
+
+        [Test]
+        public void EchoingPeer_EscapedTypeField_MalformedText_NeverReturnsTheToken()
+        {
+            // R2(b): the decoded type is echoed by Parse's FormatException; the literal raw scrub cannot see it.
+            SessionToken.EnvOverride = n => n == "RVTHARNESS_TOKEN" ? Hex : null;
+            using var server = new OneShotErrorServer(NewPipeName(), _ => EscapedTypeReply(Hex));
+
+            var result = PipeClient.ExecuteRun(server.PipeName, MakeRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(server.ReceivedLine, Does.Contain(Hex), "sanity: the token went out on the wire");
+            Assert.That(server.SentLine, Does.Not.Contain(Hex), "sanity: the raw line does not carry the literal token");
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.BusyOrTimeout));
+            Assert.That(result.TransportProblem, Does.Contain("Unknown response type '" + PipeClient.RedactedText + "'"));
+            AssertNoToken(result, Hex);
+        }
+
+        [Test]
+        public void ExecuteRun_OpensTheClientPipeOnlyThroughPipeFactory_WithAsynchronousAndCurrentUserOnly()
+        {
+            // R3: the options ExecuteRun REALLY passes, not just the property value (kills inlining Asynchronous at
+            // the call site, a direct constructor call, and dropping CurrentUserOnly).
+            var original = PipeClient.PipeFactory;
+            var calls = new List<(string Name, PipeOptions Options)>();
+            try
+            {
+                PipeClient.PipeFactory = (name, options) =>
+                {
+                    calls.Add((name, options));
+                    return original(name, options);
+                };
+                using var server = new FakeShimServer(ShimServerBehavior.Success);
+
+                var result = PipeClient.ExecuteRun(server.PipeName, MakeRequest(), TimeSpan.FromSeconds(10));
+
+                Assert.That(calls, Has.Count.EqualTo(1));
+                Assert.That(calls[0].Name, Is.EqualTo(server.PipeName));
+                Assert.That(calls[0].Options, Is.EqualTo(PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly));
+                Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.Ok));
+            }
+            finally
+            {
+                PipeClient.PipeFactory = original;
+            }
+        }
+
+        [Test]
+        public void Redact_PingResult_ScrubsEveryStringFieldAndNestedValues()
+        {
+            PingResultResponse Make() => new PingResultResponse
+            {
+                Id = Hex,
+                Ok = true,
+                Pid = 4242,
+                RevitVersion = Hex,
+                ShimVersion = Hex.ToUpperInvariant(),
+                ShimHash = Hex,
+                CoreStamp = Hex,
+                CoreAssembly = Hex,
+                CoreStatus = new Dictionary<string, object?>
+                {
+                    ["k"] = Hex,
+                    ["long"] = 42L,
+                    ["n"] = new List<object?> { Hex, 42L, new Dictionary<string, object?> { ["deep"] = "x " + Hex } },
+                },
+                PendingChange = new Dictionary<string, object?>
+                {
+                    ["opt"] = new List<object?> { new Dictionary<string, object?> { ["label"] = Hex } },
+                    ["sel"] = new Dictionary<string, object?> { ["name"] = Hex, ["on"] = true },
+                },
+            };
+
+            var p = Make();
+            var returned = PipeClient.Redact(p, Hex);
+
+            Assert.That(returned, Is.SameAs(p));
+            Assert.That(p.Encode(), Does.Not.Contain(Hex).IgnoreCase);
+            foreach (var field in new[] { p.Id, p.RevitVersion, p.ShimVersion, p.ShimHash, p.CoreStamp, p.CoreAssembly })
+            {
+                Assert.That(field, Is.EqualTo(PipeClient.RedactedText));
+            }
+
+            Assert.That(p.CoreStatus!.ContainsKey("k"), Is.True, "keys are left alone");
+            Assert.That(p.CoreStatus["k"], Is.EqualTo(PipeClient.RedactedText));
+            Assert.That(p.CoreStatus["long"], Is.EqualTo(42L), "non-string values are left alone");
+            var n = (List<object?>)p.CoreStatus["n"]!;
+            Assert.That(n[0], Is.EqualTo(PipeClient.RedactedText));
+            Assert.That(n[1], Is.EqualTo(42L));
+            Assert.That(((Dictionary<string, object?>)n[2]!)["deep"], Is.EqualTo("x " + PipeClient.RedactedText));
+            var opt = (List<object?>)p.PendingChange!["opt"]!;
+            Assert.That(((Dictionary<string, object?>)opt[0]!)["label"], Is.EqualTo(PipeClient.RedactedText));
+            var sel = (Dictionary<string, object?>)p.PendingChange["sel"]!;
+            Assert.That(sel["name"], Is.EqualTo(PipeClient.RedactedText));
+            Assert.That(sel["on"], Is.EqualTo(true));
+
+            foreach (var none in new string?[] { null, string.Empty })
+            {
+                var untouched = Make();
+                var expected = untouched.Encode();
+                Assert.That(PipeClient.Redact(untouched, none), Is.SameAs(untouched));
+                Assert.That(untouched.Encode(), Is.EqualTo(expected), "no token sent: nothing to scrub");
+                Assert.That(untouched.ShimVersion, Is.EqualTo(Hex.ToUpperInvariant()));
+            }
         }
 
         /// <summary>A request whose encoding throws, recording the token it carried at that moment.</summary>

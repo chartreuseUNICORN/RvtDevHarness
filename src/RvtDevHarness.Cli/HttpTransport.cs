@@ -79,13 +79,15 @@ namespace RvtDevHarness.Cli
             }
             catch (FormatException ex)
             {
-                problem = $"Malformed /ping response from port {port}: {ex.Message}";
+                // WP-1.3a R2(b): Parse echoes the DECODED type value (an escaped echo is literal again here).
+                problem = $"Malformed /ping response from port {port}: {PipeClient.Redact(ex.Message, lookup.Token)}";
                 return null;
             }
 
             if (parsed is PingResultResponse ping)
             {
-                return ping;
+                // WP-1.3a R2(a): a \u-escaped echo survives the raw-body scrub, so scrub the parsed fields too.
+                return PipeClient.Redact(ping, lookup.Token);
             }
 
             if (parsed is ErrorResponse error)
@@ -152,7 +154,7 @@ namespace RvtDevHarness.Cli
             }
             catch (FormatException ex)
             {
-                return Transport(ExitCodes.BusyOrTimeout, $"Malformed response from the shim's HTTP listener: {ex.Message}");
+                return Transport(ExitCodes.BusyOrTimeout, $"Malformed response from the shim's HTTP listener: {PipeClient.Redact(ex.Message, lookup.Token)}");
             }
 
             switch (parsed)
@@ -187,9 +189,10 @@ namespace RvtDevHarness.Cli
 
         /// <summary>
         /// A caller-supplied token is only sent when it is a valid header value (64 lower-case hex): anything else
-        /// is dropped with a note rather than risk an exception message that echoes it back.
+        /// is dropped with a note rather than risk an exception message that echoes it back. Shared with
+        /// <see cref="PipeClient.ExecuteRun"/> (WP-1.3a R1/F9), so both transports apply the same rule.
         /// </summary>
-        private static TokenLookup CallerLookup(string token)
+        internal static TokenLookup CallerLookup(string token)
         {
             return SessionToken.IsWellFormed(token)
                 ? new TokenLookup { Token = token, Source = "caller" }
