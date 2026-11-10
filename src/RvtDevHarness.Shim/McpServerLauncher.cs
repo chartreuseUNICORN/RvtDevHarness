@@ -239,10 +239,10 @@ namespace RvtDevHarness.Shim
 
                     // Fail closed before anything external happens: no port probed, nothing spawned, no
                     // stamp written. The token stays in this local; it is never logged or put in argv.
-                    var token = ReadToken();
+                    var token = ReadToken(out var tokenProblem);
                     if (token == null)
                     {
-                        Log("MCP server: no session secret (the token file could not be published at startup); not started - fail closed.", null);
+                        Log("MCP server: no usable session secret (" + tokenProblem + "); not started - fail closed.", null);
                         return false;
                     }
 
@@ -395,6 +395,27 @@ namespace RvtDevHarness.Shim
             startInfo.EnvironmentVariables[TokenEnvVar] = token;
         }
 
+        /// <summary>
+        /// The child's start info, built without spawning anything: no shell, no window, both streams
+        /// redirected, and the session token placed in the environment block by
+        /// <see cref="ApplyChildEnvironment"/> (never in <paramref name="arguments"/>). The only builder
+        /// <see cref="StartRealProcess"/> uses, so the environment wiring is unit-testable.
+        /// </summary>
+        internal static ProcessStartInfo CreateStartInfo(string exePath, string arguments, string token)
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            ApplyChildEnvironment(startInfo, token);
+            return startInfo;
+        }
+
         private enum StartOutcome
         {
             Healthy,
@@ -404,9 +425,12 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// The token from the injected source when it is well formed; null (fail closed) when the source
-        /// returns nothing, something malformed, or throws. Never logs the value.
+        /// returns nothing, something malformed, or throws. It does not log: <paramref name="reason"/> is
+        /// a short constant-shaped text for the caller's ONE fail-closed log line ("none available",
+        /// "malformed", or "reading it threw " + the exception TYPE name), empty on success. It never
+        /// carries the token, the exception object or the exception message.
         /// </summary>
-        private string? ReadToken()
+        private string? ReadToken(out string reason)
         {
             string? token;
             try
@@ -415,11 +439,24 @@ namespace RvtDevHarness.Shim
             }
             catch (Exception ex)
             {
-                Log("MCP server: reading the session secret threw; not started.", ex);
+                reason = "reading it threw " + ex.GetType().Name;
                 return null;
             }
 
-            return IsWellFormedToken(token) ? token : null;
+            if (token == null)
+            {
+                reason = "none available";
+                return null;
+            }
+
+            if (!IsWellFormedToken(token))
+            {
+                reason = "malformed";
+                return null;
+            }
+
+            reason = string.Empty;
+            return token;
         }
 
         /// <summary>Exactly 64 characters of <c>[0-9a-f]</c> (ordinal; no regex).</summary>
@@ -742,16 +779,7 @@ namespace RvtDevHarness.Shim
         /// </summary>
         private static IChildProcess? StartRealProcess(string exePath, string arguments, string token, Action<string, Exception?> log)
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            ApplyChildEnvironment(startInfo, token);
+            var startInfo = CreateStartInfo(exePath, arguments, token);
 
             try
             {

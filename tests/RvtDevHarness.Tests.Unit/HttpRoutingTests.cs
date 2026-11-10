@@ -266,6 +266,14 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("/a#f")]
         [TestCase("/a\u007fb")]
         [TestCase("/a\u0001b")]
+        // WP-1.9a: every char above 0x7E is refused (the listener ANSI-decodes the raw bytes, so under a
+        // UTF-8 ACP these would otherwise reach the text log as NEL / LINE SEPARATOR / other non-ASCII).
+        [TestCase("/a\u0085b")]
+        [TestCase("/a\u2028b")]
+        [TestCase("/a\u00e9b")]
+        [TestCase("/a\uff41b")]
+        [TestCase("/\u0080")]
+        [TestCase("/a\U0001F600b")]
         public void CanonicalPath_Table_Rejected(string? raw)
         {
             Assert.That(HttpRouting.CanonicalPath(raw), Is.EqualTo(string.Empty));
@@ -278,7 +286,8 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("/core/../run")]
         [TestCase("/CORE/X")]
         [TestCase("/")]
-        [TestCase("/core/\u00e9")]
+        [TestCase("/a~b")] // 0x7E is the last char allowed (WP-1.9a boundary)
+        [TestCase("/~")]
         public void CanonicalPath_Table_ReturnedUnchanged(string raw)
         {
             Assert.That(HttpRouting.CanonicalPath(raw), Is.SameAs(raw));
@@ -321,6 +330,43 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(canonical, Is.EqualTo(raw), "routing keeps the untruncated target");
             Assert.That(HttpRouting.PathForLog(canonical), Does.Not.Contain(Hex64));
             Assert.That(HttpRouting.PathForLog(canonical), Does.Not.Contain("token"));
+        }
+
+        // -------- WP-1.9a: RequestLogText (the ONLY builder of an HttpServer request log line) --------
+
+        [TestCase("POST", "/run", "", "POST /run", TestName = "RequestLogText_NoQuery_EmptySuffix")]
+        [TestCase("POST", "/run?token=" + Hex64, " x", "POST /run?<query> x", TestName = "RequestLogText_TokenQuery_Stripped")]
+        [TestCase("GET", null, null, "GET ", TestName = "RequestLogText_NullPathAndSuffix")]
+        [TestCase(null, "/ping", null, " /ping", TestName = "RequestLogText_NullMethod")]
+        [TestCase("POST", "/run??x=1", ": 401", "POST /run?<query>: 401", TestName = "RequestLogText_DoubleQuestionMark_WithStatus")]
+        public void RequestLogText_Table(string? method, string? canonicalPath, string? suffix, string expected)
+        {
+            Assert.That(HttpRouting.RequestLogText(method, canonicalPath, suffix), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void RequestLogText_WithATokenQuery_NeverContainsTheToken()
+        {
+            var text = HttpRouting.RequestLogText("POST", HttpRouting.CanonicalPath("/run?token=" + Hex64), " body");
+
+            Assert.That(text, Is.EqualTo("POST /run?<query> body"));
+            Assert.That(text, Does.Not.Contain(Hex64));
+            Assert.That(text, Does.Not.Contain("token"));
+        }
+
+        [Test]
+        public void RequestLogText_OfANonAsciiTarget_CarriesNoLineBreakChar()
+        {
+            // Built with casts so this source file carries no raw line-separator character.
+            var lineSeparator = ((char)0x2028).ToString();
+            var nextLine = ((char)0x0085).ToString();
+            var text = HttpRouting.RequestLogText("GET", HttpRouting.CanonicalPath("/a" + lineSeparator + "b?x"), "");
+
+            Assert.That(text, Is.EqualTo("GET "));
+            Assert.That(text, Does.Not.Contain(lineSeparator));
+            Assert.That(text, Does.Not.Contain(nextLine));
+            Assert.That(text, Does.Not.Contain("\n"));
+            Assert.That(text, Does.Not.Contain("\r"));
         }
 
         // -------- WP-1.8b: IsValidCoreName --------

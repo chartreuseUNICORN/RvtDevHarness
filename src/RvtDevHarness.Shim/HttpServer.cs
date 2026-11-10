@@ -224,10 +224,10 @@ namespace RvtDevHarness.Shim
                 var method = request.HttpMethod ?? string.Empty;
                 // Routes are matched on the RAW request target, never on Url.AbsolutePath (which net48
                 // collapses and decodes and net8 does not): "" for anything malformed, which matches no
-                // route. The result carries no control character into the log lines below, and those
-                // lines print only logPath, whose query string (if any) is replaced by a constant marker.
+                // route. The result carries no control character into the log lines below, and every
+                // request log line is built by HttpRouting.RequestLogText, which replaces the query string
+                // (if any) with a constant marker.
                 var path = HttpRouting.CanonicalPath(request.RawUrl);
-                var logPath = HttpRouting.PathForLog(path);
 
                 // Defence in depth: the prefix already restricts this listener to loopback, so a
                 // non-loopback peer should be impossible. Refuse rather than serve if that ever changes.
@@ -261,7 +261,7 @@ namespace RvtDevHarness.Shim
                 switch (decision.Action)
                 {
                     case HttpAction.Reject:
-                        ShimLog.Debug("HttpServer rejected " + method + " " + logPath + ": " + decision.Status);
+                        ShimLog.Debug("HttpServer rejected " + HttpRouting.RequestLogText(method, path, ": " + decision.Status));
                         Respond(ctx, decision.Status, new ErrorResponse
                         {
                             Code = decision.Code,
@@ -270,12 +270,12 @@ namespace RvtDevHarness.Shim
                         return;
 
                     case HttpAction.PingMinimal:
-                        ShimLog.Debug("HttpServer request: " + method + " " + logPath + " (unauthenticated ping)");
+                        ShimLog.Debug("HttpServer request: " + HttpRouting.RequestLogText(method, path, " (unauthenticated ping)"));
                         Respond(ctx, 200, HttpRouting.MinimalPingBody());
                         return;
 
                     case HttpAction.PingFull:
-                        ShimLog.Debug("HttpServer request: " + method + " " + logPath);
+                        ShimLog.Debug("HttpServer request: " + HttpRouting.RequestLogText(method, path, string.Empty));
                         var ping = _pingFactory();
                         Respond(ctx, 200, ping.Encode());
                         return;
@@ -318,8 +318,10 @@ namespace RvtDevHarness.Shim
                 // The token travels only in the header; if a client also put one in the body it must not
                 // reach the log (or, below, the core).
                 ShimLog.Debug(
-                    "HttpServer request: " + method + " " + logPath + " " +
-                    (SessionSecret.WithoutToken(body) ?? "<unparseable body, " + body.Length + " chars>"));
+                    "HttpServer request: " + HttpRouting.RequestLogText(
+                        method,
+                        path,
+                        " " + (SessionSecret.WithoutToken(body) ?? "<unparseable body, " + body.Length + " chars>")));
 
                 PipeRequest parsed;
                 try

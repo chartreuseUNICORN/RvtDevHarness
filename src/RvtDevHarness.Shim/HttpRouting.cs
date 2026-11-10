@@ -96,10 +96,14 @@ namespace RvtDevHarness.Shim
         /// deliver unchanged, RS-13). Returns <c>""</c> (which matches no route) when the target is null
         /// or empty, longer than <see cref="MaxRawUrlLength"/>, does not start with <c>/</c>
         /// (absolute-form <c>http://...</c>, <c>*</c>, authority-form), or contains any char below
-        /// <c>0x21</c> (controls, space), <c>0x7F</c>, <c>%</c>, <c>\</c> or <c>#</c>. Otherwise the target
-        /// is returned UNCHANGED: query string included, no decoding, no collapsing, no case change.
+        /// <c>0x21</c> or above <c>0x7E</c> (controls, space, DEL and every non-ASCII char, whatever the
+        /// machine code page decoded it from), <c>%</c>, <c>\</c> or <c>#</c>. Otherwise the target is
+        /// returned UNCHANGED: query string included, no decoding, no collapsing, no case change.
+        /// The non-ASCII refusal exists because the listener ANSI-decodes the raw request-target bytes, so
+        /// under a UTF-8 ACP the bytes <c>C2 85</c> / <c>E2 80 A8</c> would otherwise reach the text log as
+        /// U+0085 / U+2028 (line breaks to a log reader).
         /// So no escape, dot-segment or backslash spelling can ever be turned into another route, and the
-        /// returned text carries no control character into a log line.
+        /// returned text carries no control or non-ASCII char into a log line.
         /// </summary>
         public static string CanonicalPath(string? rawUrl)
         {
@@ -117,7 +121,7 @@ namespace RvtDevHarness.Shim
             for (var i = 0; i < raw.Length; i++)
             {
                 var c = raw[i];
-                if (c < (char)0x21 || c == (char)0x7F || c == '%' || c == '\\' || c == '#')
+                if (c < (char)0x21 || c > (char)0x7E || c == '%' || c == '\\' || c == '#')
                 {
                     return string.Empty;
                 }
@@ -144,6 +148,21 @@ namespace RvtDevHarness.Shim
 
             var q = path!.IndexOf('?');
             return q < 0 ? path : path.Substring(0, q) + QueryLogMarker;
+        }
+
+        /// <summary>
+        /// The text of an <c>HttpServer</c> request log line after its fixed prefix:
+        /// <c>method + " " + PathForLog(canonicalPath) + suffix</c>. This is the ONLY way an
+        /// <c>HttpServer</c> request log line is built. Rules: (a) the path always goes through
+        /// <see cref="PathForLog"/> inside this helper, so no caller can print a query string (which a
+        /// misbehaving client could use to carry the session token); (b) a null
+        /// <paramref name="method"/> or <paramref name="suffix"/> is empty; (c) it never throws; (d) it
+        /// does not validate <paramref name="canonicalPath"/>: callers pass the
+        /// <see cref="CanonicalPath"/> result, which already carries no control or non-ASCII char.
+        /// </summary>
+        public static string RequestLogText(string? method, string? canonicalPath, string? suffix)
+        {
+            return (method ?? string.Empty) + " " + PathForLog(canonicalPath) + (suffix ?? string.Empty);
         }
 
         /// <summary>

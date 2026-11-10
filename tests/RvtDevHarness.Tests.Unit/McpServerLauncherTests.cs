@@ -30,6 +30,7 @@ namespace RvtDevHarness.Tests.Unit
         private string _stampDir = string.Empty;
         private string? _originalBaseDirOverride;
         private List<string> _messages = new List<string>();
+        private List<Exception?> _exceptions = new List<Exception?>();
         private List<StartCall> _starts = new List<StartCall>();
 
         [SetUp]
@@ -40,6 +41,7 @@ namespace RvtDevHarness.Tests.Unit
             _originalBaseDirOverride = SessionStamp.BaseDirOverride;
             SessionStamp.BaseDirOverride = _stampDir;
             _messages = new List<string>();
+            _exceptions = new List<Exception?>();
             _starts = new List<StartCall>();
         }
 
@@ -358,8 +360,9 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(probed, Is.Zero, "no port may be probed without a session secret");
             Assert.That(launcher.Status, Is.EqualTo(McpServerStatus.Stopped));
             Assert.That(File.Exists(StampPath), Is.False, "no mcpPort may reach the stamp");
-            Assert.That(_messages, Has.Exactly(1).Contains("no session secret"));
+            Assert.That(_messages, Has.Exactly(1).Contains("no usable session secret"));
             Assert.That(_messages, Has.Count.EqualTo(1));
+            Assert.That(_messages[0], Does.Contain("none available"));
         }
 
         [TestCase("")]
@@ -378,6 +381,30 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(File.Exists(StampPath), Is.False);
         }
 
+        // WP-1.9a: exactly one fail-closed line, true for every cause (it no longer blames token-file
+        // publication), and never the rejected value itself.
+        [TestCase("")]
+        [TestCase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]   // 63
+        [TestCase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")] // 65
+        [TestCase("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]  // 64 upper
+        [TestCase("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg")]  // 64 non-hex
+        [TestCase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")] // Hex + newline
+        [TestCase(" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")] // space + Hex
+        public void Start_MalformedToken_LogsOneSourceNeutralLine(string token)
+        {
+            var launcher = Build(tokenSource: () => token);
+
+            Assert.That(launcher.Start(), Is.False);
+            Assert.That(_messages, Has.Count.EqualTo(1));
+            Assert.That(_messages[0], Does.Contain("no usable session secret (malformed)"));
+            if (token.Length > 0)
+            {
+                Assert.That(_messages[0], Does.Not.Contain(token));
+            }
+
+            Assert.That(_messages[0], Does.Not.Contain("token file could not be published"));
+        }
+
         [Test]
         public void Start_MalformedTokenRows_HaveTheIntendedShape()
         {
@@ -394,13 +421,19 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Start_TokenSourceThrows_FailsClosed()
         {
-            var launcher = Build(tokenSource: () => throw new InvalidOperationException("boom"));
+            // The message carries the (fake) token: neither it nor the exception object may reach the log.
+            var launcher = Build(tokenSource: () => throw new InvalidOperationException("boom-" + Hex));
 
             bool started = true;
             Assert.That(() => started = launcher.Start(), Throws.Nothing);
             Assert.That(started, Is.False);
             Assert.That(_starts, Is.Empty);
-            Assert.That(_messages, Has.Exactly(1).Contains("reading the session secret threw"));
+            Assert.That(_messages, Has.Count.EqualTo(1));
+            Assert.That(_messages[0], Does.Contain("reading it threw InvalidOperationException"));
+            Assert.That(_messages, Has.None.Contains("boom"));
+            Assert.That(_messages, Has.None.Contains(Hex));
+            Assert.That(_exceptions, Has.Count.EqualTo(1));
+            Assert.That(_exceptions, Is.All.Null, "no exception object may be handed to the log sink");
         }
 
         [Test]
@@ -476,6 +509,22 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void CreateStartInfo_PutsTheTokenOnlyInTheEnvironmentBlock()
+        {
+            // Builds the start info only; nothing is spawned.
+            var psi = McpServerLauncher.CreateStartInfo(ExePath, "serve --port 51200 --pid 4242", Hex);
+
+            Assert.That(psi.EnvironmentVariables["RVTHARNESS_TOKEN"], Is.EqualTo(Hex));
+            Assert.That(psi.Arguments, Is.EqualTo("serve --port 51200 --pid 4242"));
+            Assert.That(psi.Arguments, Does.Not.Contain(Hex));
+            Assert.That(psi.FileName, Is.EqualTo(ExePath));
+            Assert.That(psi.UseShellExecute, Is.False);
+            Assert.That(psi.CreateNoWindow, Is.True);
+            Assert.That(psi.RedirectStandardOutput, Is.True);
+            Assert.That(psi.RedirectStandardError, Is.True);
+        }
+
+        [Test]
         public void TokenEnvVar_IsRvtharnessToken()
         {
             Assert.That(McpServerLauncher.TokenEnvVar, Is.EqualTo("RVTHARNESS_TOKEN"));
@@ -500,7 +549,11 @@ namespace RvtDevHarness.Tests.Unit
             ConfigPath = @"C:\harness\mcp.json",
         };
 
-        private Action<string, Exception?> Log => (message, _) => _messages.Add(message);
+        private Action<string, Exception?> Log => (message, ex) =>
+        {
+            _messages.Add(message);
+            _exceptions.Add(ex);
+        };
 
         /// <summary>
         /// A launcher whose seams all succeed by default: the exe exists, every port is free, the child
