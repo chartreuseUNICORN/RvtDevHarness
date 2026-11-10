@@ -40,6 +40,9 @@ namespace RvtDevHarness.Shim
         private string _shimHash = string.Empty;
         private bool _canConstructCommandData;
 
+        // 0 until PythonBridge.MarkLive has been called; process-wide, never reset (WP-1.5a carry-forward C4).
+        private static int _pythonBridgeMarked;
+
         public Result OnStartup(UIControlledApplication application)
         {
             _pid = GetCurrentPid();
@@ -150,6 +153,34 @@ namespace RvtDevHarness.Shim
                 // owns the core's lifetime. Both are created BEFORE any transport starts, so a request can
                 // never arrive at a half-built host.
                 _kernel = new KernelServices(_dispatcher, revitVersion, _pid);
+
+                // The bridge accepts registrations only from this live kernel (a second copy of the shim
+                // assembly never reaches this line). After ShimLog.Init, the ONE handler/ExternalEvent, the
+                // dispatcher and the kernel, so a registration is never accepted before InvokePython can serve
+                // it; NOT on a degraded startup (no ExternalEvent: every Python request would be denied anyway);
+                // at most once per process (WP-1.5a carry-forward C4 / F4: no Stop -> Live toggling). Its own
+                // try/catch so a failure here costs Python only, never the transports.
+                try
+                {
+                    if (_eventHandler == null || _externalEvent == null)
+                    {
+                        ShimLog.Error("Python bridge NOT marked live: the shim started without its ExternalEvent (degraded); Python hosts cannot register.");
+                    }
+                    else if (System.Threading.Interlocked.Exchange(ref _pythonBridgeMarked, 1) == 0)
+                    {
+                        PythonBridge.MarkLive();
+                        ShimLog.Info("Python bridge live: a Python host may now register (last registration wins; every replacement is logged SECURITY).");
+                    }
+                    else
+                    {
+                        ShimLog.Error("SECURITY: Python bridge NOT marked live again: MarkLive runs at most once per process.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error("Failed to mark the Python bridge live; Python hosts cannot register.", ex);
+                }
+
                 var localAppData = SafeLocalAppData();
                 _coreHost = new CoreHost(_kernel, localAppData, revitVersion);
 
@@ -345,6 +376,10 @@ namespace RvtDevHarness.Shim
 
         public Result OnShutdown(UIControlledApplication application)
         {
+            // The Python bridge before anything else: stop accepting registrations and drop the delegate, so
+            // a registration cannot outlive its session and no Python host is reachable during teardown.
+            try { PythonBridge.MarkStopped(); } catch (Exception ex) { ShimLog.Error("Failed to stop the Python bridge.", ex); }
+
             // Change preview first, and before logging is torn down: the staleness subscription must stop
             // before documents start closing, and the retained bytes of an un-accepted proposal must not
             // outlive the session that a human was shown it in. Each step is guarded on its own.

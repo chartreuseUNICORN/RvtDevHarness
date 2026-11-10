@@ -25,6 +25,16 @@ namespace RvtDevHarness.Shim
     ///
     /// Every member is safe to call from a transport thread except <see cref="InvokeHotLoaded"/>, which
     /// must be called from inside a <see cref="Dispatch"/> work item; none of them throws out to the core.
+    /// <see cref="InvokePython"/> must also be called from a TRANSPORT thread, never from inside a
+    /// <see cref="Dispatch"/> work item (the single slot is then occupied and it answers <c>busy</c>; it
+    /// cannot deadlock); <see cref="InvokePreview"/> and <see cref="ClearPendingChange"/> keep the
+    /// work-item rule.
+    ///
+    /// Python (WP-1.5c): the gate decision for a Python run is <see cref="PySandbox"/>'s, made from kernel
+    /// state it reads itself (never from the op, the request or anything the host returns), and this class
+    /// offers no way to open the gate or lift the guard for Python either. The host's identity is
+    /// SELF-ASSERTED by whoever registered it: <see cref="PythonHost"/> is evidence for status, a
+    /// "same identity" replacement line proves nothing, and neither is an authorisation input.
     /// </summary>
     public sealed class KernelServices : IHarnessKernel
     {
@@ -147,6 +157,10 @@ namespace RvtDevHarness.Shim
                 return Failure(ErrorCodes.LoadFailed, "Failed to load '" + assemblyPath + "': " + ex.Message, ex.ToString());
             }
 
+            // WP-1.5a carry-forward C3: hot-loaded code reaches PythonBridge.RegisterPythonHost with
+            // public-only reflection, so the Python host slot is snapshotted around the impl's execution.
+            var hostSlotRead = TryReadPythonHost(out var hostBefore);
+
             InvokeOutcome outcome;
             try
             {
@@ -167,6 +181,11 @@ namespace RvtDevHarness.Shim
                 catch (Exception ex)
                 {
                     SafeError("KernelServices: disposing the hot-loaded impl failed.", ex);
+                }
+
+                if (hostSlotRead)
+                {
+                    DropPythonHostIfChanged(hostBefore, "run/query/eval");
                 }
             }
 
@@ -263,6 +282,9 @@ namespace RvtDevHarness.Shim
                 long alcLeaks;
                 string? implFolder;
 
+                // WP-1.5a carry-forward C3, as in InvokeHotLoaded: the previewed impl is hot-loaded code too.
+                var hostSlotRead = TryReadPythonHost(out var hostBefore);
+
                 try
                 {
                     // Read BEFORE the invocation and before the dispose: LoadedImpl clears its assembly
@@ -292,6 +314,11 @@ namespace RvtDevHarness.Shim
                     catch (Exception ex)
                     {
                         SafeError("KernelServices: disposing the previewed impl failed.", ex);
+                    }
+
+                    if (hostSlotRead)
+                    {
+                        DropPythonHostIfChanged(hostBefore, "preview");
                     }
 
                     alcLeaks = impl.AlcLeaksAfterDispose;
@@ -547,20 +574,217 @@ namespace RvtDevHarness.Shim
         public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink) => NoOpRegistration.Instance;
 
         /// <summary>
-        /// Contract v3 stub: no Python host can register yet, so every call answers
-        /// <see cref="ErrorCodes.PyHostUnavailable"/>. Deliberately logs nothing: <paramref name="requestJson"/>
-        /// may later carry a token. Never throws.
+        /// Runs ONE request through the registered Python host (WP-1.5c): liveness → the host read ONCE →
+        /// op shape check → the keep flag → the ONE dispatcher / ExternalEvent → <see cref="PySandbox.Run"/>
+        /// on the UI thread, inside the <see cref="HarnessEventHandler"/> <see cref="RailSnapshot"/> bracket.
+        /// MUST be called from a transport thread: from inside a work item the single slot is occupied and
+        /// the answer is <c>busy</c> (no deadlock). A run that outlives <paramref name="timeoutMs"/> is NOT
+        /// cancelled; its answer is lost (dispatcher <c>Abandoned</c> semantics).
+        /// <para>
+        /// Returns a full <see cref="PipeResponse"/> envelope, ALWAYS: an <see cref="ErrorResponse"/>
+        /// (<c>"type":"error"</c>, carrying <paramref name="runId"/>) or, on success, a
+        /// <see cref="CoreResultResponse"/> (<c>"type":"result"</c>, <c>"op":"core.py"</c>) whose
+        /// <c>data</c> is the host's JSON object merged with the kernel's keys. The host's object is nested
+        /// under <c>data</c>, so nothing the host returns can sit at the envelope's top level: pick the
+        /// variant by the envelope's <c>type</c> (kernel-written, via <see cref="PipeResponse.Parse"/>), never by
+        /// keys inside <c>data</c> (WP-1.5b carry-forward C5).
+        /// </para>
+        /// Never throws. Never logs <paramref name="requestJson"/>, the host's answer or its stack; the op
+        /// reaches the log only as the dispatcher's label, and only after the shape check.
         /// </summary>
-        public string InvokePython(string op, string requestJson, string? runId, long timeoutMs) =>
+        public string InvokePython(string op, string requestJson, string? runId, long timeoutMs)
+        {
+            try
+            {
+                // 1. Only the live kernel copy serves Python (PythonBridge.MarkLive, ShimApp.OnStartup).
+                if (!PythonBridge.IsLive)
+                {
+                    return PyError(ErrorCodes.PyHostUnavailable, "the Python bridge is not live in this shim copy", runId);
+                }
+
+                // 2. Read ONCE: a registration landing mid-call takes effect for the NEXT call; this call keeps
+                // the delegate it read, and PySandbox never reads the registry again.
+                var host = PythonBridge.Registry.Current;
+                if (host == null)
+                {
+                    return PyError(ErrorCodes.PyHostUnavailable, "no Python host is registered", runId);
+                }
+
+                // 3. Shape check; constant text, the client's op is never echoed.
+                if (!PySandboxDecision.IsSafeOp(op))
+                {
+                    return PyError(ErrorCodes.Exception, "invalid python op", runId);
+                }
+
+                // 4. The keep flag, computed on EXACTLY the string forwarded to the host below (null and
+                // garbage give false: roll back). It can only lower privilege; PySandbox decides from the gate.
+                var forwarded = requestJson ?? string.Empty;
+                var keep = PySandboxDecision.ParseKeep(forwarded);
+
+                // 5. The ONE work-item slot and the ONE ExternalEvent. The WorkItem is built on this thread,
+                // so it inherits the caller's request scope for log tagging (WP-1.7); busy, timeout and the
+                // degraded-startup denial come back as ErrorResponses and are passed on unchanged in code.
+                var id = "py-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var response = _dispatcher.Dispatch("py:" + op, id, timeoutMs, app => PySandbox.Run(app, host, op, forwarded, runId, keep), null);
+
+                // 6.
+                return UnwrapPython(response, runId);
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.InvokePython failed.", ex);
+                return PyError(ErrorCodes.Exception, ex.Message, runId, ex.ToString());
+            }
+        }
+
+        /// <summary>
+        /// Identity of the registered Python host, or null. Always a NEW, re-sanitised
+        /// <see cref="PythonHostIdentity"/>: the registry's own record has public setters, so handing it out
+        /// would let a core (or anything that mutated it) rewrite what the next log line prints
+        /// (WP-1.5a carry-forward C1). SELF-ASSERTED by the registrant: evidence, never an authorisation
+        /// input. Never throws.
+        /// </summary>
+        public PythonHostIdentity? PythonHost
+        {
+            get
+            {
+                try
+                {
+                    var r = PythonBridge.Registry.Current;
+                    if (r == null)
+                    {
+                        return null;
+                    }
+
+                    var stored = r.Identity;
+                    return new PythonHostIdentity
+                    {
+                        ExtensionPath = PythonHostRegistry.Sanitize(stored.ExtensionPath, PythonHostRegistry.MaxExtensionPathLength),
+                        Engine = PythonHostRegistry.Sanitize(stored.Engine, PythonHostRegistry.MaxEngineLength),
+                        RegisteredAtUtc = stored.RegisteredAtUtc,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    SafeError("KernelServices.PythonHost failed.", ex);
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>An <see cref="ErrorResponse"/> envelope for the Python path; always carries <paramref name="runId"/>.</summary>
+        private static string PyError(string code, string message, string? runId, string? stack = null) =>
             new ErrorResponse
             {
-                Code = ErrorCodes.PyHostUnavailable,
-                Message = "no Python host is registered",
+                Code = code,
+                Message = message,
+                Stack = stack,
                 RunId = runId,
             }.Encode();
 
-        /// <summary>Contract v3 stub: no Python host is registered.</summary>
-        public PythonHostIdentity? PythonHost => null;
+        /// <summary>
+        /// Turns the dispatcher's answer into the string <see cref="InvokePython"/> returns, always a full
+        /// envelope (see there). An error keeps its code and text; the internal <c>py-</c> work-item id is
+        /// dropped (the caller stamps its own). A success is re-encoded as a <see cref="CoreResultResponse"/>
+        /// and read back once: if the frame cannot be read back as a successful core result (for example the
+        /// host's object is nested too deeply to ride one level down inside <c>data</c>), the caller gets an
+        /// explicit error rather than a silent <c>"ok":false,"data":null</c>. Runs on the transport thread.
+        /// </summary>
+        private static string UnwrapPython(PipeResponse? response, string? runId)
+        {
+            if (response is ErrorResponse e)
+            {
+                if (string.IsNullOrEmpty(e.RunId))
+                {
+                    e.RunId = runId;
+                }
+
+                e.Id = string.Empty;
+                return e.Encode();
+            }
+
+            if (response is CoreResultResponse r)
+            {
+                var envelope = new CoreResultResponse { Op = r.Op, Ok = r.Ok, Data = r.Data }.Encode();
+
+                bool framed;
+                try
+                {
+                    framed = PipeResponse.Parse(envelope) is CoreResultResponse back && back.Ok == r.Ok;
+                }
+                catch (Exception)
+                {
+                    framed = false;
+                }
+
+                if (framed)
+                {
+                    return envelope;
+                }
+
+                return PyError(
+                    ErrorCodes.Exception,
+                    "the Python run finished but its result could not be framed for the wire (nested too deeply or not re-encodable); " +
+                    "whether its changes were kept is in 'rvtharness logs' (the python sandbox line) - inspect the model",
+                    runId);
+            }
+
+            return PyError(ErrorCodes.Exception, "the Python run produced no usable response", runId);
+        }
+
+        /// <summary>
+        /// Reads the Python host slot before hot-loaded code runs (WP-1.5a carry-forward C3). False when it
+        /// could not be read, in which case no comparison is made afterwards. Never throws.
+        /// </summary>
+        private static bool TryReadPythonHost(out PythonHostRegistry.Registration? current)
+        {
+            try
+            {
+                current = PythonBridge.Registry.Current;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                current = null;
+                SafeError("KernelServices: could not read the Python host slot before a hot-loaded execution.", ex);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// After hot-loaded code ran: if the Python host slot no longer holds the registration it held before
+        /// (reference comparison; every registration is a new object), hot-loaded code registered or cleared
+        /// a host - it has no legitimate reason to. The slot is CLEARED (fail closed: the registry has no way
+        /// to put the previous registration back, so Python answers <c>py-host-unavailable</c> until the
+        /// real host registers again, e.g. a pyRevit Reload) and a SECURITY line is logged with kernel-assigned
+        /// generations only, never the self-asserted identity. Not a decision input for any rail. Work the
+        /// impl deferred past this point (Idling, another thread) is outside the window, as for
+        /// <see cref="RailSnapshot"/>. Never throws.
+        /// </summary>
+        private static void DropPythonHostIfChanged(PythonHostRegistry.Registration? before, string context)
+        {
+            try
+            {
+                var after = PythonBridge.Registry.Current;
+                if (ReferenceEquals(before, after))
+                {
+                    return;
+                }
+
+                PythonBridge.Registry.Clear();
+                SafeError(
+                    "SECURITY: the Python host slot changed while hot-loaded code ran (" + context + "; generation " +
+                    (before == null ? "none" : before.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture)) + " -> " +
+                    (after == null ? "none" : after.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture)) +
+                    "). Hot-loaded code has no reason to register a Python host; the slot was cleared and Python requests " +
+                    "answer py-host-unavailable until the Python host registers again.",
+                    null);
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices: checking the Python host slot after a hot-loaded execution failed.", ex);
+            }
+        }
 
         private sealed class NoOpRegistration : IDisposable
         {
