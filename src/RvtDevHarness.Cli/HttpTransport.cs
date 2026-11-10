@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -35,16 +36,39 @@ namespace RvtDevHarness.Cli
         {
             problem = null;
 
+            var lookup = SessionToken.ForPort(port);
+
             string body;
             try
             {
                 using var client = CreateClient(timeout);
-                using var response = client.GetAsync(BaseUrl(port) + "ping").GetAwaiter().GetResult();
+                using var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl(port) + "ping");
+                if (lookup.Token != null)
+                {
+                    req.Headers.Add(SessionToken.HeaderName, lookup.Token);
+                }
+
+                using var response = client.SendAsync(req).GetAwaiter().GetResult();
                 body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
-                problem = Describe(ex, port).Problem;
+                problem = PipeClient.Redact(Describe(ex, port).Problem, lookup.Token);
+                return null;
+            }
+
+            // Audit F4: a peer that reflects the request header must not put the token into any output text.
+            body = PipeClient.Redact(body, lookup.Token);
+
+            // An unauthenticated /ping gets the shim's minimal {"ok":true,"v":N} body (no "type"): say so
+            // instead of calling it malformed.
+            if (IsMinimalPing(body, out var shimVersion))
+            {
+                problem = $"The shim on port {port} answered /ping with the minimal unauthenticated reply (protocol v{shimVersion}): it did not accept the session token. "
+                    + lookup.Describe()
+                    + (shimVersion != ProtocolConstants.Version
+                        ? $" The shim speaks protocol v{shimVersion}, this CLI v{ProtocolConstants.Version}."
+                        : string.Empty);
                 return null;
             }
 
@@ -66,6 +90,7 @@ namespace RvtDevHarness.Cli
 
             if (parsed is ErrorResponse error)
             {
+                PipeClient.Redact(error, lookup.Token);
                 problem = $"/ping returned an error [{error.Code}]: {error.Message}";
                 return null;
             }
@@ -76,20 +101,49 @@ namespace RvtDevHarness.Cli
 
         public PipeClientResult Execute(int port, string path, RunRequest request, TimeSpan timeout)
         {
+            // A caller-supplied request.Token wins; otherwise the per-session file / env var. Over HTTP the carrier
+            // is the header ONLY: the body is encoded with Token null (the shim strips a body token anyway).
+            var lookup = request.Token != null
+                ? CallerLookup(request.Token)
+                : SessionToken.ForPort(port);
+
             string body;
             try
             {
+                string json;
+                var prior = request.Token;
+                request.Token = null;
+                try
+                {
+                    json = request.Encode();
+                }
+                finally
+                {
+                    request.Token = prior;
+                }
+
                 using var client = CreateClient(timeout);
-                using var content = new StringContent(request.Encode(), new UTF8Encoding(false));
+                using var content = new StringContent(json, new UTF8Encoding(false));
                 content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-                using var response = client.PostAsync(BaseUrl(port) + path.TrimStart('/'), content).GetAwaiter().GetResult();
+                using var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl(port) + path.TrimStart('/')) { Content = content };
+                if (lookup.Token != null)
+                {
+                    req.Headers.Add(SessionToken.HeaderName, lookup.Token);
+                }
+
+                using var response = client.SendAsync(req).GetAwaiter().GetResult();
                 body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
                 var described = Describe(ex, port);
-                return Transport(described.ExitCode, described.Problem);
+                return Transport(described.ExitCode, PipeClient.Redact(described.Problem, lookup.Token));
             }
+
+            // Audit F4: a peer that reflects the request header must not put the token into any output text.
+            // The literal scrub covers every field of every response shape; the per-type scrubs below also catch
+            // a JSON-escaped echo in the fields the CLI prints.
+            body = PipeClient.Redact(body, lookup.Token);
 
             PipeResponse parsed;
             try
@@ -107,7 +161,7 @@ namespace RvtDevHarness.Cli
                     return new PipeClientResult
                     {
                         ExitCode = runResult.Ok ? ExitCodes.Ok : ExitCodes.Failure,
-                        Result = runResult,
+                        Result = PipeClient.Redact(runResult, lookup.Token),
                     };
                 case PreviewResultResponse previewResult:
                     // Same rule as the pipe path: a preview's outcome travels in its state field, so the
@@ -115,9 +169,10 @@ namespace RvtDevHarness.Cli
                     return new PipeClientResult
                     {
                         ExitCode = ExitCodes.Ok,
-                        Preview = previewResult,
+                        Preview = PipeClient.Redact(previewResult, lookup.Token),
                     };
                 case ErrorResponse error:
+                    PipeClient.Annotate(error, lookup);
                     return new PipeClientResult
                     {
                         ExitCode = PipeClient.MapErrorExitCode(error.Code),
@@ -130,9 +185,87 @@ namespace RvtDevHarness.Cli
             }
         }
 
+        /// <summary>
+        /// A caller-supplied token is only sent when it is a valid header value (64 lower-case hex): anything else
+        /// is dropped with a note rather than risk an exception message that echoes it back.
+        /// </summary>
+        private static TokenLookup CallerLookup(string token)
+        {
+            return SessionToken.IsWellFormed(token)
+                ? new TokenLookup { Token = token, Source = "caller" }
+                : new TokenLookup { Token = null, Source = "none", Problem = "the caller-supplied token is not 64 lower-case hex characters (not sent)" };
+        }
+
+        /// <summary>
+        /// True for the shim's minimal unauthenticated ping body: a JSON object with NO <c>type</c>, <c>ok == true</c>
+        /// and an integral <c>v</c> in the int range. Any other shape (including garbage) is false and keeps the old handling.
+        /// </summary>
+        internal static bool IsMinimalPing(string body, out long version)
+        {
+            version = 0;
+            object? parsed;
+            try
+            {
+                parsed = JsonCodec.Parse(body);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+            if (!(parsed is Dictionary<string, object?> raw) || raw.ContainsKey("type"))
+            {
+                return false;
+            }
+
+            if (!raw.TryGetValue("ok", out var ok) || !(ok is bool okBool) || !okBool)
+            {
+                return false;
+            }
+
+            if (!raw.TryGetValue("v", out var v))
+            {
+                return false;
+            }
+
+            // Audit F8: only an integral v that fits an int (2.9 is not "v2"; 1e30 must not overflow into the text).
+            switch (v)
+            {
+                case long l when l >= int.MinValue && l <= int.MaxValue:
+                    version = l;
+                    return true;
+                case double d when d >= int.MinValue && d <= int.MaxValue && Math.Floor(d) == d:
+                    version = (long)d;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// The handler behind every CLI <see cref="HttpClient"/> (WP-1.3a audit F1/F2). <c>UseProxy = false</c>: the
+        /// default proxy honours <c>HTTP_PROXY</c>/<c>ALL_PROXY</c> and does not bypass 127.0.0.1, so the token
+        /// header would be handed to whatever proxy the environment names. <c>AllowAutoRedirect = false</c>: a 3xx
+        /// would re-send the token header to the <c>Location</c> target, which may be any host.
+        /// </summary>
+        internal static HttpClientHandler CreateHandler()
+        {
+            return new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
+        }
+
         private static HttpClient CreateClient(TimeSpan timeout)
         {
-            return new HttpClient { Timeout = timeout };
+            var handler = CreateHandler();
+            try
+            {
+                // disposeHandler: the client owns the handler and disposes it with itself.
+                return new HttpClient(handler, disposeHandler: true) { Timeout = timeout };
+            }
+            catch
+            {
+                handler.Dispose();
+                throw;
+            }
         }
 
         private static string BaseUrl(int port) => $"http://127.0.0.1:{port}/";
