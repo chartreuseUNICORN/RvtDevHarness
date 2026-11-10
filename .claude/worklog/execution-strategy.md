@@ -5,7 +5,7 @@ operating manual for executing it with the orchestrator → project-manager → 
 independent auditor on every work package, and a researcher ahead of every external-API touch. Agents read
 this file; keep it current.
 
-Status (2026-11-06): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint (`docs\agent-loop-design.md` §3, rows H0.0–H0.7) is still pending; Phase 1 starts only on the user's instruction.
+Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Next: Phase 0 PR to `main`, then Phase 1 on `feat/kernel-v3` cut from `main`; the user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking).
 
 ---
 
@@ -161,7 +161,7 @@ Phase 0 outcome (2026-11-06): all six WPs done and audited. Carry-forwards recor
 
 **H0 checkpoint** (human): rebuild Mcp, `rvtharness install-mcp`, toggle the ribbon "MCP Server" button off/on.
 Verify with curl: bad Host → 400, any `Origin` → 403, `text/plain` → 415, >1 MiB → 413; Claude Code tools still
-work; `SKILL.md` frontmatter still parses (`rvtharness skill`). Confirm the design-doc location decision.
+work; `SKILL.md` frontmatter still parses (`rvtharness skill`). Confirm the design-doc location decision. `mcp.json` needs both `repo` and `allowedRepos`; `repo` is read at Revit startup, so restart Revit after writing it.
 
 ### Phase 1 — the single restart cycle (branch `feat/kernel-v3`)
 

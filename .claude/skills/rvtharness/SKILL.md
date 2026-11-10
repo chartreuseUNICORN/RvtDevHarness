@@ -389,7 +389,12 @@ design doc §20.
   attributes cannot be read is refused with "could not be inspected" (fix the folder's ACL or move the
   repo, then retry). `rvtharness install-mcp` does **not** add anything to `allowedRepos` — edit this file
   by hand once per repo you want the MCP server to serve. The `stdio` bridge is never checked against this
-  list: its own working directory/`--repo` no longer reaches any tool call (see "Tools" below).
+  list: its own working directory/`--repo` no longer reaches any tool call (see "Tools" below). The ribbon
+  launch requires the `repo` key in `mcp.json` (without it the server serves its own install folder and exits 7).
+  `repo`, `port` and `exePath` are read once at Revit startup, so changing them needs a Revit restart, whereas
+  `allowedRepos` is re-read on every "MCP Server" toggle. A minimal working file is
+  `{"repo":"C:\\path\\to\\repo","allowedRepos":["C:\\path\\to\\repo"]}`; when the button stays off after a click,
+  read `shim.log` for `exit code 7`.
 - **Ribbon:** the "MCP Server" button in Revit toggles the HTTP server on/off. Labels: `(N/A)` — no
   launcher was built at startup (see shim log); `(NOT INSTALLED)` — run `rvtharness install-mcp`;
   `(OFF)`; `(ON :port)`. Nothing MCP-shaped runs inside Revit itself — the server is a separate process,

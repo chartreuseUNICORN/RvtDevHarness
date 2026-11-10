@@ -1,6 +1,6 @@
 # Agent-loop hardening, pyRevit bridge and knowledge graphs
 
-Status: in progress. Branch: `feat/mcp-hardening` (Phase 0). Date: 2026-11-06.
+Status: Phase 0 complete including H0. Branch: `feat/mcp-hardening` (Phase 0). Date: 2026-11-09.
 Depends on: `C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md` §18-§20 (query/eval, HTTP
 transport, the two human-controlled rails, the kernel/core split, the MCP server). Plan:
 `.claude\worklog\we-need-to-harden-adaptive-mist.md`. Strategy: `.claude\worklog\execution-strategy.md`.
@@ -15,7 +15,7 @@ lands; for now it exists to hold the phase list and the H0 log]
 
 | Phase | Covers | Status |
 |---|---|---|
-| Phase 0 | MCP/CLI hardening (this phase: loopback auth checks, `allowedRepos`, removing the model-supplied `repo` argument) | code complete and audited (2026-11-06); H0 checkpoint open |
+| Phase 0 | MCP/CLI hardening (this phase: loopback auth checks, `allowedRepos`, removing the model-supplied `repo` argument) | code complete, audited (2026-11-06); H0 passed on Revit 2024 (2026-11-09) |
 | Phase 1 | The restart cycle | not started |
 | Phase 2 | pyRevit bridge | not started |
 | Phase 3 | Run ledger / streaming | not started |
@@ -25,14 +25,14 @@ lands; for now it exists to hold the phase list and the H0 log]
 
 | # | Check | Expected | Revit 2024 | Revit 2025 | Status |
 |---|---|---|---|---|---|
-| H0.0 | setup: hand-add this repo's full path to "allowedRepos" in %LOCALAPPDATA%\RvtDevHarness\mcp.json; rebuild Mcp; rvtharness install-mcp; toggle the ribbon "MCP Server" OFF/ON | button shows (ON :port); without the entry the child exits 7 immediately | — | — | pending |
-| H0.1 | curl bad `Host` header to `/mcp` | 400 | — | — | pending |
-| H0.2 | curl any `Origin` header to `/mcp` | 403 | — | — | pending |
-| H0.3 | curl `Content-Type: text/plain` to `/mcp` | 415 | — | — | pending |
-| H0.4 | curl body > 1 MiB to `/mcp` | 413 | — | — | pending |
-| H0.5 | Claude Code tools still work (`harness_status` etc.) | tools respond | — | — | pending |
-| H0.6 | `SKILL.md` frontmatter still parses | `rvtharness skill show` prints the file (exit 0) and the §7.3 frontmatter snippet passes | — | — | pending |
-| H0.7 | design-doc location confirmed with the human | this file, not a new path | — | — | pending |
+| H0.0 | setup: write `$env:LOCALAPPDATA\RvtDevHarness\mcp.json` as a single JSON object with BOTH a top-level `"repo": "<full repo path>"` AND `"allowedRepos": ["<full repo path>"]`; (re)start Revit after the `repo` key is written; rebuild Mcp; `rvtharness install-mcp` (needs every RvtDevHarness.Mcp.exe process gone: the ribbon server AND every Claude Code / Claude Desktop stdio bridge; fully quit the desktop app, not just close its window); then toggle the ribbon "MCP Server" ON | button shows (ON :port); without the entry the child exits 7 immediately | `ON :51200`, after adding the `repo` key and restarting Revit (§4, H0 findings 1-3) | — | pass (2026-11-09) |
+| H0.1 | curl bad `Host` header to `/mcp` | 400 | 400 for `Host: evil.example` and for `Host: 127.0.0.1:1` | — | pass (2026-11-09) |
+| H0.2 | curl any `Origin` header to `/mcp` | 403 | 403 for `Origin: http://127.0.0.1:51200` and for `Origin: https://evil.example` | — | pass (2026-11-09) |
+| H0.3 | curl `Content-Type: text/plain` to `/mcp` | 415 | 415 | — | pass (2026-11-09) |
+| H0.4 | curl body > 1 MiB to `/mcp` | 413 | 413 (body ~1.1 MB); a valid `initialize` POST baseline returned 200 | — | pass (2026-11-09) |
+| H0.5 | Claude Code tools still work (`harness_status` etc.) | tools respond | `harness_status` via the Claude Code stdio bridge: exitCode 0 in the new envelope; direct HTTP `tools/list` returned exactly eleven tools | — | pass (2026-11-09) |
+| H0.6 | `SKILL.md` frontmatter still parses | `rvtharness skill show` prints the file (exit 0) and the §7.3 frontmatter snippet passes | `rvtharness skill show` exit 0, 504 lines, frontmatter intact | — | pass (2026-11-09) |
+| H0.7 | design-doc location confirmed with the human | this file, not a new path | confirmed by the human: this file is the programme's design doc and live-verification log | — | pass (2026-11-09) |
 
 ## 4. Unverified / residual register
 
@@ -72,3 +72,6 @@ lands; for now it exists to hold the phase list and the H0 log]
 - `McpAuditLog`'s serializer options live in a static field initializer that runs before `Record`'s try block; a type-initialization failure (missing `System.Text.Json`) would throw through the never-throw contract. Not reachable with the shipped bin (WP-0.4 re-audit R2).
 - The guard test `Record_ToTempDir_NeverTouchesTheDefaultAuditDirectory` cannot catch another test using `CreateDefault()`; that is prevented by the required constructor parameter, not the test (WP-0.4 re-audit R1).
 - WP-0.3 envelope: stderr and flattened extras are not length-capped (only text content and `stdout` are); the wire-level annotation test does not assert that exactly eleven tools are listed; no `outputSchema` is advertised because the flattened extras have no DTO (RS-01b); `HarnessToolResult.Tail(s, 1)` on a string ending in a surrogate pair returns an empty string.
+- `H0 finding 1 (2026-11-09):` a ribbon-launched `serve` gets its repo only from `mcp.json`'s `repo` key; with the key absent the child falls back to its working directory (the exe's install folder), fails the allow-list check and exits 7. The original H0.0 row and the docs named only `allowedRepos`. Docs corrected in the same change.
+- `H0 finding 2 (2026-11-09):` the shim reads `mcp.json` once, in `ShimApp.OnStartup` (`McpLauncherConfig.Load`, `src\RvtDevHarness.Shim\ShimApp.cs:214`), so a changed `repo`/`port`/`exePath` needs a Revit restart, while `allowedRepos` is re-read by the `serve` child on every launch. Candidate for the Phase 1 restart batch: re-read the config on each toggle. Not scheduled.
+- `H0 finding 3 (2026-11-09):` when every launch attempt exits immediately (exit 7), the ribbon button silently stays "off"; the reason is only in `shim.log` (`MCP server: every one of 3 attempts exited immediately; not started.`). Candidate for the Phase 1 restart batch: surface the failure on the button label or tooltip (no dialog). Not scheduled.

@@ -321,7 +321,7 @@ shim), points its `--repo` default at this repo, and writes this repo's `.mcp.js
 **should be committed** so it travels with the repo; the `claude mcp add ...` command it also prints and
 the Claude Desktop config entry both use absolute, machine-specific paths and are not meant to be
 committed. Before `serve` will actually run against this repo, add its full path to `"allowedRepos"` in
-`%LOCALAPPDATA%\RvtDevHarness\mcp.json` by hand (`install-mcp` does not do this for you) — see the
+`%LOCALAPPDATA%\RvtDevHarness\mcp.json` by hand (`install-mcp` does not do this for you); also set the top-level `"repo"` key to the same path and restart Revit once, because a ribbon-launched server takes its repo only from that key and the shim reads it at startup — see the
 harness repo's `.claude\skills\rvtharness\SKILL.md` ("MCP" section) for the exact rules (no reparse
 points, fully-qualified paths only). No MCP tool takes a `repo` argument any more; `--repo` here only
 seeds `mcp.json`'s `repo` key, which `serve` checks against `allowedRepos` once at startup. If a Claude
