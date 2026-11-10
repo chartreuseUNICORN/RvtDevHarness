@@ -105,7 +105,7 @@ what makes the session deterministic.
 ## The loop
 
 ```
-rvtharness status                      # always safe; sessions, HTTP port, gate + guard state, core state, config validity
+rvtharness status                      # always safe; sessions, HTTP port, gate + guard state, core state, pending change, config validity
 rvtharness query  "<C# expression>"    # read model state as JSON (never gated)          [HTTP]
 rvtharness eval   "<C# statements>"    # run code that may modify the model (gated)       [HTTP]
 rvtharness reload-run <name>           # build → hot-run a hotreload.json command → canary check
@@ -305,8 +305,8 @@ print the token file; the tools do.
 → `{"type":"result","op":"…","ok":…,"revitResult":"…","message":"…","stamp":"…","durationMs":N,…}` or
 `{"type":"error","code":"busy|denied|timeout|gate-closed|load-failed|type-not-found|not-a-command|exception|version|unauthorized","message":"…"}`.
 Errors come back as `type:"error"` JSON; status codes: 200 normal protocol errors, 401 `unauthorized`
-(missing/wrong token), 400 bad Host (must be `127.0.0.1:<port>` or `localhost:<port>`), 403 any `Origin`
-header, 404 unknown route, 413 oversized body, 415 non-JSON POST. The URL path decides the op; the gate decides
+(missing/wrong token), 400 bad Host (must be `127.0.0.1:<port>` or `localhost:<port>`) or a malformed body (not a JSON object, not a run/query/eval payload, or `"v"` above 2 with code `version`), 403 any `Origin`
+header, 404 unknown route, 413 oversized body, 415 non-JSON POST, 500 the shim failed to handle the request. The URL path decides the op; the gate decides
 from the loaded type. Loopback only, one request at a time (a second concurrent caller gets `busy`).
 The pipe still serves `run` and remains the transport for `run`/`reload-run`.
 

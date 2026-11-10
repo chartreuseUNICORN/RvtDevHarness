@@ -188,6 +188,35 @@ monotonically increasing `long` on `TransactionGate`.
 Phase-1 definition of done before H1: all of §3's commands green on the branch; `rvtharness install-shim`
 refused while Revit is open is still intact; `templates\` consumers still build.
 
+Phase 1 outcome (2026-11-10): **implemented and audited; awaiting human checkpoint H1.** WPs were split during the phase (1.2 → a/b, 1.3 → a/b/c-i/c-ii, 1.4 → a-e, 1.5 → a/b/c, 1.6 → a/b, 1.8 → a/b) and follow-ups 1.9a-d were added from audit findings; reasons are in `docs\agent-loop-design.md` §6. Residual risks, open decisions and the H1 script are in the same doc (§5-§9). Every WP below has a code commit and a worklog commit (spec and audit) on `feat/kernel-v3`.
+
+| WP | Commit | Worklog commit | Audit verdict |
+|---|---|---|---|
+| 1.1 | `f925270` | `a10e328` | PASS |
+| 1.2a | `88e1af9` | `eddffff` | PASS |
+| 1.2b | `a075edb` | `c0384ae` | PASS (re-audit; first audit FAIL, F1 pipe response loss, fixed) |
+| 1.3a | `83e1fe5` | `4bfcde3` | PASS (re-audit; first audit FAIL, F1 proxy header leak, fixed) |
+| 1.3b | `d95a7e4` | `5f66c8b` | PASS |
+| 1.3c-i | `30e4b7a` | `82ebf85` | PASS |
+| 1.3c-ii | `787b51c` | `3d7abd7` | PASS |
+| 1.4a | `fc3374a` | `f156235` | PASS |
+| 1.4b | `a68fd09` | `8f50ad1` | PASS |
+| 1.4c | `27d94da` | `bbc43db` | PASS |
+| 1.4d | `b503773` | `94241d3` | PASS |
+| 1.4e | `e1fe2cf` | `4120982` | PASS (re-audit; first audit FAIL, F1 public `SaveSyncGuard.Detach`, fixed) |
+| 1.5a | `97cf021` | `38cb763` | PASS |
+| 1.5b | `d7743f8` | `7a26849` | PASS (escalation E1 raised, not counted) |
+| 1.5c | `e94f1c7` | `93f3d12` | PASS |
+| 1.6a | `ff74c1d` | `60a1189` | PASS |
+| 1.6b | `e660f07` | `1d32ca7` | PASS |
+| 1.7 | `664a26c` | `aac8f12` | PASS |
+| 1.8a | `f8ef946` | `5f66c8b` | PASS |
+| 1.8b | `1391854` | `77b25f7` | PASS |
+| 1.9a | `1c69d68` | `ece3f92` | PASS (0 blockers, 1 minor F1, 7 notes F2-F8) |
+| 1.9b | `84fa770` | `1975efc` | PASS (re-audit; first audit FAIL, F1 host-slot check ran before the impl unload, fixed; re-audit 0 blockers, 1 minor R1, 6 notes R2-R6) |
+| 1.9c | `eea35e3` | `a4bc5ef` | PASS |
+| 1.9d | `16085a4` | `1243750` | PASS |
+
 **H1 checkpoint** (human): close Revit → agent runs `install-shim`, `install-mcp`, redeploys the CLI → human
 starts Revit, approves the security dialog. Live verification 1 (401/403/415 on `/core/...`, serve 401 without
 bearer); spikes S1 (identity/IsLive), S2 (C# reflection tamper via `revit_eval` → SECURITY + revert), S10 live
