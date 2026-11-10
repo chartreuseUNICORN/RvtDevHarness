@@ -46,6 +46,7 @@ namespace RvtDevHarness.Shim
 
         private IHarnessCore? _current;
         private LoadedImpl? _currentImpl;
+        private long _currentOwner; // AppEventRelay owner of _current, 0 = none; guarded by _gate
         private string _stamp = string.Empty;
         private string _assemblyPath = string.Empty;
         private int _contractVersion;
@@ -294,12 +295,15 @@ namespace RvtDevHarness.Shim
         public void Shutdown()
         {
             IHarnessCore? core;
+            long owner = 0;
             LoadedImpl? impl;
 
             lock (_gate)
             {
                 core = _current;
                 impl = _currentImpl;
+                owner = _currentOwner;
+                _currentOwner = 0;
                 _current = null;
                 _currentImpl = null;
                 _stamp = string.Empty;
@@ -313,6 +317,7 @@ namespace RvtDevHarness.Shim
             }
 
             StopCore(core, "shutdown");
+            AppEventRelayState.Relay.RevokeOwner(owner);
             core = null;
 
             try
@@ -469,13 +474,21 @@ namespace RvtDevHarness.Shim
 
             // Start the NEW core before anything is swapped, bracketed by the rails: a core that fails to
             // start (or tries to open the gate on its way up) leaves the previous core serving.
+            // The app-event start scope (WP-1.6a): SubscribeAppEvents is honoured only inside it, and every
+            // sink registered there is tagged with this core's owner so it can be revoked wholesale.
+            var owner = AppEventRelayState.Relay.NewOwner();
             var startRails = RailSnapshot.Capture();
             try
             {
-                newCore.Start(_kernel);
+                using (AppEventRelayState.Relay.EnterStart(owner))
+                {
+                    newCore.Start(_kernel);
+                }
             }
             catch (Exception ex)
             {
+                // A core that registered sinks and then threw leaves nothing behind.
+                AppEventRelayState.Relay.RevokeOwner(owner);
                 RailSnapshot.RestoreIfChanged(startRails, "core:start");
                 newCore = null!;
                 DisposeQuietly(impl, "core that failed to start");
@@ -492,10 +505,13 @@ namespace RvtDevHarness.Shim
 
             IHarnessCore? oldCore;
             LoadedImpl? oldImpl;
+            long oldOwner;
             lock (_gate)
             {
                 oldCore = _current;
                 oldImpl = _currentImpl;
+                oldOwner = _currentOwner;
+                _currentOwner = owner;
 
                 _current = newCore;
                 _currentImpl = impl;
@@ -506,6 +522,9 @@ namespace RvtDevHarness.Shim
 
             var replacedPrevious = oldCore != null;
             var stopMs = StopCore(oldCore, "swap");
+
+            // The old core's sinks go BEFORE its context is unloaded below, even when its Stop forgot them.
+            AppEventRelayState.Relay.RevokeOwner(oldOwner);
 
             // PINNING (net8): every reference to the old core must be gone before the old context is
             // unloaded, or the unload leaves stale harness code alive. The kernel's own field is already

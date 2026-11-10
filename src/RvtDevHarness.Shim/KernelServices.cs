@@ -568,10 +568,22 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Contract v3 stub: no event source is wired yet, so this registers nothing and hands back a
-        /// no-op registration. A null <paramref name="sink"/> is accepted. Never throws.
+        /// Registers <paramref name="sink"/> with the kernel's <see cref="AppEventRelay"/>. Honoured only while a
+        /// core's Start runs (<see cref="CoreHost"/> opens the scope); otherwise an inert registration. A null
+        /// <paramref name="sink"/> is accepted. Never throws.
         /// </summary>
-        public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink) => NoOpRegistration.Instance;
+        public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink)
+        {
+            try
+            {
+                return AppEventRelayState.Relay.Subscribe(sink);
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.SubscribeAppEvents failed.", ex);
+                return NoOpRegistration.Instance;
+            }
+        }
 
         /// <summary>
         /// Runs ONE request through the registered Python host (WP-1.5c): liveness → the host read ONCE →

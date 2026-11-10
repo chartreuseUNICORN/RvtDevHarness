@@ -126,6 +126,10 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\RailSnapshot.cs">
       <Link>Linked\RailSnapshot.cs</Link>
     </Compile>
+    <!-- WP-1.6a: the Revit-free app-event relay (owner-scoped sinks, rail-bracketed delivery). -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\AppEventRelay.cs">
+      <Link>Linked\AppEventRelay.cs</Link>
+    </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs">
       <Link>Linked\SaveSyncGuardState.cs</Link>
     </Compile>
