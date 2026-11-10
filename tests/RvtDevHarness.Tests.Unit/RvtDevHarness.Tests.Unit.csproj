@@ -3,6 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <IsPackable>false</IsPackable>
+    <!-- CA1416: the link-compiled Windows-only shim sources (SessionSecret's FileSecurity/ACL calls) are
+         platform-annotated on plain net8.0; this suite runs on Windows only. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -126,16 +129,22 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs">
       <Link>Linked\SaveSyncGuardState.cs</Link>
     </Compile>
-    <!-- Same link-compile pattern for the two Revit-free pieces of the HTTP transport (design §4):
-         the route table (which decides the op a POST dispatches as, and builds the loopback-ONLY
-         listener prefix) and the port probe. Both touch no Revit types, so the transport's routing
-         and binding behaviour is dogfooded Revit-free from net8. HttpServer.cs itself is NOT linked:
-         it depends on RequestDispatcher, which needs the Revit ExternalEvent. -->
+    <!-- Same link-compile pattern for the Revit-free pieces of the HTTP transport (design §4): the route
+         table (which decides the op a POST dispatches as, and builds the loopback-ONLY listener prefix),
+         the port probe, and HttpServer itself. HttpServer takes injected factories (ping, router) and
+         uses only ShimLog, HttpPortProbe, HttpRouting, SessionSecret and the Protocol assembly, so it is
+         driven here over a real loopback listener with a stub router. None touch a Revit type. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\HttpRouting.cs">
       <Link>Linked\HttpRouting.cs</Link>
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\HttpPortProbe.cs">
       <Link>Linked\HttpPortProbe.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\SessionSecret.cs">
+      <Link>Linked\SessionSecret.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HttpServer.cs">
+      <Link>Linked\HttpServer.cs</Link>
     </Compile>
     <!-- Same link-compile pattern for the two Revit-free pieces of the human-ribbon-only MCP server
          launcher: the mcp.json loader (which validates the exe path / port / repo it will later spawn

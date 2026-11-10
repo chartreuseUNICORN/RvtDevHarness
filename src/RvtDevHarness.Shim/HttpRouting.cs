@@ -1,9 +1,49 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Shim
 {
+    /// <summary>What <see cref="HttpRouting.Evaluate"/> tells the transport to do with a request.</summary>
+    public enum HttpAction
+    {
+        /// <summary>Answer <see cref="HttpDecision.Status"/> with an error body; read nothing.</summary>
+        Reject,
+
+        /// <summary>Unauthenticated liveness probe: answer the minimal <c>{"ok":true,"v":N}</c> body.</summary>
+        PingMinimal,
+
+        /// <summary>Authenticated ping: answer the full ping payload.</summary>
+        PingFull,
+
+        /// <summary>Continue: cap, read the body and route it as <see cref="HttpDecision.Op"/>.</summary>
+        Dispatch,
+    }
+
+    /// <summary>The outcome of <see cref="HttpRouting.Evaluate"/>. Status 200 and Code "" for non-Reject.</summary>
+    public sealed class HttpDecision
+    {
+        internal HttpDecision(HttpAction action, int status, string code, string message, string? op)
+        {
+            Action = action;
+            Status = status;
+            Code = code;
+            Message = message;
+            Op = op;
+        }
+
+        public HttpAction Action { get; }
+
+        public int Status { get; }
+
+        public string Code { get; }
+
+        public string Message { get; }
+
+        public string? Op { get; }
+    }
+
     /// <summary>
     /// Routing table + binding constants for the shim's loopback HTTP transport (design §4). Pure
     /// string work, Revit-free (link-compiled into the unit tests) so the route table — which decides
@@ -84,6 +124,131 @@ namespace RvtDevHarness.Shim
         public static bool IsPing(string method, string absolutePath) =>
             string.Equals(method, "GET", StringComparison.Ordinal) &&
             string.Equals(Normalize(absolutePath), "/ping", StringComparison.Ordinal);
+
+        /// <summary>The 404 text for a route that is not in the allow-list (verbatim from the pre-auth server).</summary>
+        public const string UnknownRouteMessage =
+            "unknown route; use GET /ping or POST /run|/query|/eval|/core/reload|/preview|/preview/clear";
+
+        /// <summary>
+        /// The body of an unauthenticated <c>GET /ping</c>: exactly <c>{"ok":true,"v":N}</c> where N is
+        /// <see cref="ProtocolConstants.Version"/>. Nothing about the session (pid, hash, gate, port).
+        /// </summary>
+        public static string MinimalPingBody() =>
+            JsonCodec.Serialize(new Dictionary<string, object?>
+            {
+                ["ok"] = true,
+                ["v"] = (long)ProtocolConstants.Version,
+            });
+
+        /// <summary>
+        /// The pure gate every HTTP request passes BEFORE any body is read. First failing check wins:
+        /// <list type="number">
+        /// <item>Host -> 400: exactly one value, exactly <c>127.0.0.1:&lt;boundPort&gt;</c> or
+        /// <c>localhost:&lt;boundPort&gt;</c> (ordinal-ignore-case; no leading zeros, no trailing dot or
+        /// space, no IPv6, no bare host). A bound port of 0 (HTTP disabled) refuses everything.</item>
+        /// <item>Origin -> 403: ANY Origin header, even an empty one (a browser fetch always sends it).</item>
+        /// <item>Token: exactly one value that equals the session secret (no trimming, case-sensitive,
+        /// constant time). <c>GET /ping</c> answers <see cref="HttpAction.PingFull"/> when authed and
+        /// <see cref="HttpAction.PingMinimal"/> otherwise (never 401: it is the liveness probe). Any
+        /// other request without the token is 401, before route resolution, so an unauthenticated caller
+        /// learns nothing about which routes exist.</item>
+        /// <item>Route -> 404: only the six POST routes of <see cref="OpForPost"/>.</item>
+        /// <item>Content-Type -> 415: media type (text before the first ';', trimmed) must be
+        /// <c>application/json</c>.</item>
+        /// </list>
+        /// Note on the wire: the listener joins a duplicated header into ONE comma-separated value, so a
+        /// duplicated token arrives as <c>"a, b"</c> (count 1) and is rejected because that text is not the
+        /// secret; and it trims leading/trailing spaces and tabs of a header value before this method
+        /// sees it. The no-trim rule applies to what this method receives.
+        /// </summary>
+        public static HttpDecision Evaluate(
+            string method,
+            string absolutePath,
+            int boundPort,
+            IReadOnlyList<string>? hostValues,
+            IReadOnlyList<string>? originValues,
+            IReadOnlyList<string>? tokenValues,
+            string? contentType,
+            SessionSecret secret)
+        {
+            if (secret == null)
+            {
+                throw new ArgumentNullException(nameof(secret));
+            }
+
+            if (!HostAllowed(hostValues, boundPort))
+            {
+                return Reject(400, ErrorCodes.Denied, "bad Host header");
+            }
+
+            if (originValues != null && originValues.Count >= 1)
+            {
+                return Reject(403, ErrorCodes.Denied, "cross-origin requests are refused");
+            }
+
+            bool authed = tokenValues != null && tokenValues.Count == 1 && secret.Matches(tokenValues[0]);
+
+            if (IsPing(method, absolutePath))
+            {
+                return new HttpDecision(authed ? HttpAction.PingFull : HttpAction.PingMinimal, 200, string.Empty, string.Empty, null);
+            }
+
+            if (!authed)
+            {
+                return Reject(401, ErrorCodes.Unauthorized, "missing or invalid " + SessionSecret.HeaderName);
+            }
+
+            string? op = string.Equals(method, "POST", StringComparison.Ordinal) ? OpForPost(absolutePath) : null;
+            if (op == null)
+            {
+                return Reject(404, ErrorCodes.Exception, UnknownRouteMessage);
+            }
+
+            if (!IsJsonMediaType(contentType))
+            {
+                return Reject(415, ErrorCodes.Exception, "Content-Type must be application/json");
+            }
+
+            return new HttpDecision(HttpAction.Dispatch, 200, string.Empty, string.Empty, op);
+        }
+
+        private static HttpDecision Reject(int status, string code, string message) =>
+            new HttpDecision(HttpAction.Reject, status, code, message, null);
+
+        private static bool HostAllowed(IReadOnlyList<string>? hostValues, int boundPort)
+        {
+            if (boundPort <= 0 || hostValues == null || hostValues.Count != 1)
+            {
+                return false;
+            }
+
+            string? host = hostValues[0];
+            if (host == null)
+            {
+                return false;
+            }
+
+            string p = boundPort.ToString(CultureInfo.InvariantCulture);
+            return string.Equals(host, "127.0.0.1:" + p, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(host, "localhost:" + p, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsJsonMediaType(string? contentType)
+        {
+            if (string.IsNullOrEmpty(contentType))
+            {
+                return false;
+            }
+
+            string media = contentType!;
+            int semi = media.IndexOf(';');
+            if (semi >= 0)
+            {
+                media = media.Substring(0, semi);
+            }
+
+            return string.Equals(media.Trim(), "application/json", StringComparison.OrdinalIgnoreCase);
+        }
 
         /// <summary>Strips one trailing slash from a non-root path; null/empty become empty.</summary>
         private static string Normalize(string? absolutePath)

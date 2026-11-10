@@ -30,6 +30,10 @@ namespace RvtDevHarness.Shim
         private SessionStamp? _stamp;
         private int _pid;
 
+        // The per-session bearer secret (null when it could not be published: fail closed, no HTTP
+        // listener). Never logged, never in the stamp; its token file is deleted at shutdown.
+        private SessionSecret? _secret;
+
         // Captured once at startup and read by BuildPing on pipe/HTTP worker threads. Immutable after
         // OnStartup; the mutable parts of a ping (gate, guard, port) are read live in BuildPing.
         private string _revitVersion = string.Empty;
@@ -85,8 +89,9 @@ namespace RvtDevHarness.Shim
                 // Startup order matters: the ONE handler + ExternalEvent, then the SECOND, kernel-private
                 // ExternalEvent that carries a human's options-bar click into API context (it is not a
                 // request path — it reaches only the same PreviewDecisions bodies the ribbon buttons run),
-                // then the ONE dispatcher that owns the first pair, then the HTTP listener (so its bound
-                // port is known), then the session stamp that publishes that port, then the pipe, then the
+                // then the ONE dispatcher that owns the first pair, then the session secret (published
+                // before either transport can accept a request; without it HTTP is not started), then the
+                // HTTP listener (so its bound port is known), then the session stamp that publishes that port, then the pipe, then the
                 // change-preview stage (overlay server + staleness subscription, both ribbon-independent),
                 // then the ribbon — which is last because it labels itself from the state every earlier
                 // stage has settled. Each stage keeps its own try/catch so a failure degrades that stage
@@ -168,17 +173,37 @@ namespace RvtDevHarness.Shim
                 // coreLoaded:false during a startup race. Hash-verified; never throws.
                 _coreHost.AutoLoad(null, localAppData, revitVersion);
 
-                // Before the stamp: the stamp publishes BoundPort, and a failure here must leave
-                // HttpPort at 0 rather than advertise a port nothing is listening on.
+                // The per-session secret, BEFORE either transport can accept a request. Fail closed: if
+                // it cannot be created and written (owner-only ACL), there is no unauthenticated
+                // fallback - the HTTP listener below is simply not started. The pipe is not touched here.
                 try
                 {
-                    _httpServer = new HttpServer(BuildPing, RouteRequest);
-                    _httpServer.Start();
+                    _secret = SessionSecret.Publish(SessionStamp.SessionDir, _pid, SafeLauncherLog);
                 }
                 catch (Exception ex)
                 {
-                    _httpServer = null;
-                    ShimLog.Error("Failed to start the HTTP server; HTTP transport disabled (pipe still works).", ex);
+                    _secret = null;
+                    ShimLog.Error("SECURITY: session secret could not be created.", ex);
+                }
+
+                // Before the stamp: the stamp publishes BoundPort, and a failure here must leave
+                // HttpPort at 0 rather than advertise a port nothing is listening on.
+                if (_secret == null)
+                {
+                    ShimLog.Error("SECURITY: no session secret; HTTP transport NOT started (fail closed, no unauthenticated fallback).");
+                }
+                else
+                {
+                    try
+                    {
+                        _httpServer = new HttpServer(_secret, BuildPing, RouteRequest);
+                        _httpServer.Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        _httpServer = null;
+                        ShimLog.Error("Failed to start the HTTP server; HTTP transport disabled (pipe still works).", ex);
+                    }
                 }
 
                 var httpPort = _httpServer?.BoundPort ?? 0;
@@ -432,6 +457,22 @@ namespace RvtDevHarness.Shim
             catch (Exception ex)
             {
                 ShimLog.Error("Failed to dispose the external event.", ex);
+            }
+
+            // The token file goes before the stamp: with no stamp a client has no pid to look for, and a
+            // crash that skips this leaves only a stale ACL'd file the next start with this pid deletes.
+            try
+            {
+                if (_secret != null)
+                {
+                    SessionSecret.Delete(SessionStamp.SessionDir, _pid, SafeLauncherLog);
+                }
+
+                _secret = null;
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error($"Failed to delete session token file for pid {_pid}.", ex);
             }
 
             try
