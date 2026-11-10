@@ -31,7 +31,7 @@ namespace RvtDevHarness.Shim
         private int _pid;
 
         // The per-session bearer secret (null when it could not be published: fail closed, no HTTP
-        // listener). Never logged, never in the stamp; its token file is deleted at shutdown.
+        // listener and no pipe). Never logged, never in the stamp; its token file is deleted at shutdown.
         private SessionSecret? _secret;
 
         // Captured once at startup and read by BuildPing on pipe/HTTP worker threads. Immutable after
@@ -91,7 +91,8 @@ namespace RvtDevHarness.Shim
                 // request path — it reaches only the same PreviewDecisions bodies the ribbon buttons run),
                 // then the ONE dispatcher that owns the first pair, then the session secret (published
                 // before either transport can accept a request; without it HTTP is not started), then the
-                // HTTP listener (so its bound port is known), then the session stamp that publishes that port, then the pipe, then the
+                // HTTP listener (so its bound port is known), then the session stamp that publishes that port, then the pipe
+                // (current-user-ACL'd, token-gated, and like HTTP not started without the secret), then the
                 // change-preview stage (overlay server + staleness subscription, both ribbon-independent),
                 // then the ribbon — which is last because it labels itself from the state every earlier
                 // stage has settled. Each stage keeps its own try/catch so a failure degrades that stage
@@ -248,14 +249,23 @@ namespace RvtDevHarness.Shim
                     ShimLog.Error("Failed to build the MCP launcher; the ribbon's MCP Server button will read N/A.", ex);
                 }
 
-                try
+                // The pipe is current-user-ACL'd and token-gated (PipeServer). Fail closed: with no session
+                // secret there is no unauthenticated fallback, so it is not started at all.
+                if (_secret == null)
                 {
-                    _pipeServer = new PipeServer(_pid, BuildPing, RouteRequest);
-                    _pipeServer.Start();
+                    ShimLog.Error("SECURITY: no session secret; pipe server NOT started (fail closed).");
                 }
-                catch (Exception ex)
+                else
                 {
-                    ShimLog.Error("Failed to start the pipe server.", ex);
+                    try
+                    {
+                        _pipeServer = new PipeServer(_pid, _secret, BuildPing, RouteRequest);
+                        _pipeServer.Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        ShimLog.Error("Failed to start the pipe server.", ex);
+                    }
                 }
 
                 // Change preview (design §7/§9), before the ribbon so the buttons label themselves from a

@@ -146,6 +146,13 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\HttpServer.cs">
       <Link>Linked\HttpServer.cs</Link>
     </Compile>
+    <!-- PipeServer takes injected factories (ping, router) and the SessionSecret, and uses only ShimLog,
+         HttpRouting, SessionSecret and the Protocol assembly, so it is driven here over a real named pipe
+         with a stub router (net8.0: the CurrentUserOnly arm of CreateServerStream is compiled; the
+         #if NETFRAMEWORK PipeSecurity arm is compiled only by the shim's Debug R24 build). -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PipeServer.cs">
+      <Link>Linked\PipeServer.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern for the two Revit-free pieces of the human-ribbon-only MCP server
          launcher: the mcp.json loader (which validates the exe path / port / repo it will later spawn
          with) and the launcher itself (port choice, retry, health wait, stop, and the mcpPort it
