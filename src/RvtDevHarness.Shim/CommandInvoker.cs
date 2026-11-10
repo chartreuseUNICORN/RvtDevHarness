@@ -135,6 +135,8 @@ namespace RvtDevHarness.Shim
                     stamp: stamp);
             }
 
+            InvokeOutcome outcome;
+            var tampered = false;
             try
             {
                 // A query's read-only marker is self-declared by the caller, so with the gate CLOSED the
@@ -143,24 +145,49 @@ namespace RvtDevHarness.Shim
                 // invocation runs unsandboxed exactly as before.
                 if (isQuery && !rails.GateOpen)
                 {
-                    return QuerySandbox.Run(
+                    outcome = QuerySandbox.Run(
                         uiApp, fullClassName, stamp,
                         () => InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp, formatReturned));
                 }
-
-                return InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp, formatReturned);
+                else
+                {
+                    outcome = InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData, stamp, formatReturned);
+                }
             }
             catch (Exception ex)
             {
                 var unwrapped = Unwrap(ex);
-                return InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp);
+                outcome = InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp);
             }
             finally
             {
                 // Tamper check: hot-loaded code can reflect into this assembly and lift either rail for
                 // the rest of the session. Anything it changed is put back and logged at Error.
-                RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
             }
+
+            return ApplyTamper(outcome, tampered, fullClassName);
+        }
+
+        /// <summary>
+        /// Turns a reported rail tamper into an error outcome (WP-1.4c): the caller must hear about it.
+        /// <paramref name="tampered"/> false returns <paramref name="outcome"/> unchanged. Otherwise the result is
+        /// <see cref="RailTamper.ErrorCode"/> with <see cref="RailTamper.Message"/>, which carries the original
+        /// failure text when the run had also failed (its stack is kept). This changes the RESPONSE only: model
+        /// changes the run already committed are not undone, and the message says so.
+        /// </summary>
+        private static InvokeOutcome ApplyTamper(InvokeOutcome outcome, bool tampered, string subject)
+        {
+            if (!tampered)
+            {
+                return outcome;
+            }
+
+            return InvokeOutcome.Error(
+                RailTamper.ErrorCode,
+                RailTamper.Message(subject, outcome.Success ? null : outcome.Message),
+                outcome.Success ? null : outcome.Stack,
+                outcome.Stamp);
         }
 
         /// <summary>
@@ -220,9 +247,11 @@ namespace RvtDevHarness.Shim
             // finally — the "before" half of the tamper check, identical to Invoke's.
             var rails = RailSnapshot.Capture();
 
+            PreviewSandboxResult result;
+            var tampered = false;
             try
             {
-                return PreviewSandbox.Run(
+                result = PreviewSandbox.Run(
                     uiApp, fullClassName, stamp, capturer,
                     () => InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData: null, stamp, formatReturned: null));
             }
@@ -232,13 +261,19 @@ namespace RvtDevHarness.Shim
                 // (its rollback is in a finally INSIDE Run), so the document is clean; we simply lost the
                 // capture. Reported as a failed preview, which registers nothing.
                 var unwrapped = Unwrap(ex);
-                return PreviewSandboxResult.Failed(
+                result = PreviewSandboxResult.Failed(
                     InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp));
             }
             finally
             {
-                RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
             }
+
+            // A tampered dry run is reported as a failed preview: nothing is registered (the pending change
+            // was already discarded by the rail; the sandbox rolled its group back).
+            return tampered
+                ? PreviewSandboxResult.Failed(ApplyTamper(result.Outcome, true, fullClassName))
+                : result;
         }
 
         /// <summary>
@@ -301,19 +336,23 @@ namespace RvtDevHarness.Shim
 
             var rails = RailSnapshot.Capture();
 
+            InvokeOutcome outcome;
+            var tampered = false;
             try
             {
-                return InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData: null, stamp, formatReturned: null);
+                outcome = InvokeResolvedType(type, fullClassName, uiApp, suppliedCommandData: null, stamp, formatReturned: null);
             }
             catch (Exception ex)
             {
                 var unwrapped = Unwrap(ex);
-                return InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp);
+                outcome = InvokeOutcome.Error(ErrorCodes.Exception, unwrapped.Message, unwrapped.ToString(), stamp);
             }
             finally
             {
-                RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
             }
+
+            return ApplyTamper(outcome, tampered, fullClassName);
         }
 
         /// <summary>

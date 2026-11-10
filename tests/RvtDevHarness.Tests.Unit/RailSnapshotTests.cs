@@ -387,5 +387,253 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Honest.Command"), Is.False,
                 "with no further change nothing is reported, so the permit capture is not regressed");
         }
+
+        // -----------------------------------------------------------------------------------------
+        // WP-1.4c: tamper/SECURITY-line counters and nested-bracket dedupe. Counters are process-wide
+        // statics, so every assertion is a DELTA taken around the scenario.
+        // -----------------------------------------------------------------------------------------
+
+        [Test]
+        public void ClosedThenOpened_LogsExactlyTwoSecurityLines()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(2), "one flag line + one epoch line");
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void OpenThenClose_LogsExactlyOneSecurityLine()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            TransactionGate.Close();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void GuardLifted_LogsExactlyOneSecurityLine()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var snapshot = RailSnapshot.Capture();
+
+            SaveSyncGuardState.Set(false);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void TamperCount_UnchangedWhenNothingChanged()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var snapshot = RailSnapshot.Capture();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Honest.Command"), Is.False);
+
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(0));
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void TamperCount_IncrementsOncePerRestoreThatChangedSomething()
+        {
+            var tamper0 = RailSnapshot.TamperCount;
+
+            var first = RailSnapshot.Capture();
+            TransactionGate.Open();
+            Assert.That(RailSnapshot.RestoreIfChanged(first, "Evil.Command"), Is.True);
+
+            var second = RailSnapshot.Capture();
+            SaveSyncGuardState.Set(false);
+            Assert.That(RailSnapshot.RestoreIfChanged(second, "Evil.Command"), Is.True);
+
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Nested_ClosedThenOpened_InnerReports_OuterIsSilent()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False, "the outer bracket must not re-report the same move");
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(2), "was 3 before WP-1.4c (audit F2)");
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(1));
+            Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void Nested_OpenThenClose_InnerReports_OuterIsSilent()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            TransactionGate.Close();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False);
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Nested_TamperBeforeInnerCapture_OuterStillReports()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var outer = RailSnapshot.Capture();   // closed
+
+            TransactionGate.Open();                // tamper BEFORE the inner capture
+            var inner = RailSnapshot.Capture();   // open
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True, "inner: epoch-only, 1 line");
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True, "outer: flag restored closed + epoch line");
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(3));
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(2));
+            Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void Nested_TamperAfterInnerRestore_OuterStillReports()
+        {
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+
+            TransactionGate.Open();                // a second tamper after the inner restore
+            var lines1 = RailSnapshot.SecurityLineCount;
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True, "live epoch is past the acknowledged move");
+            Assert.That(RailSnapshot.SecurityLineCount - lines1, Is.EqualTo(2), "flag line + epoch line");
+        }
+
+        [Test]
+        public void Nested_DoesNotRewindTheEpoch()
+        {
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            var postTamper = TransactionGate.Epoch;
+
+            RailSnapshot.RestoreIfChanged(inner, "Evil.Type");
+            RailSnapshot.RestoreIfChanged(outer, "run");
+
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(postTamper));
+        }
+
+        [Test]
+        public void Nested_GuardLifted_InnerRestores_OuterSeesNoChange()
+        {
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            SaveSyncGuardState.Set(false);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False);
+
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void StaleAck_DoesNotSuppressALaterBracket()
+        {
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            TransactionGate.Open();
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False);
+
+            var later = RailSnapshot.Capture();
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(later, "Evil.Type"), Is.True, "a stale acknowledgement must not hide a new tamper");
+        }
+    }
+
+    /// <summary>
+    /// <see cref="RailTamper"/>: the wording and the response-replacement decision for a tamper reported
+    /// around a hot-loaded execution. Pure functions, no static state.
+    /// </summary>
+    [TestFixture]
+    public class RailTamperTests
+    {
+        [Test]
+        public void ErrorCode_IsException_NotGateClosedOrDenied()
+        {
+            Assert.That(RailTamper.ErrorCode, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(RailTamper.ErrorCode, Is.Not.EqualTo(ErrorCodes.GateClosed));
+            Assert.That(RailTamper.ErrorCode, Is.Not.EqualTo(ErrorCodes.Denied));
+            Assert.That(RailTamper.ErrorCode, Is.Not.EqualTo(ErrorCodes.ContractMismatch));
+        }
+
+        [Test]
+        public void Message_ContainsTheRequiredFacts()
+        {
+            var m = RailTamper.Message("Evil.Type", null);
+
+            Assert.That(m, Does.StartWith(RailTamper.MessagePrefix));
+            Assert.That(m, Does.Contain("'Evil.Type'"));
+            Assert.That(m, Does.Contain("NOT undone"));
+            Assert.That(m, Does.Contain("may persist"));
+            Assert.That(m, Does.Contain("rvtharness logs"));
+            Assert.That(m, Does.Contain("Open Gate"));
+            Assert.That(m, Does.Not.Contain("gate is closed"));
+        }
+
+        [Test]
+        public void Message_AppendsThePriorFailure()
+        {
+            Assert.That(RailTamper.Message("Evil.Type", "boom"), Does.EndWith("The run also failed: boom"));
+            Assert.That(RailTamper.Message("Evil.Type", null), Does.Not.Contain("The run also failed"));
+        }
+
+        [Test]
+        public void Message_EmptySubject_UsesPlaceholder()
+        {
+            Assert.That(RailTamper.Message(null, null), Does.Contain("'(unknown)'"));
+            Assert.That(RailTamper.Message("", null), Does.Contain("'(unknown)'"));
+        }
+
+        [TestCase(false, false, null, false)]
+        [TestCase(true, false, null, true)]
+        [TestCase(true, true, "other error", true)]
+        [TestCase(true, true, null, true)]
+        [TestCase(true, true, "rail-tamper: x", false)]
+        public void ShouldReplaceResponse_ReplacesUnlessTheInnerTamperErrorAlreadyReachedTheWire(
+            bool tamperObserved, bool isError, string? message, bool expected)
+        {
+            Assert.That(RailTamper.ShouldReplaceResponse(tamperObserved, isError, message), Is.EqualTo(expected));
+        }
     }
 }

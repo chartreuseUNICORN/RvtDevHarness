@@ -39,8 +39,10 @@ namespace RvtDevHarness.Shim
         public static long Epoch => Interlocked.Read(ref _epoch);
 
         /// <summary>
-        /// Opens the gate. internal: reachable only from the human ribbon command and tests. Not a security
-        /// boundary against reflection - RailSnapshot's epoch check is the control.
+        /// Opens the gate. internal: reachable only from the human ribbon command and tests; this is hygiene,
+        /// not a boundary against reflection. RailSnapshot detects CALLS to this opener (the epoch) and any
+        /// open left behind (the flag). A reflecting impl that writes `_isOpen`/`_epoch` directly is the
+        /// residual described at RailSnapshot.cs ('RESIDUAL RISK').
         /// </summary>
         internal static void Open()
         {

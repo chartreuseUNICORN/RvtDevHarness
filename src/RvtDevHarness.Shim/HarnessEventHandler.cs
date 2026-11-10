@@ -110,10 +110,14 @@ namespace RvtDevHarness.Shim
                 // THE rail bracket for every unit of UI-thread work, whoever produced it: a core's
                 // dispatched closure (how every run/query/eval now arrives) or CoreHost.Reload. Bracketing
                 // here means no producer can be added later that runs on the UI thread WITHOUT the
-                // gate/guard tamper check — and the inner CommandInvoker bracket stays, because nesting
-                // two captures of the same two booleans is harmless (the inner one restores first, the
-                // outer one then sees no change).
+                // gate/guard tamper check — and the inner CommandInvoker bracket stays. Nesting is not a
+                // no-op any more: the inner bracket restores the flags and records the epoch move it
+                // reported (RailSnapshot ack), so the outer bracket stays silent for that same move but still
+                // reports a tamper made outside the inner bracket. The outer also guarantees the caller gets
+                // an error response whenever any bracket inside this item reported a tamper, whatever the
+                // loaded core returned.
                 var rails = RailSnapshot.Capture();
+                var tamperBefore = RailSnapshot.TamperCount;
                 PipeResponse response;
                 try
                 {
@@ -129,6 +133,21 @@ namespace RvtDevHarness.Shim
                 finally
                 {
                     RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
+                }
+
+                // A tamper reported by ANY bracket inside this item (CommandInvoker, core Start/Stop, or this
+                // bracket's own check) must reach the caller as an error even if a hot-swapped core dropped,
+                // rewrote or shaped a success out of the inner one. An inner error that already carries the
+                // tamper text is left alone so the caller sees exactly one error.
+                var err = response as ErrorResponse;
+                if (RailTamper.ShouldReplaceResponse(RailSnapshot.TamperCount != tamperBefore, err != null, err?.Message))
+                {
+                    response = new ErrorResponse
+                    {
+                        Code = RailTamper.ErrorCode,
+                        Message = RailTamper.Message(item.OpLabel, err?.Message),
+                        Stack = err?.Stack,
+                    };
                 }
 
                 response.Id = item.Id;

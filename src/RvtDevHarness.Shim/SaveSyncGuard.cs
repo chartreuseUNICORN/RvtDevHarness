@@ -32,8 +32,10 @@ namespace RvtDevHarness.Shim
         public static bool Active => SaveSyncGuardState.IsActive;
 
         /// <summary>
-        /// Lifts the guard for the rest of the session. Human-only (ribbon). internal: not a security
-        /// boundary against reflection - RailSnapshot's flag compare is the control.
+        /// Lifts the guard for the rest of the session. Human-only (ribbon). internal: hygiene, not a
+        /// boundary against reflection. RailSnapshot detects a guard left lifted (the flag compare); a lift,
+        /// Save and re-arm inside one run, or a direct write to the flag state, is a residual
+        /// (RailSnapshot.cs 'RESIDUAL RISK').
         /// </summary>
         internal static void Allow()
         {

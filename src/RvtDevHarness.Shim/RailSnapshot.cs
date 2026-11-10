@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Shim
 {
@@ -46,6 +48,9 @@ namespace RvtDevHarness.Shim
     /// one run leaves the open/closed flag equal but moves the epoch, so it is still a detected, logged
     /// tamper. The epoch is never rewound; after a detected tamper the next bracket compares clean.
     ///
+    /// <see cref="CommandInvoker"/> turns a reported change into an error outcome (<see cref="RailTamper"/>); the
+    /// epoch detects calls to the opener, not direct writes to <c>_isOpen</c>/<c>_epoch</c> (the residual at RESIDUAL RISK below).
+    ///
     /// Revit-free on purpose (it reads <see cref="TransactionGate"/> and <see cref="SaveSyncGuardState"/>,
     /// never <see cref="SaveSyncGuard"/> itself) so it is link-compiled into the unit tests and its
     /// behaviour is asserted there rather than only in a live Revit.
@@ -81,6 +86,19 @@ namespace RvtDevHarness.Shim
     /// </summary>
     public static class RailSnapshot
     {
+        private static long _tamperCount, _securityLineCount;
+
+        // Nested-bracket acknowledgement (WP-1.4c): an inner bracket that reported a tamper records
+        // (its captured epoch -> the live epoch) here, so the OUTER bracket treats exactly that epoch move
+        // as already reported. The epoch itself is never written. See RestoreIfChanged.
+        private static long _ackFromEpoch = -1, _ackToEpoch = -1;
+
+        /// <summary>Count of <see cref="RestoreIfChanged"/> calls that reported a change. Counts only; grants nothing.</summary>
+        internal static long TamperCount => Interlocked.Read(ref _tamperCount);
+
+        /// <summary>Count of SECURITY log lines this class emitted. Counts only; grants nothing.</summary>
+        internal static long SecurityLineCount => Interlocked.Read(ref _securityLineCount);
+
         /// <summary>Reads all three rails. Cheap; safe to call on the UI thread.</summary>
         public static RailState Capture()
         {
@@ -105,7 +123,12 @@ namespace RvtDevHarness.Shim
             {
                 var openChanged = TransactionGate.IsOpen != snapshot.GateOpen;
                 var currentEpoch = TransactionGate.Epoch;
-                var epochChanged = currentEpoch != snapshot.GateEpoch;
+                // An epoch move is "already reported" ONLY when an inner bracket recorded exactly this
+                // (captured -> live) pair. A tamper before the inner capture or after the inner restore
+                // does not match and is reported here.
+                var epochChanged = currentEpoch != snapshot.GateEpoch &&
+                                   !(Interlocked.Read(ref _ackFromEpoch) == snapshot.GateEpoch &&
+                                     Interlocked.Read(ref _ackToEpoch) == currentEpoch);
 
                 if (openChanged)
                 {
@@ -172,6 +195,10 @@ namespace RvtDevHarness.Shim
 
             if (changed)
             {
+                Interlocked.Increment(ref _tamperCount);
+                Interlocked.Exchange(ref _ackFromEpoch, snapshot.GateEpoch);
+                Interlocked.Exchange(ref _ackToEpoch, TransactionGate.Epoch);
+
                 // A previewed change the human is being asked to accept was reviewed under the rails as
                 // they were BEFORE the tamper. Discard it rather than leave an acceptable proposal behind.
                 try
@@ -190,6 +217,11 @@ namespace RvtDevHarness.Shim
 
         private static void SafeError(string message, Exception? ex = null)
         {
+            if (message is string text && text.StartsWith("SECURITY:", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _securityLineCount);
+            }
+
             try
             {
                 ShimLog.Error(message, ex);
@@ -199,5 +231,44 @@ namespace RvtDevHarness.Shim
                 // Restoring a rail must never fail because logging failed.
             }
         }
+    }
+
+    /// <summary>
+    /// What the caller is told when <see cref="RailSnapshot.RestoreIfChanged"/> reported a change around a
+    /// hot-loaded execution (WP-1.4c). Pure and Revit-free. It changes the RESPONSE only: it does not roll
+    /// back model changes the run already committed, and the message says so.
+    ///
+    /// The code is <see cref="ErrorCodes.Exception"/> (exit 1): the least-bad existing code, because
+    /// <c>gate-closed</c> (exit 8) would tell an agent to ask the human to open a gate that was not the
+    /// refusal, and <c>denied</c> means "retry later". Agents and tests recognise the report by
+    /// <see cref="MessagePrefix"/>.
+    /// </summary>
+    internal static class RailTamper
+    {
+        internal const string ErrorCode = ErrorCodes.Exception;
+        internal const string MessagePrefix = "rail-tamper:";
+
+        /// <summary>The error text. Contains no token, path or secret; <paramref name="subject"/> is the type/op label.</summary>
+        internal static string Message(string? subject, string? priorFailure)
+        {
+            var s = string.IsNullOrEmpty(subject) ? "(unknown)" : subject;
+            var text = MessagePrefix + " while '" + s + "' ran, the transaction gate or the save/sync guard (or the replay permit) was changed. " +
+                       "The harness restored what it could, discarded any pending previewed change, and logged SECURITY lines (see 'rvtharness logs'). " +
+                       "Effects the run already had - committed model changes, a completed core swap - were NOT undone and may persist: inspect the model and tell the human. " +
+                       "If the human clicked 'Open Gate' or 'Allow Save/Sync' during the run, that click alone can cause this report.";
+            if (!string.IsNullOrEmpty(priorFailure))
+            {
+                text += " The run also failed: " + priorFailure;
+            }
+            return text;
+        }
+
+        /// <summary>
+        /// Whether the outer bracket must replace the work item's response: a tamper was observed and the
+        /// response is not already an error carrying <see cref="MessagePrefix"/> (so the caller gets exactly one error).
+        /// </summary>
+        internal static bool ShouldReplaceResponse(bool tamperObserved, bool isErrorResponse, string? errorMessage)
+            => tamperObserved &&
+               !(isErrorResponse && errorMessage != null && errorMessage.StartsWith(MessagePrefix, StringComparison.Ordinal));
     }
 }
