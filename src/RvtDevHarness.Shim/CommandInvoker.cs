@@ -105,6 +105,7 @@ namespace RvtDevHarness.Shim
             // touched, and the same reading drives every decision below. It is also the "before"
             // half of the tamper check restored in the finally (design sections 2-3).
             var rails = RailSnapshot.Capture();
+            var hostSlot = PythonBridge.CaptureHostSlot();
             var isQuery = HarnessQueryDetection.IsQueryType(type);
             var isPreview = HarnessPreviewDetection.IsPreviewType(type);
 
@@ -164,6 +165,7 @@ namespace RvtDevHarness.Shim
                 // Tamper check: hot-loaded code can reflect into this assembly and lift either rail for
                 // the rest of the session. Anything it changed is put back and logged at Error.
                 tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                PythonBridge.RestoreHostSlot(hostSlot, "run/query/eval");
             }
 
             return ApplyTamper(outcome, tampered, fullClassName);
@@ -243,6 +245,7 @@ namespace RvtDevHarness.Shim
             // Captured before anything from the hot-loaded assembly is constructed, and restored in the
             // finally — the "before" half of the tamper check, identical to Invoke's.
             var rails = RailSnapshot.Capture();
+            var hostSlot = PythonBridge.CaptureHostSlot();
 
             PreviewSandboxResult result;
             var tampered = false;
@@ -264,6 +267,7 @@ namespace RvtDevHarness.Shim
             finally
             {
                 tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                PythonBridge.RestoreHostSlot(hostSlot, "preview");
             }
 
             // A tampered dry run is reported as a failed preview: nothing is registered (the pending change
@@ -332,6 +336,7 @@ namespace RvtDevHarness.Shim
             }
 
             var rails = RailSnapshot.Capture();
+            var hostSlot = PythonBridge.CaptureHostSlot();
 
             InvokeOutcome outcome;
             var tampered = false;
@@ -347,6 +352,7 @@ namespace RvtDevHarness.Shim
             finally
             {
                 tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                PythonBridge.RestoreHostSlot(hostSlot, "replay");
             }
 
             return ApplyTamper(outcome, tampered, fullClassName);

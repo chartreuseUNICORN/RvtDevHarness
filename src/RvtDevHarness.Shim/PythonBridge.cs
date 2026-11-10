@@ -1,4 +1,5 @@
 using System;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Shim
 {
@@ -32,6 +33,9 @@ namespace RvtDevHarness.Shim
         // volatile: written by the shim's startup/shutdown on the UI thread, read by any caller thread.
         private static volatile bool _live;
 
+        // The managed id of the thread MarkLive ran on (the Revit UI thread), 0 when not live (WP-1.5c F3).
+        private static volatile int _uiThreadId;
+
         // The process-wide registry. The ONE production construction site of PythonHostRegistry.
         private static readonly PythonHostRegistry _registry = new PythonHostRegistry();
 
@@ -64,7 +68,9 @@ namespace RvtDevHarness.Shim
                 // check above and the swap, MarkStopped's Clear may already have run, so undo it here.
                 if (!IsLive)
                 {
-                    _registry.Clear();
+                    // Compare-and-clear: only THIS call's registration is dropped, never one a later caller
+                    // made after a re-live (WP-1.5a F4).
+                    _registry.ClearIf(result.Current);
                     SafeError("SECURITY: RegisterPythonHost refused: the kernel stopped while the host was registering.");
                     return false;
                 }
@@ -76,7 +82,8 @@ namespace RvtDevHarness.Shim
                 }
                 else
                 {
-                    SafeInfo("Python host registered: '" + current.Identity.Engine + "|" + current.Identity.ExtensionPath + "'.");
+                    // The identity is self-asserted, so a first registration is SECURITY too (WP-1.5c F2).
+                    SafeError(PythonHostRegistry.FirstRegistrationLine(current));
                 }
 
                 return true;
@@ -102,15 +109,30 @@ namespace RvtDevHarness.Shim
         /// <summary>The process-wide registry (kernel-internal; read by the kernel's InvokePython in WP-1.5c).</summary>
         internal static PythonHostRegistry Registry => _registry;
 
-        /// <summary>Marks this copy as the live kernel. Called once by the shim's startup (WP-1.5c).</summary>
+        /// <summary>
+        /// The managed thread id <see cref="MarkLive"/> ran on (the Revit UI thread: the shim's startup), or 0
+        /// when not live. Managed thread ids are always 1 or more, so 0 never matches a caller.
+        /// </summary>
+        internal static int UiThreadId => _uiThreadId;
+
+        /// <summary>
+        /// Marks this copy as the live kernel and records the CALLING managed thread as the Revit UI thread
+        /// (WP-1.5c F3). Called once by the shim's startup (<c>ShimApp.OnStartup</c>, which runs on Revit's
+        /// main thread: it creates the <c>ExternalEvent</c>s there, which Revit allows only in API context).
+        /// </summary>
         internal static void MarkLive()
         {
+            _uiThreadId = Environment.CurrentManagedThreadId;
             _live = true;
         }
 
-        /// <summary>Not live any more AND the registration dropped: a registration must not outlive its session.</summary>
+        /// <summary>
+        /// Not live any more, the recorded UI thread forgotten, AND the registration dropped: a registration must
+        /// not outlive its session.
+        /// </summary>
         internal static void MarkStopped()
         {
+            _uiThreadId = 0;
             _live = false;
             _registry.Clear();
         }
@@ -118,23 +140,218 @@ namespace RvtDevHarness.Shim
         /// <summary>Tests only: the same effect as <see cref="MarkStopped"/>.</summary>
         internal static void ResetForTests() => MarkStopped();
 
+        // ---- Host-slot check around every hot-loaded execution (WP-1.5c F1; CommandInvoker calls these) ----
+
+        /// <summary>
+        /// The "before" half of the host-slot check: the registration in force right now, or null. Taken by
+        /// <c>CommandInvoker</c> next to its <c>RailSnapshot.Capture()</c>, before hot-loaded code runs. Never
+        /// throws; a failed read gives null, which makes any registration seen afterwards look new (fail closed:
+        /// it is cleared).
+        /// </summary>
+        internal static PythonHostRegistry.Registration? CaptureHostSlot()
+        {
+            try
+            {
+                return _registry.Current;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// The "after" half: hot-loaded code has no reason to register, replace or clear a Python host, so if the
+        /// slot no longer holds <paramref name="before"/> (reference comparison; every registration is a new
+        /// object) it is put back by compare-and-swap - or, when the kernel is not live, cleared and never
+        /// resurrected. If the slot moved again concurrently (the swap fails) or the kernel stopped meanwhile,
+        /// it is cleared unconditionally (fail closed; availability only - a pyRevit Reload re-registers). Logs
+        /// ONE SECURITY line built from kernel-assigned generations and <paramref name="context"/> only, never
+        /// the self-asserted identity. Not a decision input for any rail. Never throws; on an internal failure
+        /// the slot is cleared.
+        /// </summary>
+        internal static void RestoreHostSlot(PythonHostRegistry.Registration? before, string context)
+        {
+            try
+            {
+                var after = _registry.Current;
+                if (ReferenceEquals(before, after))
+                {
+                    return;
+                }
+
+                bool restored;
+                var resurrect = IsLive;
+                if (resurrect)
+                {
+                    restored = _registry.ReplaceIf(after, before);
+                }
+                else
+                {
+                    restored = _registry.ClearIf(after);
+                }
+
+                var outcome = "restored";
+                if (!restored)
+                {
+                    // The slot moved again between the read and the swap: fail closed.
+                    _registry.Clear();
+                    outcome = "cleared";
+                }
+                else if (!resurrect)
+                {
+                    outcome = "cleared";
+                }
+                else if (!IsLive)
+                {
+                    // MarkStopped raced the swap: a registration must not outlive its session.
+                    _registry.Clear();
+                    outcome = "cleared";
+                }
+
+                SafeError(HostSlotChangedLine(before, after, context, outcome));
+            }
+            catch
+            {
+                SafeError("RestoreHostSlot failed.");
+                try
+                {
+                    _registry.Clear();
+                }
+                catch
+                {
+                    // Nothing more can be done; never throw into the rail-restore path.
+                }
+            }
+        }
+
+        /// <summary>
+        /// The SECURITY line for a host-slot change during a hot-loaded execution. Kernel values only (the
+        /// caller's constant context, generations, a constant outcome phrase); NEVER the identity.
+        /// <paramref name="outcome"/> <c>"restored"</c> reads "restored to the previous state" (the slot holds
+        /// exactly what it held before, possibly nothing); any other value reads "cleared (fail closed)" (the
+        /// slot is empty, whatever it held before). The outcome text itself is never echoed.
+        /// </summary>
+        internal static string HostSlotChangedLine(
+            PythonHostRegistry.Registration? before,
+            PythonHostRegistry.Registration? after,
+            string context,
+            string outcome)
+        {
+            var phrase = string.Equals(outcome, "restored", StringComparison.Ordinal)
+                ? "restored to the previous state"
+                : "cleared (fail closed)";
+            return "SECURITY: the Python host slot changed while hot-loaded code ran (" + context + "; generation " +
+                   GenerationText(before) + " -> " + GenerationText(after) + "); " + phrase +
+                   ". Hot-loaded code has no reason to register a Python host.";
+        }
+
+        private static string GenerationText(PythonHostRegistry.Registration? registration) =>
+            registration == null
+                ? "none"
+                : registration.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        // ---- InvokePython pre-dispatch planner (WP-1.5c F3/F4; Revit-free, pinned by unit tests) ----
+
+        /// <summary>
+        /// What <c>KernelServices.InvokePython</c> does before dispatching: either an early error, or the host
+        /// read ONCE, the exact string to forward and the keep flag computed on that exact string.
+        /// </summary>
+        internal readonly struct InvokePlan
+        {
+            private InvokePlan(
+                bool isError,
+                string? errorCode,
+                string? errorMessage,
+                PythonHostRegistry.Registration? host,
+                string forwarded,
+                bool keep)
+            {
+                IsError = isError;
+                ErrorCode = errorCode;
+                ErrorMessage = errorMessage;
+                Host = host;
+                Forwarded = forwarded;
+                Keep = keep;
+            }
+
+            /// <summary>True when the request must be answered with <see cref="ErrorCode"/>/<see cref="ErrorMessage"/>.</summary>
+            internal bool IsError { get; }
+
+            /// <summary>A protocol error code when <see cref="IsError"/>; null otherwise.</summary>
+            internal string? ErrorCode { get; }
+
+            /// <summary>A constant message when <see cref="IsError"/> (never echoes the op or request); null otherwise.</summary>
+            internal string? ErrorMessage { get; }
+
+            /// <summary>The registration read ONCE; the only one the run may use. Null when <see cref="IsError"/>.</summary>
+            internal PythonHostRegistry.Registration? Host { get; }
+
+            /// <summary>The exact string forwarded to the host (null request becomes empty).</summary>
+            internal string Forwarded { get; }
+
+            /// <summary>The keep flag, parsed from <see cref="Forwarded"/> itself. Can only lower privilege.</summary>
+            internal bool Keep { get; }
+
+            internal static InvokePlan Error(string code, string message) =>
+                new InvokePlan(true, code, message, null, string.Empty, false);
+
+            internal static InvokePlan Proceed(PythonHostRegistry.Registration host, string forwarded, bool keep) =>
+                new InvokePlan(false, null, null, host, forwarded, keep);
+        }
+
+        /// <summary>
+        /// The pre-dispatch decisions of <c>KernelServices.InvokePython</c>, in order, first match wins:
+        /// not live -> <c>py-host-unavailable</c>; called on the recorded Revit UI thread -> <c>busy</c> (a
+        /// blocking wait there would freeze Revit for the whole timeout: the ExternalEvent cannot fire while the
+        /// UI thread waits); <paramref name="readHost"/> called ONCE, null -> <c>py-host-unavailable</c>; op
+        /// shape -> <c>invalid python op</c> (never echoed); otherwise the forwarded string and the keep flag
+        /// parsed from that same string. <paramref name="readHost"/> is not called when liveness or the thread
+        /// check refuses. Never throws.
+        /// </summary>
+        internal static InvokePlan PlanInvoke(
+            int currentThreadId,
+            Func<PythonHostRegistry.Registration?> readHost,
+            string? op,
+            string? requestJson)
+        {
+            try
+            {
+                if (!IsLive)
+                {
+                    return InvokePlan.Error(ErrorCodes.PyHostUnavailable, "the Python bridge is not live in this shim copy");
+                }
+
+                if (currentThreadId == UiThreadId)
+                {
+                    return InvokePlan.Error(ErrorCodes.Busy, "InvokePython must not be called on the Revit UI thread");
+                }
+
+                var host = readHost();
+                if (host == null)
+                {
+                    return InvokePlan.Error(ErrorCodes.PyHostUnavailable, "no Python host is registered");
+                }
+
+                if (!PySandboxDecision.IsSafeOp(op))
+                {
+                    return InvokePlan.Error(ErrorCodes.Exception, "invalid python op");
+                }
+
+                var forwarded = requestJson ?? string.Empty;
+                return InvokePlan.Proceed(host, forwarded, PySandboxDecision.ParseKeep(forwarded));
+            }
+            catch
+            {
+                return InvokePlan.Error(ErrorCodes.Exception, "InvokePython planning failed");
+            }
+        }
+
         private static void SafeError(string message)
         {
             try
             {
                 ShimLog.Error(message);
-            }
-            catch
-            {
-                // A logging failure never changes the answer.
-            }
-        }
-
-        private static void SafeInfo(string message)
-        {
-            try
-            {
-                ShimLog.Info(message);
             }
             catch
             {

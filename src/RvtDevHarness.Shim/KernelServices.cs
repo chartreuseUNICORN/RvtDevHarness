@@ -26,8 +26,9 @@ namespace RvtDevHarness.Shim
     /// Every member is safe to call from a transport thread except <see cref="InvokeHotLoaded"/>, which
     /// must be called from inside a <see cref="Dispatch"/> work item; none of them throws out to the core.
     /// <see cref="InvokePython"/> must also be called from a TRANSPORT thread, never from inside a
-    /// <see cref="Dispatch"/> work item (the single slot is then occupied and it answers <c>busy</c>; it
-    /// cannot deadlock); <see cref="InvokePreview"/> and <see cref="ClearPendingChange"/> keep the
+    /// <see cref="Dispatch"/> work item (the single slot is then occupied and it answers <c>busy</c>); from the
+    /// Revit UI thread outside a work item it is REFUSED with <c>busy</c> (a blocking wait there would freeze
+    /// Revit for the whole timeout); <see cref="InvokePreview"/> and <see cref="ClearPendingChange"/> keep the
     /// work-item rule.
     ///
     /// Python (WP-1.5c): the gate decision for a Python run is <see cref="PySandbox"/>'s, made from kernel
@@ -157,10 +158,6 @@ namespace RvtDevHarness.Shim
                 return Failure(ErrorCodes.LoadFailed, "Failed to load '" + assemblyPath + "': " + ex.Message, ex.ToString());
             }
 
-            // WP-1.5a carry-forward C3: hot-loaded code reaches PythonBridge.RegisterPythonHost with
-            // public-only reflection, so the Python host slot is snapshotted around the impl's execution.
-            var hostSlotRead = TryReadPythonHost(out var hostBefore);
-
             InvokeOutcome outcome;
             try
             {
@@ -174,6 +171,11 @@ namespace RvtDevHarness.Shim
             }
             finally
             {
+                // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) after Invoke's own
+                // host-slot check, so the dispose sits inside a host-slot check of its own (WP-1.9b audit F1).
+                // The rails are deliberately NOT re-bracketed here: the work-item bracket (HarnessEventHandler)
+                // already covers this unload, and an inner rail bracket would ack a tamper before it.
+                var unloadHostSlot = PythonBridge.CaptureHostSlot();
                 try
                 {
                     impl.Dispose();
@@ -182,10 +184,9 @@ namespace RvtDevHarness.Shim
                 {
                     SafeError("KernelServices: disposing the hot-loaded impl failed.", ex);
                 }
-
-                if (hostSlotRead)
+                finally
                 {
-                    DropPythonHostIfChanged(hostBefore, "run/query/eval");
+                    PythonBridge.RestoreHostSlot(unloadHostSlot, "run/query/eval (unload)");
                 }
             }
 
@@ -282,9 +283,6 @@ namespace RvtDevHarness.Shim
                 long alcLeaks;
                 string? implFolder;
 
-                // WP-1.5a carry-forward C3, as in InvokeHotLoaded: the previewed impl is hot-loaded code too.
-                var hostSlotRead = TryReadPythonHost(out var hostBefore);
-
                 try
                 {
                     // Read BEFORE the invocation and before the dispose: LoadedImpl clears its assembly
@@ -307,6 +305,11 @@ namespace RvtDevHarness.Shim
                 }
                 finally
                 {
+                    // Same as InvokeHotLoaded: host-slot check around the unload (WP-1.9b audit F1), rails left
+                    // to the work-item bracket. That matters here: an inner rail bracket would restore and ack an
+                    // unload-time tamper BEFORE the option below is registered, and the outer bracket would then
+                    // stay silent and never discard it.
+                    var unloadHostSlot = PythonBridge.CaptureHostSlot();
                     try
                     {
                         impl.Dispose();
@@ -315,10 +318,9 @@ namespace RvtDevHarness.Shim
                     {
                         SafeError("KernelServices: disposing the previewed impl failed.", ex);
                     }
-
-                    if (hostSlotRead)
+                    finally
                     {
-                        DropPythonHostIfChanged(hostBefore, "preview");
+                        PythonBridge.RestoreHostSlot(unloadHostSlot, "preview (unload)");
                     }
 
                     alcLeaks = impl.AlcLeaksAfterDispose;
@@ -586,11 +588,13 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Runs ONE request through the registered Python host (WP-1.5c): liveness → the host read ONCE →
-        /// op shape check → the keep flag → the ONE dispatcher / ExternalEvent → <see cref="PySandbox.Run"/>
-        /// on the UI thread, inside the <see cref="HarnessEventHandler"/> <see cref="RailSnapshot"/> bracket.
+        /// Runs ONE request through the registered Python host (WP-1.5c): liveness → not the UI thread → the
+        /// host read ONCE → op shape check → the keep flag (all in <see cref="PythonBridge.PlanInvoke"/>) → the
+        /// ONE dispatcher / ExternalEvent → <see cref="PySandbox.Run"/> on the UI thread, inside the
+        /// <see cref="HarnessEventHandler"/> <see cref="RailSnapshot"/> bracket.
         /// MUST be called from a transport thread: from inside a work item the single slot is occupied and
-        /// the answer is <c>busy</c> (no deadlock). A run that outlives <paramref name="timeoutMs"/> is NOT
+        /// the answer is <c>busy</c>; from the Revit UI thread outside a work item it is REFUSED with
+        /// <c>busy</c> (a blocking wait there would freeze Revit for the whole timeout). A run that outlives <paramref name="timeoutMs"/> is NOT
         /// cancelled; its answer is lost (dispatcher <c>Abandoned</c> semantics).
         /// <para>
         /// Returns a full <see cref="PipeResponse"/> envelope, ALWAYS: an <see cref="ErrorResponse"/>
@@ -608,36 +612,24 @@ namespace RvtDevHarness.Shim
         {
             try
             {
-                // 1. Only the live kernel copy serves Python (PythonBridge.MarkLive, ShimApp.OnStartup).
-                if (!PythonBridge.IsLive)
+                // 1-4. The Revit-free planner (PythonBridge.PlanInvoke, unit-tested): only the live kernel copy
+                // serves Python; never on the Revit UI thread (busy, no wait); the host read ONCE (a registration
+                // landing mid-call takes effect for the NEXT call, and PySandbox never reads the registry again);
+                // the op shape check (constant text, never echoed); the keep flag computed on EXACTLY the string
+                // forwarded below (null and garbage give false: roll back; it can only lower privilege).
+                var plan = PythonBridge.PlanInvoke(Environment.CurrentManagedThreadId, () => PythonBridge.Registry.Current, op, requestJson);
+                if (plan.IsError)
                 {
-                    return PyError(ErrorCodes.PyHostUnavailable, "the Python bridge is not live in this shim copy", runId);
+                    return PyError(plan.ErrorCode!, plan.ErrorMessage!, runId);
                 }
 
-                // 2. Read ONCE: a registration landing mid-call takes effect for the NEXT call; this call keeps
-                // the delegate it read, and PySandbox never reads the registry again.
-                var host = PythonBridge.Registry.Current;
-                if (host == null)
-                {
-                    return PyError(ErrorCodes.PyHostUnavailable, "no Python host is registered", runId);
-                }
-
-                // 3. Shape check; constant text, the client's op is never echoed.
-                if (!PySandboxDecision.IsSafeOp(op))
-                {
-                    return PyError(ErrorCodes.Exception, "invalid python op", runId);
-                }
-
-                // 4. The keep flag, computed on EXACTLY the string forwarded to the host below (null and
-                // garbage give false: roll back). It can only lower privilege; PySandbox decides from the gate.
-                var forwarded = requestJson ?? string.Empty;
-                var keep = PySandboxDecision.ParseKeep(forwarded);
+                var host = plan.Host!;
 
                 // 5. The ONE work-item slot and the ONE ExternalEvent. The WorkItem is built on this thread,
                 // so it inherits the caller's request scope for log tagging (WP-1.7); busy, timeout and the
                 // degraded-startup denial come back as ErrorResponses and are passed on unchanged in code.
                 var id = "py-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-                var response = _dispatcher.Dispatch("py:" + op, id, timeoutMs, app => PySandbox.Run(app, host, op, forwarded, runId, keep), null);
+                var response = _dispatcher.Dispatch("py:" + op, id, timeoutMs, app => PySandbox.Run(app, host, op, plan.Forwarded, runId, plan.Keep), null);
 
                 // 6.
                 return UnwrapPython(response, runId);
@@ -742,60 +734,6 @@ namespace RvtDevHarness.Shim
             }
 
             return PyError(ErrorCodes.Exception, "the Python run produced no usable response", runId);
-        }
-
-        /// <summary>
-        /// Reads the Python host slot before hot-loaded code runs (WP-1.5a carry-forward C3). False when it
-        /// could not be read, in which case no comparison is made afterwards. Never throws.
-        /// </summary>
-        private static bool TryReadPythonHost(out PythonHostRegistry.Registration? current)
-        {
-            try
-            {
-                current = PythonBridge.Registry.Current;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                current = null;
-                SafeError("KernelServices: could not read the Python host slot before a hot-loaded execution.", ex);
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// After hot-loaded code ran: if the Python host slot no longer holds the registration it held before
-        /// (reference comparison; every registration is a new object), hot-loaded code registered or cleared
-        /// a host - it has no legitimate reason to. The slot is CLEARED (fail closed: the registry has no way
-        /// to put the previous registration back, so Python answers <c>py-host-unavailable</c> until the
-        /// real host registers again, e.g. a pyRevit Reload) and a SECURITY line is logged with kernel-assigned
-        /// generations only, never the self-asserted identity. Not a decision input for any rail. Work the
-        /// impl deferred past this point (Idling, another thread) is outside the window, as for
-        /// <see cref="RailSnapshot"/>. Never throws.
-        /// </summary>
-        private static void DropPythonHostIfChanged(PythonHostRegistry.Registration? before, string context)
-        {
-            try
-            {
-                var after = PythonBridge.Registry.Current;
-                if (ReferenceEquals(before, after))
-                {
-                    return;
-                }
-
-                PythonBridge.Registry.Clear();
-                SafeError(
-                    "SECURITY: the Python host slot changed while hot-loaded code ran (" + context + "; generation " +
-                    (before == null ? "none" : before.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture)) + " -> " +
-                    (after == null ? "none" : after.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture)) +
-                    "). Hot-loaded code has no reason to register a Python host; the slot was cleared and Python requests " +
-                    "answer py-host-unavailable until the Python host registers again.",
-                    null);
-            }
-            catch (Exception ex)
-            {
-                SafeError("KernelServices: checking the Python host slot after a hot-loaded execution failed.", ex);
-            }
         }
 
         private sealed class NoOpRegistration : IDisposable

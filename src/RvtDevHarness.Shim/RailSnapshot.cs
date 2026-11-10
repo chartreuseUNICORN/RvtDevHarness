@@ -232,11 +232,22 @@ namespace RvtDevHarness.Shim
         /// bracket has already restored the rails. Never throws. Returns true when a rail change was reverted.
         /// A dispose failure is logged as an ordinary error (not a SECURITY line); a null target only
         /// captures and compares.
+        /// <para>
+        /// The same window also carries the Python host-slot check (WP-1.9b audit F1), for the same reason:
+        /// <see cref="PythonBridge.CaptureHostSlot"/> before the dispose, <see cref="PythonBridge.RestoreHostSlot"/>
+        /// after the rail restore, with the constant context <c>"unload"</c> (never <paramref name="label"/>, so
+        /// the slot line stays kernel text only). The slot check is not a rail: it never changes the return value.
+        /// This covers the Accept replay and the ribbon Re-run. KernelServices' run/query/eval and preview paths
+        /// wrap their dispose in the same host-slot pair directly and leave the rails to the work-item bracket
+        /// (an inner rail bracket there would ack an unload-time tamper before a preview option is registered).
+        /// The CORE's loader is disposed by <c>CoreHost</c>, not here.
+        /// </para>
         /// </summary>
         internal static bool DisposeBracketed(IDisposable? target, string label)
         {
             var name = string.IsNullOrEmpty(label) ? "(unknown)" : label;
             var rails = Capture();
+            var hostSlot = PythonBridge.CaptureHostSlot();
             var changed = false;
 
             try
@@ -250,6 +261,7 @@ namespace RvtDevHarness.Shim
             finally
             {
                 changed = RestoreIfChanged(rails, label);
+                PythonBridge.RestoreHostSlot(hostSlot, "unload");
             }
 
             return changed;

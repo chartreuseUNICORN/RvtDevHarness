@@ -31,21 +31,39 @@ namespace RvtDevHarness.Shim
         /// <summary>Upper bound for <see cref="PythonHostIdentity.ExtensionPath"/> (classic MAX_PATH).</summary>
         internal const int MaxExtensionPathLength = 260;
 
-        /// <summary>One accepted registration. Immutable once built.</summary>
+        /// <summary>
+        /// One accepted registration. Immutable once built: the identity fields are copied into private
+        /// readonly fields at construction, and <see cref="Identity"/> returns a fresh copy; mutating it changes
+        /// nothing stored (WP-1.5a F1).
+        /// </summary>
         internal sealed class Registration
         {
+            private readonly string _engine;
+            private readonly string _extensionPath;
+            private readonly DateTime _registeredAtUtc;
+
             internal Registration(Func<string, string, string, string> dispatch, PythonHostIdentity identity, long generation)
             {
                 Dispatch = dispatch;
-                Identity = identity;
+                _engine = identity.Engine ?? "";
+                _extensionPath = identity.ExtensionPath ?? "";
+                _registeredAtUtc = identity.RegisteredAtUtc;
                 Generation = generation;
             }
 
             /// <summary>(op, requestJson, runId) -> response JSON. Owned by Python; never invoked here.</summary>
             internal Func<string, string, string, string> Dispatch { get; }
 
-            /// <summary>The sanitised, bounded, self-asserted identity.</summary>
-            internal PythonHostIdentity Identity { get; }
+            /// <summary>
+            /// The sanitised, bounded, self-asserted identity. Identity returns a fresh copy; mutating it changes
+            /// nothing stored.
+            /// </summary>
+            internal PythonHostIdentity Identity => new PythonHostIdentity
+            {
+                Engine = _engine,
+                ExtensionPath = _extensionPath,
+                RegisteredAtUtc = _registeredAtUtc,
+            };
 
             /// <summary>1, 2, 3... per accepted registration in this registry; never reused, never reset.</summary>
             internal long Generation { get; }
@@ -122,6 +140,56 @@ namespace RvtDevHarness.Shim
             {
                 return Interlocked.Exchange(ref _current, null) != null;
             }
+        }
+
+        /// <summary>
+        /// Compare-and-clear: drops the registration ONLY when the slot still holds exactly
+        /// <paramref name="expected"/> (reference comparison). False, slot unchanged, when
+        /// <paramref name="expected"/> is null or another registration is in force (WP-1.5a F4).
+        /// </summary>
+        internal bool ClearIf(Registration? expected)
+        {
+            lock (_sync)
+            {
+                if (expected == null || !ReferenceEquals(_current, expected))
+                {
+                    return false;
+                }
+
+                Interlocked.Exchange(ref _current, null);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Compare-and-swap: puts <paramref name="replacement"/> (null = clear) in the slot ONLY when it still
+        /// holds exactly <paramref name="expected"/> (reference comparison; null expects an empty slot). False,
+        /// slot unchanged, otherwise. Never touches the generation counter: generations stay unique and are
+        /// never reused, so a restored registration keeps its own number and the next one gets a fresh one.
+        /// </summary>
+        internal bool ReplaceIf(Registration? expected, Registration? replacement)
+        {
+            lock (_sync)
+            {
+                if (!ReferenceEquals(_current, expected))
+                {
+                    return false;
+                }
+
+                Interlocked.Exchange(ref _current, replacement);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// The SECURITY line for a FIRST registration (WP-1.5c F2): the identity is self-asserted, so even the
+        /// first registrant is logged where an operator filtering for SECURITY sees it. Built only from the
+        /// registration's sanitised fields, so it is always exactly one log line.
+        /// </summary>
+        internal static string FirstRegistrationLine(Registration current)
+        {
+            return "SECURITY: Python host registered (generation " + current.Generation + "): '" +
+                   current.Identity.Engine + "|" + current.Identity.ExtensionPath + "'; the identity is self-asserted.";
         }
 
         /// <summary>

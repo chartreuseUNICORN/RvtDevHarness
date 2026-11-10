@@ -244,6 +244,122 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(line.IndexOf((char)0x2028), Is.EqualTo(-1));
         }
 
+        // ---- Immutable identity (WP-1.5a F1) ----------------------------------------------------------
+
+        [Test]
+        public void Registration_Identity_ReturnsFreshCopyEachRead()
+        {
+            _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now);
+            var stored = _registry.Current!;
+
+            var copy = stored.Identity;
+            copy.Engine = "forged\r\nengine";
+            copy.ExtensionPath = "forged\r\npath";
+            copy.RegisteredAtUtc = DateTime.MinValue;
+
+            Assert.That(stored.Identity, Is.Not.SameAs(copy));
+            Assert.That(stored.Identity, Is.Not.SameAs(stored.Identity));
+            Assert.That(stored.Identity.Engine, Is.EqualTo("IronPython 3.4"));
+            Assert.That(stored.Identity.ExtensionPath, Is.EqualTo("C:\\ext\\a"));
+            Assert.That(stored.Identity.RegisteredAtUtc, Is.EqualTo(Now));
+
+            var next = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now);
+            Assert.That(next.SameIdentity, Is.True, "the stored identity was not rewritten by the mutation");
+            var line = PythonHostRegistry.ReplacementLine(next.Previous!, next.Current!, next.SameIdentity);
+            Assert.That(line, Does.Contain("was 'IronPython 3.4|C:\\ext\\a'"));
+            Assert.That(line, Does.Not.Contain("forged"));
+        }
+
+        // ---- ClearIf / ReplaceIf (WP-1.5a F4, WP-1.5c N1/N2) ------------------------------------------
+
+        [Test]
+        public void ClearIf_Matching_Clears_ReturnsTrue()
+        {
+            var a = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current;
+
+            Assert.That(_registry.ClearIf(a), Is.True);
+            Assert.That(_registry.Current, Is.Null);
+            Assert.That(_registry.ClearIf(a), Is.False, "a second ClearIf finds nothing to clear");
+        }
+
+        [Test]
+        public void ClearIf_OtherRegistration_LeavesSlot_ReturnsFalse()
+        {
+            var a = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current;
+            var b = _registry.Register(Echo, "CPython 3.12|C:\\ext\\b", Now).Current;
+
+            Assert.That(_registry.ClearIf(a), Is.False);
+            Assert.That(_registry.Current, Is.SameAs(b));
+        }
+
+        [Test]
+        public void ClearIf_Null_ReturnsFalse()
+        {
+            Assert.That(_registry.ClearIf(null), Is.False, "empty slot, null expected: nothing was cleared");
+            Assert.That(_registry.Current, Is.Null);
+
+            var a = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current;
+
+            Assert.That(_registry.ClearIf(null), Is.False);
+            Assert.That(_registry.Current, Is.SameAs(a));
+        }
+
+        [Test]
+        public void ReplaceIf_Matching_Swaps_AndNextGenerationIsNotReused()
+        {
+            var a = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current!;
+            var b = _registry.Register(Echo, "CPython 3.12|C:\\ext\\b", Now).Current!;
+            Assert.That(a.Generation, Is.EqualTo(1));
+            Assert.That(b.Generation, Is.EqualTo(2));
+
+            Assert.That(_registry.ReplaceIf(b, a), Is.True);
+            Assert.That(_registry.Current, Is.SameAs(a));
+
+            var c = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now);
+            Assert.That(c.Current!.Generation, Is.EqualTo(3));
+            Assert.That(c.Previous, Is.SameAs(a));
+        }
+
+        [Test]
+        public void ReplaceIf_Stale_ReturnsFalse_SlotUnchanged()
+        {
+            var a = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current!;
+            var b = _registry.Register(Echo, "CPython 3.12|C:\\ext\\b", Now).Current!;
+
+            Assert.That(_registry.ReplaceIf(a, null), Is.False);
+            Assert.That(_registry.Current, Is.SameAs(b));
+            Assert.That(_registry.ReplaceIf(null, a), Is.False, "null expects an empty slot");
+            Assert.That(_registry.Current, Is.SameAs(b));
+        }
+
+        [Test]
+        public void ReplaceIf_NullReplacement_Clears()
+        {
+            var a = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current!;
+
+            Assert.That(_registry.ReplaceIf(a, null), Is.True);
+            Assert.That(_registry.Current, Is.Null);
+        }
+
+        // ---- FirstRegistrationLine (WP-1.5c F2) -------------------------------------------------------
+
+        [Test]
+        public void FirstRegistrationLine_IsSecurityPrefixed_OneLine()
+        {
+            var current = _registry.Register(Echo, "evil\r\n2026-11-09 [INF] forged|C:\\x\u2028y\u0085z\u2029w", Now).Current!;
+
+            var line = PythonHostRegistry.FirstRegistrationLine(current);
+
+            Assert.That(line, Does.StartWith("SECURITY:"));
+            Assert.That(line, Does.Contain("generation 1"));
+            Assert.That(line, Does.Contain("self-asserted"));
+            Assert.That(line.IndexOf((char)13), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)10), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)0x2028), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)0x2029), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)0x85), Is.EqualTo(-1));
+        }
+
         // ---- Clear / never invokes --------------------------------------------------------------------
 
         [Test]

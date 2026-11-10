@@ -84,6 +84,9 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessPreviewDetection.cs" Link="Shim\HarnessPreviewDetection.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs" Link="Shim\PreviewOverlayStore.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\PendingChangeStore.cs" Link="Shim\PendingChangeStore.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PythonBridge.cs" Link="Shim\PythonBridge.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PythonHostRegistry.cs" Link="Shim\PythonHostRegistry.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PySandboxDecision.cs" Link="Shim\PySandboxDecision.cs" />
   </ItemGroup>
 
 </Project>
