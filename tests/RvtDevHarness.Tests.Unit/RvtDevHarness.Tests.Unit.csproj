@@ -182,6 +182,9 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\PythonBridge.cs">
       <Link>Linked\PythonBridge.cs</Link>
     </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PySandboxDecision.cs">
+      <Link>Linked\PySandboxDecision.cs</Link>
+    </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs">
       <Link>Linked\PreviewOverlayStore.cs</Link>
     </Compile>
