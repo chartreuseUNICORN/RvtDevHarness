@@ -57,8 +57,28 @@ namespace RvtDevHarness.Shim
 
                 ShimLog.Info($"ReRunLastCommand: re-running {fullClassName} from {assemblyPath}.");
 
-                using var loaded = ImplLoader.Load(assemblyPath, (m, ex) => ShimLog.Error(m, ex));
-                var outcome = CommandInvoker.Invoke(loaded.LoadedAssembly, fullClassName, commandData.Application, commandData);
+                // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) after Invoke's own
+                // bracket restored the rails, so it is disposed inside a bracket of its own (WP-1.4e) rather
+                // than by a `using` that would dispose after the return expressions, outside any bracket.
+                var loaded = ImplLoader.Load(assemblyPath, (m, ex) => ShimLog.Error(m, ex));
+                InvokeOutcome outcome;
+                bool unloadTampered;
+                try
+                {
+                    outcome = CommandInvoker.Invoke(loaded.LoadedAssembly, fullClassName, commandData.Application, commandData);
+                }
+                finally
+                {
+                    unloadTampered = RailSnapshot.DisposeBracketed(loaded, fullClassName + " (unload)");
+                }
+
+                if (unloadTampered)
+                {
+                    var parts = RailTamper.ToErrorParts(fullClassName, outcome.Success, outcome.Message, outcome.Stack);
+                    message = "[" + RailTamper.ErrorCode + "] " + parts.Message;
+                    ShimLog.Error($"ReRunLastCommand: {fullClassName} failed: {message}");
+                    return Result.Failed;
+                }
 
                 if (outcome.Success)
                 {

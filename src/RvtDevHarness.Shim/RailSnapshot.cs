@@ -8,9 +8,9 @@ namespace RvtDevHarness.Shim
     /// The safety rails' state at one instant: the transaction gate, the save/sync guard, and whether an
     /// unconsumed one-shot replay permit was armed, plus the gate's open-epoch.
     /// </summary>
-    public readonly struct RailState
+    internal readonly struct RailState
     {
-        public RailState(bool gateOpen, bool saveGuardActive, bool replayPermitPending, long gateEpoch)
+        internal RailState(bool gateOpen, bool saveGuardActive, bool replayPermitPending, long gateEpoch)
         {
             GateOpen = gateOpen;
             SaveGuardActive = saveGuardActive;
@@ -19,16 +19,16 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>The value of <see cref="TransactionGate.Epoch"/> (count of gate-opener calls) when captured.</summary>
-        public long GateEpoch { get; }
+        internal long GateEpoch { get; }
 
         /// <summary>Whether <see cref="TransactionGate"/> was open.</summary>
-        public bool GateOpen { get; }
+        internal bool GateOpen { get; }
 
         /// <summary>Whether the save/sync guard was armed.</summary>
-        public bool SaveGuardActive { get; }
+        internal bool SaveGuardActive { get; }
 
         /// <summary>Whether an unconsumed one-shot replay permit was armed (design §7).</summary>
-        public bool ReplayPermitPending { get; }
+        internal bool ReplayPermitPending { get; }
     }
 
     /// <summary>
@@ -58,7 +58,9 @@ namespace RvtDevHarness.Shim
     /// Since the kernel/core split (design §19) the same bracket also wraps every core entry point the
     /// kernel controls on the UI thread: <c>HarnessEventHandler.Execute</c> brackets every work
     /// item (so a core's dispatched closure and <c>CoreHost.Reload</c> are covered), and <c>CoreHost</c>
-    /// brackets <c>IHarnessCore.Start</c> and <c>Stop</c>.
+    /// brackets <c>IHarnessCore.Start</c> and <c>Stop</c>. The human Accept replay and the ribbon Re-run, which
+    /// run outside a work item, unload their impl inside <see cref="DisposeBracketed"/> (WP-1.4e), because impl
+    /// code can run during the unload after the invoke bracket has already restored the rails.
     ///
     /// RESIDUAL RISK, deliberately not solved here: this is a check at one instant, not an
     /// invariant. Hot-loaded code that starts a background thread (or registers a Revit event handler,
@@ -67,7 +69,15 @@ namespace RvtDevHarness.Shim
     /// unwritable from outside a human-driven call stack, which the CLR does not give us for a static
     /// in the same assembly. The rails' primary defence remains that they are default-safe and that
     /// nothing on the wire can open them; this rail catches the straightforward in-band attempt.
-    /// Reflection that writes `_isOpen`/`_epoch`/`_ackFromEpoch`/`_ackToEpoch`/`_tamperCount` directly, or calls the NonPublic `TransactionGate.RestoreGateState(true)` or `RailSnapshot.RestoreIfChanged` with a forged `RailState`, is not detected.
+    /// NonPublic reflection is not reliably detected when it writes <c>_isOpen</c>/<c>_epoch</c> and puts them
+    /// back before the restore, rewinds the epoch, writes <c>_ackFromEpoch</c>/<c>_ackToEpoch</c>/<c>_tamperCount</c>,
+    /// or calls <c>TransactionGate.RestoreGateState(true)</c> or <c>RailSnapshot.RestoreIfChanged</c> with a forged
+    /// <c>RailState</c> (both non-public; from WP-1.4e on, <c>RestoreIfChanged</c> and <c>RailState</c> are reachable
+    /// only by NonPublic reflection). A direct write to the gate's open flag that is still in place when the
+    /// bracket restores IS detected, because the bracket compares state; what the epoch alone would miss is an
+    /// epoch-free opener (such as <c>RestoreGateState(true)</c>), which the state comparison catches only while
+    /// the gate is left open. <c>RailSnapshot</c>, <c>RailState</c> and the replay-permit members are <c>internal</c>,
+    /// which removes the public-reflection route only; NonPublic reflection can still reach them.
     /// The same instant-comparison limit applies to the replay permit: code that both ISSUES and CONSUMES
     /// a permit inside one bracket leaves the flag exactly as it found it and is invisible here by design —
     /// which costs nothing, because reaching <see cref="TransactionGate"/> at all requires hot-loaded code
@@ -85,7 +95,7 @@ namespace RvtDevHarness.Shim
     /// impls still go through <see cref="CommandInvoker"/>, and a core reaching around this rail to flip
     /// a boolean is a harness bug to be found in review, not an untrusted input to be contained.
     /// </summary>
-    public static class RailSnapshot
+    internal static class RailSnapshot
     {
         private static long _tamperCount, _securityLineCount;
 
@@ -101,7 +111,7 @@ namespace RvtDevHarness.Shim
         internal static long SecurityLineCount => Interlocked.Read(ref _securityLineCount);
 
         /// <summary>Reads all three rails. Cheap; safe to call on the UI thread.</summary>
-        public static RailState Capture()
+        internal static RailState Capture()
         {
             return new RailState(TransactionGate.IsOpen, SaveSyncGuardState.IsActive, TransactionGate.ReplayPermitPending, TransactionGate.Epoch);
         }
@@ -115,7 +125,7 @@ namespace RvtDevHarness.Shim
         /// a proposal reviewed under tampered rails must not remain acceptable) and the overlay cleared.
         /// Both are no-ops when nothing is pending.
         /// </summary>
-        public static bool RestoreIfChanged(RailState snapshot, string typeName)
+        internal static bool RestoreIfChanged(RailState snapshot, string typeName)
         {
             var changed = false;
             var name = string.IsNullOrEmpty(typeName) ? "(unknown type)" : typeName;
@@ -216,6 +226,35 @@ namespace RvtDevHarness.Shim
             return changed;
         }
 
+        /// <summary>
+        /// Disposes (unloads) a hot-loaded impl INSIDE a rail bracket. Impl code can run during the unload
+        /// (AssemblyLoadContext.Unloading on net8, finalizers after GC.WaitForPendingFinalizers) after the invoke
+        /// bracket has already restored the rails. Never throws. Returns true when a rail change was reverted.
+        /// A dispose failure is logged as an ordinary error (not a SECURITY line); a null target only
+        /// captures and compares.
+        /// </summary>
+        internal static bool DisposeBracketed(IDisposable? target, string label)
+        {
+            var name = string.IsNullOrEmpty(label) ? "(unknown)" : label;
+            var rails = Capture();
+            var changed = false;
+
+            try
+            {
+                target?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                SafeError("disposing '" + name + "' failed.", ex);
+            }
+            finally
+            {
+                changed = RestoreIfChanged(rails, label);
+            }
+
+            return changed;
+        }
+
         private static void SafeError(string message, Exception? ex = null)
         {
             if (message is string text && text.StartsWith("SECURITY:", StringComparison.Ordinal))
@@ -258,9 +297,53 @@ namespace RvtDevHarness.Shim
                        "If the human clicked 'Open Gate' or 'Allow Save/Sync' during the run, that click alone can cause this report.";
             if (!string.IsNullOrEmpty(priorFailure))
             {
-                text += " The run also failed: " + priorFailure;
+                text += " The run also failed: " + SanitizeQuoted(priorFailure);
             }
             return text;
+        }
+
+        /// <summary>Longest impl-supplied text <see cref="Message"/> quotes before cutting it (WP-1.4e A1).</summary>
+        internal const int MaxQuotedLength = 500;
+
+        /// <summary>
+        /// Makes impl-supplied text safe to quote after the kernel's own text (WP-1.4d audit F2): every char
+        /// below U+0020 (CR and LF included) and U+007F becomes one space, so it cannot start a fake "kernel"
+        /// paragraph, and the result is cut to at most <see cref="MaxQuotedLength"/> chars with "..." appended
+        /// when cut (never splitting a surrogate pair). Null and empty come back unchanged; text that needs
+        /// neither change comes back as the same string. Pure.
+        /// </summary>
+        internal static string? SanitizeQuoted(string? text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return text;
+            }
+
+            var cut = text!.Length > MaxQuotedLength;
+            var length = cut ? MaxQuotedLength : text.Length;
+            if (cut && char.IsHighSurrogate(text[length - 1]))
+            {
+                length--;
+            }
+
+            char[]? chars = null;
+            for (var i = 0; i < length; i++)
+            {
+                var c = text[i];
+                if (c < ' ' || c == '\u007f')
+                {
+                    chars ??= text.ToCharArray(0, length);
+                    chars[i] = ' ';
+                }
+            }
+
+            if (chars == null && !cut)
+            {
+                return text;
+            }
+
+            var body = chars != null ? new string(chars) : text.Substring(0, length);
+            return cut ? body + "..." : body;
         }
 
         /// <summary>The message and stack of the error a reported tamper produces (a named struct, not a tuple, to avoid a ValueTuple dependency on net48).</summary>

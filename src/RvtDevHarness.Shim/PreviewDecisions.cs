@@ -176,9 +176,8 @@ namespace RvtDevHarness.Shim
         /// <summary>
         /// Loads the retained bytes, replays the previewed type with <c>DocumentChanged</c> capture on, and
         /// resolves the pending set from what Revit actually produced. Owns the permit's whole lifetime: it
-        /// is issued only once the bytes have loaded — so nothing that runs during the load can find one
-        /// armed, and a load failure issues none — and revoked in the <c>finally</c> if the replay never
-        /// got far enough to consume it.
+        /// is issued only once the bytes have loaded — so a load failure issues none — and revoked in the
+        /// <c>finally</c>, BEFORE the impl is unloaded, if the replay never got far enough to consume it.
         ///
         /// Takes the <see cref="UIApplication"/> directly rather than an <see cref="ExternalCommandData"/>,
         /// because the options bar reaches this through an ExternalEvent handler and has no command data of
@@ -216,6 +215,7 @@ namespace RvtDevHarness.Shim
             InvokeOutcome? outcome = null;
             LoadedImpl? impl = null;
             var permitIssued = false;
+            var unloadTampered = false;
             var sw = Stopwatch.StartNew();
 
             try
@@ -232,9 +232,11 @@ namespace RvtDevHarness.Shim
                 if (impl != null)
                 {
                     // Issued only AFTER the bytes are loaded, and consumed inside CommandInvoker.Replay
-                    // after its own marker check. Loading runs the accepted assembly's module initializer
-                    // and any static constructors the loader touches; that code must never execute with a
-                    // permit armed, and a load that fails must leave no permit behind at all.
+                    // after its own marker check. Loading itself (LoadFromStream on net8, Assembly.LoadFile
+                    // on net48) runs no impl code, and Replay's checks before its rail bracket read metadata
+                    // only (GetType, GetCustomAttributesData), so the impl's first code (module initializer,
+                    // static constructors) runs inside that bracket. Issuing after the load keeps the
+                    // permit's armed window short, and a load that fails leaves no permit behind at all.
                     TransactionGate.IssueReplayPermit();
                     permitIssued = true;
 
@@ -276,19 +278,13 @@ namespace RvtDevHarness.Shim
             {
                 sw.Stop();
 
-                try
-                {
-                    impl?.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    PreviewRibbon.SafeError("PreviewDecisions.Accept: disposing the replayed impl failed.", ex);
-                }
-
                 // A permit that nothing consumed (the type was refused, or the replay threw before the
                 // marker check) must not survive this decision. A load failure now issues none at all, so
                 // the usual case here is nothing to do; a permit still pending when none was issued can only
                 // have been minted by something else, and is destroyed just the same — never honoured.
+                // Revoked BEFORE the unload below, so unload code never runs with a permit armed (and the
+                // unload bracket's snapshot then holds "no permit", so a permit armed by unload code is
+                // reverted and reported as tamper rather than silently matching a pending one).
                 try
                 {
                     if (TransactionGate.ReplayPermitPending)
@@ -302,9 +298,20 @@ namespace RvtDevHarness.Shim
                 {
                     PreviewRibbon.SafeError("PreviewDecisions.Accept: revoking the unused replay permit failed.", ex);
                 }
+
+                // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) AFTER the replay's
+                // own bracket restored the rails, so it runs inside a bracket of its own (WP-1.4e). Never throws.
+                unloadTampered = RailSnapshot.DisposeBracketed(impl, option.ClassName + " (unload)");
             }
 
             var result = outcome ?? InvokeOutcome.Error(ErrorCodes.Exception, "the replay produced no outcome");
+            if (unloadTampered)
+            {
+                // A tampered unload turns even a successful replay into the rail-tamper error (Rejected below).
+                var parts = RailTamper.ToErrorParts(option.ClassName, result.Success, result.Message, result.Stack);
+                result = InvokeOutcome.Error(RailTamper.ErrorCode, parts.Message, parts.Stack, result.Stamp);
+            }
+
             return Resolve(uiApp, option, result, added.Count, modified.Count, deleted.Count, sw.ElapsedMilliseconds, ref message);
         }
 
@@ -332,10 +339,14 @@ namespace RvtDevHarness.Shim
             {
                 // The store has no "replay-failed" state; the honest representation is that nothing was
                 // accepted, with the reason recorded as the divergence note for the agent's next status.
+                // Exception: after a rail-tamper report the replay may already have committed, so the
+                // human is told to inspect the model (the state stays Rejected; no Protocol change).
                 divergence = "replay failed: " + Describe(outcome);
                 state = PendingChangeStates.Rejected;
                 store.Resolve(state, divergence);
-                message = "Accept failed: " + divergence + " Nothing was accepted.";
+                message = "Accept failed: " + divergence + (RailTamper.IsReport(outcome.Message)
+                    ? " The rails were tampered with; the change MAY HAVE BEEN APPLIED - inspect the model."
+                    : " Nothing was accepted.");
                 PreviewRibbon.SafeError(
                     "PreviewDecisions.Accept: replay of '" + option.ClassName + "' (" + option.Id + ") FAILED after " +
                     elapsedMs.ToString(CultureInfo.InvariantCulture) + "ms: " + divergence, null);

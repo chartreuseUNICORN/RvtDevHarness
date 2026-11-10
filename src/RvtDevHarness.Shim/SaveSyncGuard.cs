@@ -43,8 +43,11 @@ namespace RvtDevHarness.Shim
             SafeLog("SaveSyncGuard DISARMED by the ribbon: Save/SaveAs/SynchronizeWithCentral are now allowed.", null);
         }
 
-        /// <summary>Re-arms the guard. Human-only (ribbon).</summary>
-        public static void Restore()
+        /// <summary>
+        /// Re-arms the guard. Human-only (ribbon). internal: hygiene, not a boundary against NonPublic
+        /// reflection.
+        /// </summary>
+        internal static void Restore()
         {
             SaveSyncGuardState.Set(true);
             SafeLog("SaveSyncGuard re-armed: Save/SaveAs/SynchronizeWithCentral are blocked again.", null);
@@ -53,9 +56,10 @@ namespace RvtDevHarness.Shim
         /// <summary>
         /// Subscribes the three pre-events on the session's ControlledApplication. Idempotent and
         /// never throws - a failure here is logged and leaves the shim running (but unguarded, which
-        /// the log records explicitly).
+        /// the log records explicitly). internal: hygiene, not a boundary against NonPublic reflection
+        /// (only <c>ShimApp.OnStartup</c> calls it).
         /// </summary>
-        public static void Attach(UIControlledApplication application)
+        internal static void Attach(UIControlledApplication application)
         {
             try
             {
@@ -94,8 +98,13 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        /// <summary>Unsubscribes the three pre-events. Never throws.</summary>
-        public static void Detach(UIControlledApplication application)
+        /// <summary>
+        /// Unsubscribes the three pre-events. Never throws. internal: hygiene, not a boundary against
+        /// NonPublic reflection (only <c>ShimApp.OnShutdown</c> calls it). Unhooking leaves
+        /// <see cref="SaveSyncGuardState.IsActive"/> unchanged, so <see cref="RailSnapshot"/> cannot see it:
+        /// it must never be reachable by public-only reflection from hot-loaded code.
+        /// </summary>
+        internal static void Detach(UIControlledApplication application)
         {
             try
             {

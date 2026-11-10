@@ -55,8 +55,9 @@ namespace RvtDevHarness.Shim
         /// Closes the gate. Called only from the human-driven ribbon command. Also REVOKES any replay
         /// permit that has not been consumed: closing the gate is the human's "stop" button, and a permit
         /// left armed across it would be a second, invisible way in.
+        /// internal: hygiene, not a boundary against NonPublic reflection.
         /// </summary>
-        public static void Close()
+        internal static void Close()
         {
             _isOpen = false;
             RevokeReplayPermit("the gate was closed");
@@ -113,7 +114,7 @@ namespace RvtDevHarness.Shim
         /// immediately before the replay it authorises. Issuing twice without a consume leaves exactly one
         /// permit (it is a flag, not a counter), so a double click can never buy two replays.
         /// </summary>
-        public static void IssueReplayPermit()
+        internal static void IssueReplayPermit()
         {
             Interlocked.Exchange(ref _replayPermit, PermitPending);
             SafeLog("TransactionGate: one-shot replay permit ISSUED by the ribbon (Accept); it authorises exactly one replay and is not the gate.");
@@ -123,7 +124,7 @@ namespace RvtDevHarness.Shim
         /// Atomically consumes the permit. Returns true for exactly ONE caller per
         /// <see cref="IssueReplayPermit"/>; every later call returns false until a human issues another.
         /// </summary>
-        public static bool TryConsumeReplayPermit()
+        internal static bool TryConsumeReplayPermit()
         {
             var consumed = Interlocked.Exchange(ref _replayPermit, PermitAbsent) == PermitPending;
             SafeLog(consumed
@@ -136,7 +137,7 @@ namespace RvtDevHarness.Shim
         /// Destroys an unconsumed permit. Used by <see cref="Close"/> and by the tamper rail; a no-op
         /// (and silent) when no permit was armed. Never grants anything.
         /// </summary>
-        public static void RevokeReplayPermit(string reason)
+        internal static void RevokeReplayPermit(string reason)
         {
             if (Interlocked.Exchange(ref _replayPermit, PermitAbsent) == PermitPending)
             {
