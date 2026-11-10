@@ -183,11 +183,8 @@ namespace RvtDevHarness.Shim
                 return outcome;
             }
 
-            return InvokeOutcome.Error(
-                RailTamper.ErrorCode,
-                RailTamper.Message(subject, outcome.Success ? null : outcome.Message),
-                outcome.Success ? null : outcome.Stack,
-                outcome.Stamp);
+            var parts = RailTamper.ToErrorParts(subject, outcome.Success, outcome.Message, outcome.Stack);
+            return InvokeOutcome.Error(RailTamper.ErrorCode, parts.Message, parts.Stack, outcome.Stamp);
         }
 
         /// <summary>

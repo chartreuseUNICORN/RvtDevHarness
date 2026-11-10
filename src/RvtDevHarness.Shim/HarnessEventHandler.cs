@@ -119,6 +119,7 @@ namespace RvtDevHarness.Shim
                 var rails = RailSnapshot.Capture();
                 var tamperBefore = RailSnapshot.TamperCount;
                 PipeResponse response;
+                bool outerChanged;
                 try
                 {
                     // A work delegate that returns null would otherwise NRE below — and every
@@ -132,23 +133,16 @@ namespace RvtDevHarness.Shim
                 }
                 finally
                 {
-                    RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
+                    outerChanged = RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
                 }
 
-                // A tamper reported by ANY bracket inside this item (CommandInvoker, core Start/Stop, or this
-                // bracket's own check) must reach the caller as an error even if a hot-swapped core dropped,
-                // rewrote or shaped a success out of the inner one. An inner error that already carries the
-                // tamper text is left alone so the caller sees exactly one error.
-                var err = response as ErrorResponse;
-                if (RailTamper.ShouldReplaceResponse(RailSnapshot.TamperCount != tamperBefore, err != null, err?.Message))
-                {
-                    response = new ErrorResponse
-                    {
-                        Code = RailTamper.ErrorCode,
-                        Message = RailTamper.Message(item.OpLabel, err?.Message),
-                        Stack = err?.Stack,
-                    };
-                }
+                // A tamper reported by ANY bracket inside this item (CommandInvoker, core Start/Stop) or by this
+                // bracket itself must reach the caller as an error even if a hot-swapped core dropped, rewrote or
+                // shaped a success out of it. An inner error carrying the tamper prefix is left alone ONLY when this
+                // outer bracket saw no change of its own: the prefix is impl-suppliable, so it never suppresses the
+                // kernel's message when the outer bracket found a change (impl code can run after the inner restore,
+                // e.g. AssemblyLoadContext.Unloading).
+                response = RailTamper.ShapeResponse(response, RailSnapshot.TamperCount != tamperBefore, outerChanged, item.OpLabel);
 
                 response.Id = item.Id;
                 item.Completion.TrySetResult(response);

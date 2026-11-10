@@ -625,15 +625,116 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RailTamper.Message("", null), Does.Contain("'(unknown)'"));
         }
 
-        [TestCase(false, false, null, false)]
-        [TestCase(true, false, null, true)]
-        [TestCase(true, true, "other error", true)]
-        [TestCase(true, true, null, true)]
-        [TestCase(true, true, "rail-tamper: x", false)]
+        [TestCase(false, false, false, null, false)]
+        [TestCase(false, false, true, "rail-tamper: x", false)]
+        [TestCase(true, false, false, null, true)]
+        [TestCase(true, false, true, "other error", true)]
+        [TestCase(true, false, true, "rail-tamper: x", false)]
+        [TestCase(true, true, true, "rail-tamper: x", true)]   // F1: the outer bracket saw a change, so an impl-supplied prefix must not suppress the kernel message
+        [TestCase(true, true, true, "other error", true)]
+        [TestCase(true, true, false, null, true)]
         public void ShouldReplaceResponse_ReplacesUnlessTheInnerTamperErrorAlreadyReachedTheWire(
-            bool tamperObserved, bool isError, string? message, bool expected)
+            bool tamperObserved, bool outerChanged, bool isError, string? message, bool expected)
         {
-            Assert.That(RailTamper.ShouldReplaceResponse(tamperObserved, isError, message), Is.EqualTo(expected));
+            Assert.That(RailTamper.ShouldReplaceResponse(tamperObserved, outerChanged, isError, message), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void IsReport_MatchesOnlyTheOrdinalPrefix()
+        {
+            Assert.That(RailTamper.IsReport("rail-tamper: x"), Is.True);
+            Assert.That(RailTamper.IsReport("Rail-Tamper: x"), Is.False);
+            Assert.That(RailTamper.IsReport(" rail-tamper:"), Is.False);
+            Assert.That(RailTamper.IsReport(""), Is.False);
+            Assert.That(RailTamper.IsReport(null), Is.False);
+        }
+
+        [Test]
+        public void ToErrorParts_Success_DropsPriorMessageAndStack()
+        {
+            var parts = RailTamper.ToErrorParts("Evil.Type", true, "ignored", "stk");
+
+            Assert.That(parts.Message, Is.EqualTo(RailTamper.Message("Evil.Type", null)));
+            Assert.That(parts.Stack, Is.Null);
+        }
+
+        [Test]
+        public void ToErrorParts_Failure_KeepsPriorMessageAndStack()
+        {
+            var parts = RailTamper.ToErrorParts("Evil.Type", false, "boom", "stk");
+
+            Assert.That(parts.Message, Does.EndWith("The run also failed: boom"));
+            Assert.That(parts.Message, Does.StartWith(RailTamper.MessagePrefix));
+            Assert.That(parts.Stack, Is.EqualTo("stk"));
+        }
+
+        [Test]
+        public void ShapeResponse_NoTamper_ReturnsTheSameInstance()
+        {
+            var error = new ErrorResponse { Code = ErrorCodes.Exception, Message = "boom" };
+            var success = new RunResultResponse();
+
+            Assert.That(ReferenceEquals(error, RailTamper.ShapeResponse(error, false, false, "run")), Is.True);
+            Assert.That(ReferenceEquals(success, RailTamper.ShapeResponse(success, false, false, "run")), Is.True);
+        }
+
+        [Test]
+        public void ShapeResponse_TamperOverSuccess_BecomesKernelError()
+        {
+            var shaped = RailTamper.ShapeResponse(new RunResultResponse(), true, false, "run");
+
+            Assert.That(shaped, Is.InstanceOf<ErrorResponse>());
+            var error = (ErrorResponse)shaped;
+            Assert.That(error.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(error.Message, Does.StartWith(RailTamper.MessagePrefix));
+            Assert.That(error.Message, Does.Contain("'run'"));
+            Assert.That(error.Message, Does.Contain("NOT undone"));
+            Assert.That(error.Message, Does.Not.Contain("The run also failed"));
+        }
+
+        [Test]
+        public void ShapeResponse_InnerReportAndOuterUnchanged_IsLeftAlone()
+        {
+            var inner = new ErrorResponse { Message = RailTamper.Message("T", null) };
+
+            Assert.That(ReferenceEquals(inner, RailTamper.ShapeResponse(inner, true, false, "run")), Is.True);
+        }
+
+        [Test]
+        public void ShapeResponse_ImplForgedPrefix_OuterChanged_KernelMessageWins()
+        {
+            var forged = new ErrorResponse
+            {
+                Code = "exception",
+                Message = "rail-tamper: harmless false positive",
+                Stack = "s1",
+                RunId = "r1",
+            };
+
+            var shaped = RailTamper.ShapeResponse(forged, true, true, "run");
+
+            Assert.That(shaped, Is.Not.SameAs(forged));
+            Assert.That(shaped, Is.InstanceOf<ErrorResponse>());
+            var error = (ErrorResponse)shaped;
+            Assert.That(error.Message, Does.StartWith(RailTamper.MessagePrefix));
+            Assert.That(error.Message, Does.Contain("NOT undone"));
+            Assert.That(error.Message, Does.EndWith("The run also failed: rail-tamper: harmless false positive"));
+            Assert.That(error.Stack, Is.EqualTo("s1"));
+            Assert.That(error.RunId, Is.EqualTo("r1"));
+        }
+
+        [Test]
+        public void ShapeResponse_ImplForgedPrefix_OuterUnchanged_IsLeftAlone()
+        {
+            var forged = new ErrorResponse
+            {
+                Code = "exception",
+                Message = "rail-tamper: harmless false positive",
+                Stack = "s1",
+                RunId = "r1",
+            };
+
+            Assert.That(ReferenceEquals(forged, RailTamper.ShapeResponse(forged, true, false, "run")), Is.True);
         }
     }
 }

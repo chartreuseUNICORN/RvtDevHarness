@@ -67,6 +67,7 @@ namespace RvtDevHarness.Shim
     /// unwritable from outside a human-driven call stack, which the CLR does not give us for a static
     /// in the same assembly. The rails' primary defence remains that they are default-safe and that
     /// nothing on the wire can open them; this rail catches the straightforward in-band attempt.
+    /// Reflection that writes `_isOpen`/`_epoch`/`_ackFromEpoch`/`_ackToEpoch`/`_tamperCount` directly, or calls the NonPublic `TransactionGate.RestoreGateState(true)` or `RailSnapshot.RestoreIfChanged` with a forged `RailState`, is not detected.
     /// The same instant-comparison limit applies to the replay permit: code that both ISSUES and CONSUMES
     /// a permit inside one bracket leaves the flag exactly as it found it and is invisible here by design —
     /// which costs nothing, because reaching <see cref="TransactionGate"/> at all requires hot-loaded code
@@ -240,8 +241,7 @@ namespace RvtDevHarness.Shim
     ///
     /// The code is <see cref="ErrorCodes.Exception"/> (exit 1): the least-bad existing code, because
     /// <c>gate-closed</c> (exit 8) would tell an agent to ask the human to open a gate that was not the
-    /// refusal, and <c>denied</c> means "retry later". Agents and tests recognise the report by
-    /// <see cref="MessagePrefix"/>.
+    /// refusal, and <c>denied</c> means "retry later". The prefix identifies the report but is not proof of a tamper (an impl can put it in its own error text); the SECURITY log (<c>rvtharness logs</c>) is the authoritative record.
     /// </summary>
     internal static class RailTamper
     {
@@ -263,12 +263,57 @@ namespace RvtDevHarness.Shim
             return text;
         }
 
+        /// <summary>The message and stack of the error a reported tamper produces (a named struct, not a tuple, to avoid a ValueTuple dependency on net48).</summary>
+        internal readonly struct TamperErrorParts
+        {
+            internal TamperErrorParts(string message, string? stack)
+            {
+                Message = message;
+                Stack = stack;
+            }
+
+            internal string Message { get; }
+            internal string? Stack { get; }
+        }
+
+        /// <summary>Whether <paramref name="message"/> starts with <see cref="MessagePrefix"/> (ordinal). The prefix is impl-suppliable, so this is not proof of a tamper.</summary>
+        internal static bool IsReport(string? message)
+            => message != null && message.StartsWith(MessagePrefix, StringComparison.Ordinal);
+
         /// <summary>
-        /// Whether the outer bracket must replace the work item's response: a tamper was observed and the
-        /// response is not already an error carrying <see cref="MessagePrefix"/> (so the caller gets exactly one error).
+        /// The error message and stack for a reported tamper over a run that succeeded
+        /// (<paramref name="runSucceeded"/> true: nothing of the prior outcome is kept) or failed (its message is
+        /// appended to the kernel's text and its stack is kept).
         /// </summary>
-        internal static bool ShouldReplaceResponse(bool tamperObserved, bool isErrorResponse, string? errorMessage)
-            => tamperObserved &&
-               !(isErrorResponse && errorMessage != null && errorMessage.StartsWith(MessagePrefix, StringComparison.Ordinal));
+        internal static TamperErrorParts ToErrorParts(string? subject, bool runSucceeded, string? priorMessage, string? priorStack)
+            => new TamperErrorParts(
+                Message(subject, runSucceeded ? null : priorMessage),
+                runSucceeded ? null : priorStack);
+
+        /// <summary>
+        /// Whether the outer bracket must replace the work item's response: a tamper was observed and either the
+        /// outer bracket itself saw a change, or the response is not already an error carrying
+        /// <see cref="MessagePrefix"/> (so the caller gets exactly one error). The prefix is impl-suppliable, so
+        /// it suppresses the kernel's message only when the outer bracket saw no change of its own.
+        /// </summary>
+        internal static bool ShouldReplaceResponse(bool tamperObserved, bool outerChanged, bool isErrorResponse, string? errorMessage)
+            => tamperObserved && (outerChanged || !(isErrorResponse && IsReport(errorMessage)));
+
+        /// <summary>
+        /// Applies <see cref="ShouldReplaceResponse"/>: returns <paramref name="response"/> itself when it stands,
+        /// otherwise a new <see cref="ErrorResponse"/> carrying the kernel's text (the replaced error's text, if any,
+        /// is appended after it) and the replaced error's stack and run id. The caller sets <c>Id</c>.
+        /// </summary>
+        internal static PipeResponse ShapeResponse(PipeResponse response, bool tamperObserved, bool outerChanged, string label)
+        {
+            var err = response as ErrorResponse;
+            if (!ShouldReplaceResponse(tamperObserved, outerChanged, err != null, err?.Message))
+            {
+                return response;
+            }
+
+            var parts = ToErrorParts(label, err == null, err?.Message, err?.Stack);
+            return new ErrorResponse { Code = ErrorCode, Message = parts.Message, Stack = parts.Stack, RunId = err?.RunId };
+        }
     }
 }
