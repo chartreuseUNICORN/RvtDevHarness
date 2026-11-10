@@ -162,6 +162,46 @@ namespace RvtDevHarness.Protocol
     }
 
     /// <summary>
+    /// Identity of the Python host registered with the kernel, surfaced for status.
+    /// </summary>
+    public sealed class PythonHostIdentity
+    {
+        /// <summary>Path of the extension that registered the host.</summary>
+        public string ExtensionPath { get; set; } = string.Empty;
+
+        /// <summary>The Python engine, e.g. "IronPython 3.4".</summary>
+        public string Engine { get; set; } = string.Empty;
+
+        /// <summary>When the host registered.</summary>
+        public DateTime RegisteredAtUtc { get; set; }
+    }
+
+    /// <summary>
+    /// Receiver of Revit application events, subscribed through <see cref="IHarnessKernel.SubscribeAppEvents"/>.
+    /// Every parameter is <see cref="object"/> so the Protocol stays Revit-free; the receiver casts.
+    /// <para>
+    /// All members run on the Revit UI thread, MUST NOT throw out, and MUST NOT retain their arguments.
+    /// </para>
+    /// </summary>
+    public interface IHarnessAppEventSink
+    {
+        /// <summary>A document was opened; <paramref name="document"/> is the Revit <c>Document</c>.</summary>
+        void OnDocumentOpened(object document);
+
+        /// <summary>A document is about to close; <paramref name="document"/> is the Revit <c>Document</c>.</summary>
+        void OnDocumentClosing(object document);
+
+        /// <summary>A document changed; <paramref name="eventArgs"/> is the Revit <c>DocumentChangedEventArgs</c>.</summary>
+        void OnDocumentChanged(object document, object eventArgs);
+
+        /// <summary>Whether the sink currently wants <see cref="OnIdle"/> calls.</summary>
+        bool WantsIdle { get; }
+
+        /// <summary>An idle slot; do at most about <paramref name="budgetMs"/> milliseconds of work.</summary>
+        void OnIdle(int budgetMs);
+    }
+
+    /// <summary>
     /// The services the never-reloadable kernel (the shim) offers to the hot-loaded harness core.
     /// Implemented by the kernel; the core only consumes it.
     /// </summary>
@@ -227,6 +267,21 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>Writes to the kernel's log. <paramref name="level"/> is a log-level name, e.g. "INFO"/"ERROR".</summary>
         void Log(string level, string message, Exception? ex);
+
+        /// <summary>
+        /// Subscribes <paramref name="sink"/> to Revit application events. Returns a registration whose
+        /// <c>Dispose</c> is idempotent and unsubscribes. Never throws.
+        /// </summary>
+        IDisposable SubscribeAppEvents(IHarnessAppEventSink sink);
+
+        /// <summary>
+        /// Forwards a request to the registered Python host and returns the host's RESPONSE JSON. Never
+        /// throws: any failure (including no host registered) comes back as an <see cref="ErrorResponse"/> JSON.
+        /// </summary>
+        string InvokePython(string op, string requestJson, string? runId, long timeoutMs);
+
+        /// <summary>Identity of the registered Python host; null when none is registered.</summary>
+        PythonHostIdentity? PythonHost { get; }
     }
 
     /// <summary>

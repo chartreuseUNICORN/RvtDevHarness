@@ -32,5 +32,11 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>the harness core was built against a different contract version than the installed shim; reinstall the shim</summary>
         public const int CoreContractMismatch = 9;
+
+        /// <summary>the request's token was missing or wrong</summary>
+        public const int Unauthorized = 10;
+
+        /// <summary>no Python host is registered with the kernel</summary>
+        public const int PyHostUnavailable = 11;
     }
 }

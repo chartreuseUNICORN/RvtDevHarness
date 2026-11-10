@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using NUnit.Framework;
+using RvtDevHarness.Core;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Tests.Unit
@@ -156,6 +158,8 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase(ErrorCodes.NotACommand)]
         [TestCase(ErrorCodes.Exception)]
         [TestCase(ErrorCodes.Version)]
+        [TestCase(ErrorCodes.Unauthorized)]
+        [TestCase(ErrorCodes.PyHostUnavailable)]
         public void ErrorResponse_RoundTrips_ForEveryCode(string code)
         {
             var response = new ErrorResponse
@@ -611,6 +615,199 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(parsed, Is.Not.Null);
             Assert.That(parsed!.Id, Is.EqualTo("req-9"));
+        }
+
+        // --- Protocol v3 (contract 3) ---------------------------------------------------------------
+
+        [TestCase("{\"v\":1,\"op\":\"ping\",\"id\":\"req-40\"}", typeof(PipeRequest), "ping")]
+        [TestCase("{\"v\":1,\"op\":\"run\",\"id\":\"req-41\",\"assemblyPath\":\"a.dll\",\"fullClassName\":\"T\"}", typeof(RunRequest), "run")]
+        [TestCase("{\"v\":1,\"op\":\"query\",\"id\":\"req-42\",\"assemblyPath\":\"a.dll\",\"fullClassName\":\"T\"}", typeof(RunRequest), "query")]
+        [TestCase("{\"v\":1,\"op\":\"preview\",\"id\":\"req-43\",\"assemblyPath\":\"a.dll\",\"fullClassName\":\"T\",\"label\":\"x\"}", typeof(PreviewRequest), "preview")]
+        public void PipeRequest_V1ShapedJson_WithoutRunIdOrToken_StillDecodes(string json, Type expectedType, string expectedOp)
+        {
+            var parsed = PipeRequest.Parse(json);
+
+            Assert.That(parsed, Is.InstanceOf(expectedType));
+            Assert.That(parsed.V, Is.EqualTo(1));
+            Assert.That(parsed.Op, Is.EqualTo(expectedOp));
+            Assert.That(parsed.Id, Does.StartWith("req-4"));
+            Assert.That(parsed.RunId, Is.Null);
+            Assert.That(parsed.Token, Is.Null);
+            if (parsed is RunRequest run)
+            {
+                Assert.That(run.AssemblyPath, Is.EqualTo("a.dll"));
+                Assert.That(run.FullClassName, Is.EqualTo("T"));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PipeRequest_RunIdAndToken_RoundTrip(bool asRunRequest)
+        {
+            PipeRequest request = asRunRequest
+                ? new RunRequest { Id = "req-44", AssemblyPath = "a.dll", FullClassName = "T", RunId = "r-9", Token = "tok-secret" }
+                : new PipeRequest { Id = "req-44", RunId = "r-9", Token = "tok-secret" };
+
+            var parsed = PipeRequest.Parse(request.Encode());
+
+            Assert.That(parsed.RunId, Is.EqualTo("r-9"));
+            Assert.That(parsed.Token, Is.EqualTo("tok-secret"));
+            Assert.That(parsed.Id, Is.EqualTo("req-44"));
+            Assert.That(parsed is RunRequest, Is.EqualTo(asRunRequest));
+        }
+
+        [Test]
+        public void PipeRequest_Defaults_VIsTwo_ContractIsThree()
+        {
+            Assert.That(new PipeRequest().V, Is.EqualTo(2));
+            Assert.That(ProtocolConstants.Version, Is.EqualTo(2));
+            Assert.That(ProtocolConstants.ContractVersion, Is.EqualTo(3));
+            Assert.That(new HarnessCore().ContractVersion, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void PipeRequest_WithNoRunIdOrToken_EncodeOmitsBothKeys()
+        {
+            var json = new RunRequest { Id = "req-45", AssemblyPath = "a.dll", FullClassName = "T" }.Encode();
+
+            Assert.That(json, Does.Not.Contain("\"runId\""));
+            Assert.That(json, Does.Not.Contain("\"token\""));
+            Assert.That(json, Does.Contain("\"v\":2"));
+        }
+
+        [TestCase("r-1")]
+        [TestCase(null)]
+        public void RunResultResponse_RunId_RoundTripsAndIsOmittedWhenNull(string? runId)
+        {
+            var json = new RunResultResponse { Id = "req-46", Ok = true, RunId = runId }.Encode();
+
+            var parsed = PipeResponse.Parse(json) as RunResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.RunId, Is.EqualTo(runId));
+            if (runId == null)
+            {
+                Assert.That(json, Does.Not.Contain("runId"));
+            }
+        }
+
+        [Test]
+        public void ErrorResponse_RunId_RoundTrips()
+        {
+            var json = new ErrorResponse { Id = "req-47", Code = ErrorCodes.PyHostUnavailable, Message = "m", RunId = "r-2" }.Encode();
+
+            var parsed = PipeResponse.Parse(json) as ErrorResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.RunId, Is.EqualTo("r-2"));
+
+            var noRunId = new ErrorResponse { Id = "req-48", Code = ErrorCodes.Exception }.Encode();
+            Assert.That(noRunId, Does.Not.Contain("runId"));
+            Assert.That(((ErrorResponse)PipeResponse.Parse(noRunId)).RunId, Is.Null);
+        }
+
+        [Test]
+        public void ExitCodes_ZeroToNine_AreUnchanged_AndTenElevenArePresent()
+        {
+            Assert.That(ExitCodes.Ok, Is.EqualTo(0));
+            Assert.That(ExitCodes.Failure, Is.EqualTo(1));
+            Assert.That(ExitCodes.NoRevit, Is.EqualTo(2));
+            Assert.That(ExitCodes.NoShimPipe, Is.EqualTo(3));
+            Assert.That(ExitCodes.ShimStale, Is.EqualTo(4));
+            Assert.That(ExitCodes.BusyOrTimeout, Is.EqualTo(5));
+            Assert.That(ExitCodes.StaleImplLoad, Is.EqualTo(6));
+            Assert.That(ExitCodes.UsageOrConfig, Is.EqualTo(7));
+            Assert.That(ExitCodes.GateClosed, Is.EqualTo(8));
+            Assert.That(ExitCodes.CoreContractMismatch, Is.EqualTo(9));
+            Assert.That(ExitCodes.Unauthorized, Is.EqualTo(10));
+            Assert.That(ExitCodes.PyHostUnavailable, Is.EqualTo(11));
+            Assert.That(Ops.CorePrefix, Is.EqualTo("core."));
+            Assert.That(ErrorCodes.Unauthorized, Is.EqualTo("unauthorized"));
+            Assert.That(ErrorCodes.PyHostUnavailable, Is.EqualTo("py-host-unavailable"));
+        }
+
+        [Test]
+        public void CoreResultResponse_CompactData_RoundTripsByteForByte()
+        {
+            const string data = "{\"a\":1,\"b\":[true,null,\"x\"],\"c\":{\"d\":2.5}}";
+            var json = new CoreResultResponse { Id = "req-49", Op = "core.status", Ok = true, Data = data }.Encode();
+
+            var parsed = PipeResponse.Parse(json) as CoreResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Id, Is.EqualTo("req-49"));
+            Assert.That(parsed.Op, Is.EqualTo("core.status"));
+            Assert.That(parsed.Ok, Is.True);
+            Assert.That(parsed.Data, Is.EqualTo(data));
+        }
+
+        [Test]
+        public void CoreResultResponse_PrettyData_RoundTripsSemanticallyNotByteForByte()
+        {
+            const string pretty = "{ \"a\": 1,\n  \"b\": [ true, null, \"x\" ],\n  \"c\": { \"d\": 2.5 } }";
+            var json = new CoreResultResponse { Id = "req-50", Op = "core.status", Ok = true, Data = pretty }.Encode();
+
+            var parsed = PipeResponse.Parse(json) as CoreResultResponse;
+
+            Assert.That(parsed, Is.Not.Null);
+            Assert.That(parsed!.Data, Is.Not.EqualTo(pretty));
+            Assert.That(parsed.Data, Is.EqualTo("{\"a\":1,\"b\":[true,null,\"x\"],\"c\":{\"d\":2.5}}"));
+        }
+
+        [Test]
+        public void CoreResultResponse_NullOrEmptyData_EncodesJsonNull()
+        {
+            foreach (var data in new string?[] { null, "", "   " })
+            {
+                var response = new CoreResultResponse { Id = "req-51", Op = "core.x", Ok = true };
+                response.Data = data!;
+
+                var json = response.Encode();
+
+                var raw = (Dictionary<string, object?>)JsonCodec.Parse(json)!;
+                Assert.That(raw.ContainsKey("data"), Is.True, "data key for [" + data + "]");
+                Assert.That(raw["data"], Is.Null, "data value for [" + data + "]");
+                Assert.That(raw["ok"], Is.EqualTo(true));
+                Assert.That(((CoreResultResponse)PipeResponse.Parse(json)).Data, Is.EqualTo("null"));
+            }
+        }
+
+        [Test]
+        public void CoreResultResponse_InvalidDataJson_EncodesOkFalseAndNullData_DoesNotThrow()
+        {
+            foreach (var data in new[] { "{not json", "{\"a\":1} trailing", new string('[', JsonCodec.MaxDepth + 2) })
+            {
+                var response = new CoreResultResponse { Id = "req-52", Op = "core.x", Ok = true, Data = data };
+
+                string json = string.Empty;
+                Assert.DoesNotThrow(() => json = response.Encode());
+
+                var raw = (Dictionary<string, object?>)JsonCodec.Parse(json)!;
+                Assert.That(raw["ok"], Is.EqualTo(false));
+                Assert.That(raw["data"], Is.Null);
+            }
+        }
+
+        [Test]
+        public void PipeResponseParse_ResultWithNonCoreOp_StillRunResultResponse()
+        {
+            Assert.That(PipeResponse.Parse("{\"type\":\"result\",\"op\":\"run\",\"id\":\"a\"}"), Is.InstanceOf<RunResultResponse>());
+            Assert.That(PipeResponse.Parse("{\"type\":\"result\",\"op\":\"query\",\"id\":\"b\"}"), Is.InstanceOf<RunResultResponse>());
+            Assert.That(PipeResponse.Parse("{\"type\":\"result\",\"op\":\"core.status\",\"id\":\"c\"}"), Is.InstanceOf<CoreResultResponse>());
+            // The prefix is case-sensitive ordinal: "Core.x" is not a core op.
+            Assert.That(PipeResponse.Parse("{\"type\":\"result\",\"op\":\"Core.status\",\"id\":\"d\"}"), Is.InstanceOf<RunResultResponse>());
+        }
+
+        [Test]
+        public void HarnessCore_AppEventSink_IsNoOp()
+        {
+            var sink = new HarnessCore().AppEventSink;
+
+            Assert.That(sink.WantsIdle, Is.False);
+            Assert.DoesNotThrow(() => sink.OnDocumentOpened(new object()));
+            Assert.DoesNotThrow(() => sink.OnDocumentClosing(new object()));
+            Assert.DoesNotThrow(() => sink.OnDocumentChanged(new object(), new object()));
+            Assert.DoesNotThrow(() => sink.OnIdle(10));
         }
     }
 }

@@ -286,5 +286,42 @@ namespace RvtDevHarness.Tests.Unit
         {
             LogCalls.Add(level + ":" + message);
         }
+
+        // --- Protocol v3 (contract v3) ------------------------------------------------------------
+
+        /// <summary>Every sink handed to <see cref="SubscribeAppEvents"/>, in order.</summary>
+        public List<IHarnessAppEventSink> Subscribed { get; } = new List<IHarnessAppEventSink>();
+
+        public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink)
+        {
+            Subscribed.Add(sink);
+            return new NoOpDisposable();
+        }
+
+        /// <summary>What <see cref="InvokePython"/> returns; default is the "no Python host" error JSON.</summary>
+        public string InvokePythonResult { get; set; } = new ErrorResponse
+        {
+            Code = ErrorCodes.PyHostUnavailable,
+            Message = "no Python host is registered",
+        }.Encode();
+
+        public string? LastPythonOp { get; private set; }
+        public string? LastPythonRunId { get; private set; }
+
+        public string InvokePython(string op, string requestJson, string? runId, long timeoutMs)
+        {
+            LastPythonOp = op;
+            LastPythonRunId = runId;
+            return InvokePythonResult;
+        }
+
+        public PythonHostIdentity? PythonHost { get; set; }
+
+        private sealed class NoOpDisposable : IDisposable
+        {
+            public void Dispose()
+            {
+            }
+        }
     }
 }

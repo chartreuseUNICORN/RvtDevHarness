@@ -30,6 +30,10 @@ namespace RvtDevHarness.Core
         private volatile CoreRouter? _router;
         private volatile IHarnessKernel? _kernel;
 
+        /// <summary>The sink this core would subscribe with <see cref="IHarnessKernel.SubscribeAppEvents"/>;
+        /// a no-op for now (nothing subscribes yet).</summary>
+        internal IHarnessAppEventSink AppEventSink { get; } = new NoOpAppEventSink();
+
         /// <inheritdoc />
         public int ContractVersion => ProtocolConstants.ContractVersion;
 
@@ -101,6 +105,27 @@ namespace RvtDevHarness.Core
             catch (Exception)
             {
                 // Logging must never take a core entry point down.
+            }
+        }
+
+        private sealed class NoOpAppEventSink : IHarnessAppEventSink
+        {
+            public bool WantsIdle => false;
+
+            public void OnDocumentOpened(object document)
+            {
+            }
+
+            public void OnDocumentClosing(object document)
+            {
+            }
+
+            public void OnDocumentChanged(object document, object eventArgs)
+            {
+            }
+
+            public void OnIdle(int budgetMs)
+            {
             }
         }
     }

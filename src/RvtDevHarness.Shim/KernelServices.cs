@@ -540,6 +540,37 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>
+        /// Contract v3 stub: no event source is wired yet, so this registers nothing and hands back a
+        /// no-op registration. A null <paramref name="sink"/> is accepted. Never throws.
+        /// </summary>
+        public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink) => NoOpRegistration.Instance;
+
+        /// <summary>
+        /// Contract v3 stub: no Python host can register yet, so every call answers
+        /// <see cref="ErrorCodes.PyHostUnavailable"/>. Deliberately logs nothing: <paramref name="requestJson"/>
+        /// may later carry a token. Never throws.
+        /// </summary>
+        public string InvokePython(string op, string requestJson, string? runId, long timeoutMs) =>
+            new ErrorResponse
+            {
+                Code = ErrorCodes.PyHostUnavailable,
+                Message = "no Python host is registered",
+                RunId = runId,
+            }.Encode();
+
+        /// <summary>Contract v3 stub: no Python host is registered.</summary>
+        public PythonHostIdentity? PythonHost => null;
+
+        private sealed class NoOpRegistration : IDisposable
+        {
+            public static readonly NoOpRegistration Instance = new NoOpRegistration();
+
+            public void Dispose()
+            {
+            }
+        }
+
         private static HotLoadOutcome Failure(string code, string message, string? stack = null) => new HotLoadOutcome
         {
             Success = false,
