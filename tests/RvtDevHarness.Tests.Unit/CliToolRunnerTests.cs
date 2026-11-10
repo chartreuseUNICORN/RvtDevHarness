@@ -433,6 +433,33 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void ToCallToolResult_WithUnauthorizedExitCode_MapsExitNameToUnauthorized()
+        {
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(10, string.Empty, string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("exitName").GetString(), Is.EqualTo("Unauthorized"));
+            Assert.That(fields.GetProperty("ok").GetBoolean(), Is.False);
+        }
+
+        [Test]
+        public void ToCallToolResult_WithPyHostUnavailableExitCode_MapsExitName()
+        {
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(11, string.Empty, string.Empty));
+            var fields = result.StructuredContent!.Value;
+
+            Assert.That(fields.GetProperty("exitName").GetString(), Is.EqualTo("PyHostUnavailable"));
+            Assert.That(fields.GetProperty("ok").GetBoolean(), Is.False);
+        }
+
+        [Test]
+        public void ServerInstructions_NameExitCodes10And11()
+        {
+            Assert.That(ServeHost.ServerInstructions,
+                Does.Contain("10 unauthorized").And.Contain("11 no Python host").And.Contain("9 core contract mismatch"));
+        }
+
+        [Test]
         public void ToCallToolResult_WithShortStdout_IsNotTruncatedAndStdoutTailIsNull()
         {
             var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "short", string.Empty));

@@ -36,7 +36,8 @@ namespace RvtDevHarness.Mcp
             "RvtDevHarness ribbon inside Revit - there is no way to open it from here, so on exit code 8 tell the user to " +
             "open the gate instead of retrying. Every tool result carries structuredContent.exitCode with the rvtharness " +
             "CLI meaning (0 ok; 2 no Revit; 3 no shim; 5 busy/timeout; 7 usage or preflight refusal; 8 gate closed; 9 core " +
-            "contract mismatch); read it before interpreting the text.";
+            "contract mismatch; 10 unauthorized - the session token was missing or rejected, so tell the user to update the " +
+            "CLI and shim together instead of retrying; 11 no Python host); read it before interpreting the text.";
 
         /// <summary>
         /// Composes the web application. <paramref name="portOverride"/> (0 for "any free loopback port")
