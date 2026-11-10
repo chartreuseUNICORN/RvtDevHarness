@@ -267,5 +267,125 @@ namespace RvtDevHarness.Tests.Unit
                 "an untampered execution must not discard a pending proposal");
             Assert.That(PreviewOverlayState.Store.HasMesh, Is.True);
         }
+
+        // -----------------------------------------------------------------------------------------
+        // Gate open-epoch (WP-1.4a): an open-then-close / close-then-open / open-while-open inside one
+        // run leaves IsOpen equal but moves the epoch, so it must still be detected.
+        // -----------------------------------------------------------------------------------------
+
+        [Test]
+        public void Capture_ReadsTheGateEpoch()
+        {
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.Capture().GateEpoch, Is.EqualTo(TransactionGate.Epoch));
+        }
+
+        [Test]
+        public void RestoreIfChanged_OpenThenCloseInsideRun_IsDetectedEvenThoughGateStateIsEqual()
+        {
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            TransactionGate.Close();
+
+            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
+
+            Assert.That(changed, Is.True, "the flag is equal but an open happened inside the run");
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(snapshot.GateEpoch + 1));
+        }
+
+        [Test]
+        public void RestoreIfChanged_CloseThenOpenInsideRun_IsDetected()
+        {
+            TransactionGate.Open();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Close();
+            TransactionGate.Open();
+
+            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
+
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.True, "the human-set gate state is unchanged");
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(snapshot.GateEpoch + 1));
+        }
+
+        [Test]
+        public void RestoreIfChanged_OpenWhileAlreadyOpenInsideRun_IsDetected()
+        {
+            TransactionGate.Open();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+
+            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
+
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.True);
+        }
+
+        [Test]
+        public void RestoreIfChanged_RestoreDoesNotBumpTheEpoch_AndTheNextBracketIsClean()
+        {
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            var postTamperEpoch = TransactionGate.Epoch;
+            Assert.That(postTamperEpoch, Is.EqualTo(snapshot.GateEpoch + 1));
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(postTamperEpoch), "the restore must add 0 to the epoch");
+
+            var next = RailSnapshot.Capture();
+            Assert.That(RailSnapshot.RestoreIfChanged(next, "Honest.Command"), Is.False, "the next bracket must compare clean");
+        }
+
+        [Test]
+        public void RestoreIfChanged_RevertToOpen_DoesNotBumpTheEpoch()
+        {
+            TransactionGate.Open();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Close();
+            var epochBeforeRestore = TransactionGate.Epoch;
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(TransactionGate.IsOpen, Is.True);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(epochBeforeRestore), "restoring to open must not count as an open");
+        }
+
+        [Test]
+        public void RestoreIfChanged_EpochOnlyTamper_AlsoDiscardsThePendingChangeAndOverlay()
+        {
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            TransactionGate.Close();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.DiscardedTamper));
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.False);
+        }
+
+        [Test]
+        public void Capture_ReadsEpochAndReplayPermitTogether()
+        {
+            TransactionGate.IssueReplayPermit();
+            TransactionGate.Open();
+
+            var snapshot = RailSnapshot.Capture();
+
+            Assert.That(snapshot.ReplayPermitPending, Is.True);
+            Assert.That(snapshot.GateEpoch, Is.EqualTo(TransactionGate.Epoch));
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Honest.Command"), Is.False,
+                "with no further change nothing is reported, so the permit capture is not regressed");
+        }
     }
 }

@@ -31,8 +31,11 @@ namespace RvtDevHarness.Shim
         /// </summary>
         public static bool Active => SaveSyncGuardState.IsActive;
 
-        /// <summary>Lifts the guard for the rest of the session. Human-only (ribbon).</summary>
-        public static void Allow()
+        /// <summary>
+        /// Lifts the guard for the rest of the session. Human-only (ribbon). internal: not a security
+        /// boundary against reflection - RailSnapshot's flag compare is the control.
+        /// </summary>
+        internal static void Allow()
         {
             SaveSyncGuardState.Set(false);
             SafeLog("SaveSyncGuard DISARMED by the ribbon: Save/SaveAs/SynchronizeWithCentral are now allowed.", null);

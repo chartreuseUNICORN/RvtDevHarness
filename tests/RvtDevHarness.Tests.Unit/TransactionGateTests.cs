@@ -1,3 +1,4 @@
+using System.Reflection;
 using NUnit.Framework;
 using RvtDevHarness.Shim;
 
@@ -149,6 +150,77 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(TransactionGate.ReplayPermitPending, Is.False);
             Assert.That(TransactionGate.TryConsumeReplayPermit(), Is.False,
                 "an open gate is not consent to replay a specific previewed change.");
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Open-epoch (WP-1.4a). The epoch is process-wide and monotonic, so tests compare deltas.
+        // -----------------------------------------------------------------------------------------
+
+        [Test]
+        public void Epoch_IncrementsOnEveryOpen_IncludingWhileAlreadyOpen()
+        {
+            var e = TransactionGate.Epoch;
+
+            TransactionGate.Open();
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(e + 1));
+
+            TransactionGate.Open();
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(e + 2));
+        }
+
+        [Test]
+        public void Epoch_IsNotChangedByClose()
+        {
+            TransactionGate.Open();
+            var e = TransactionGate.Epoch;
+
+            TransactionGate.Close();
+            TransactionGate.Close();
+
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(e));
+        }
+
+        [Test]
+        public void Epoch_NeverDecrements_AcrossOpenCloseCycles()
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                var before = TransactionGate.Epoch;
+
+                TransactionGate.Open();
+                var afterOpen = TransactionGate.Epoch;
+                Assert.That(afterOpen, Is.GreaterThan(before));
+
+                TransactionGate.Close();
+                Assert.That(TransactionGate.Epoch, Is.EqualTo(afterOpen));
+            }
+        }
+
+        [Test]
+        public void RestoreGateState_NeverChangesTheEpoch()
+        {
+            var e = TransactionGate.Epoch;
+
+            TransactionGate.RestoreGateState(true);
+            Assert.That(TransactionGate.IsOpen, Is.True);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(e));
+
+            TransactionGate.RestoreGateState(false);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(e));
+        }
+
+        [Test]
+        public void OpenIsNotPublic_AndRestoreGateStateIsNotPublic()
+        {
+            var type = typeof(TransactionGate);
+
+            Assert.That(type.GetMethod("Open", BindingFlags.Public | BindingFlags.Static), Is.Null,
+                "Open must not be reachable by public-binding reflection");
+            Assert.That(type.GetMethod("Open", BindingFlags.NonPublic | BindingFlags.Static), Is.Not.Null);
+
+            Assert.That(type.GetMethod("RestoreGateState", BindingFlags.Public | BindingFlags.Static), Is.Null);
+            Assert.That(type.GetMethod("RestoreGateState", BindingFlags.NonPublic | BindingFlags.Static), Is.Not.Null);
         }
     }
 }

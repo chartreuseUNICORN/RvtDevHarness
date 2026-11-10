@@ -4,21 +4,20 @@ namespace RvtDevHarness.Shim
 {
     /// <summary>
     /// The safety rails' state at one instant: the transaction gate, the save/sync guard, and whether an
-    /// unconsumed one-shot replay permit was armed.
+    /// unconsumed one-shot replay permit was armed, plus the gate's open-epoch.
     /// </summary>
     public readonly struct RailState
     {
-        public RailState(bool gateOpen, bool saveGuardActive)
-            : this(gateOpen, saveGuardActive, false)
-        {
-        }
-
-        public RailState(bool gateOpen, bool saveGuardActive, bool replayPermitPending)
+        public RailState(bool gateOpen, bool saveGuardActive, bool replayPermitPending, long gateEpoch)
         {
             GateOpen = gateOpen;
             SaveGuardActive = saveGuardActive;
             ReplayPermitPending = replayPermitPending;
+            GateEpoch = gateEpoch;
         }
+
+        /// <summary>The value of <see cref="TransactionGate.Epoch"/> (count of gate-opener calls) when captured.</summary>
+        public long GateEpoch { get; }
 
         /// <summary>Whether <see cref="TransactionGate"/> was open.</summary>
         public bool GateOpen { get; }
@@ -41,6 +40,11 @@ namespace RvtDevHarness.Shim
     /// constructs anything from the hot-loaded assembly and calls <see cref="RestoreIfChanged"/> in a
     /// <c>finally</c>: any difference is put back and logged at Error, so a single line in
     /// <c>rvtharness logs</c> names the type that tried it.
+    ///
+    /// The gate is additionally compared by its monotonic open-epoch (<see cref="TransactionGate.Epoch"/>,
+    /// bumped by every call to the opener): an open-then-close, close-then-open or open-while-open inside
+    /// one run leaves the open/closed flag equal but moves the epoch, so it is still a detected, logged
+    /// tamper. The epoch is never rewound; after a detected tamper the next bracket compares clean.
     ///
     /// Revit-free on purpose (it reads <see cref="TransactionGate"/> and <see cref="SaveSyncGuardState"/>,
     /// never <see cref="SaveSyncGuard"/> itself) so it is link-compiled into the unit tests and its
@@ -80,7 +84,7 @@ namespace RvtDevHarness.Shim
         /// <summary>Reads all three rails. Cheap; safe to call on the UI thread.</summary>
         public static RailState Capture()
         {
-            return new RailState(TransactionGate.IsOpen, SaveSyncGuardState.IsActive, TransactionGate.ReplayPermitPending);
+            return new RailState(TransactionGate.IsOpen, SaveSyncGuardState.IsActive, TransactionGate.ReplayPermitPending, TransactionGate.Epoch);
         }
 
         /// <summary>
@@ -99,19 +103,25 @@ namespace RvtDevHarness.Shim
 
             try
             {
-                if (TransactionGate.IsOpen != snapshot.GateOpen)
+                var openChanged = TransactionGate.IsOpen != snapshot.GateOpen;
+                var currentEpoch = TransactionGate.Epoch;
+                var epochChanged = currentEpoch != snapshot.GateEpoch;
+
+                if (openChanged)
                 {
                     changed = true;
-                    if (snapshot.GateOpen)
-                    {
-                        TransactionGate.Open();
-                    }
-                    else
-                    {
-                        TransactionGate.Close();
-                    }
+                    // The only restore path. Never calls the opener, so the epoch is not bumped.
+                    TransactionGate.RestoreGateState(snapshot.GateOpen);
 
                     SafeError("SECURITY: hot-loaded '" + name + "' changed gate during execution; reverted.");
+                }
+
+                if (epochChanged)
+                {
+                    changed = true;
+                    SafeError("SECURITY: hot-loaded '" + name + "' called the gate opener during execution (open-epoch " +
+                              snapshot.GateEpoch + " -> " + currentEpoch + "); " +
+                              (openChanged ? "gate state reverted." : "gate state is as before but an open happened inside the run."));
                 }
             }
             catch (Exception ex)
