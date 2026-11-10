@@ -119,8 +119,10 @@ namespace RvtDevHarness.Mcp
         /// </summary>
         public static WebApplication Build(ServeOptions options, CliToolRunner runner, ResourcePaths paths, string? bearerToken, int? portOverride = null)
         {
-            // Captured ONLY by the Bearer middleware's closure below: never registered in DI, never put in
-            // IConfiguration, never passed to a logger.
+            // Captured ONLY by the Bearer middleware's closure below: never registered in DI, never passed to a
+            // logger, and the copy CreateBuilder imports from the environment into IConfiguration is overwritten
+            // with null right after (the process environment itself keeps the variable for the in-process CLI
+            // fallback).
             var expected = bearerToken != null && TryReadToken(_ => bearerToken, out var validToken)
                 ? Encoding.ASCII.GetBytes(validToken)
                 : null;
@@ -130,6 +132,7 @@ namespace RvtDevHarness.Mcp
             var builder = WebApplication.CreateBuilder(new string[0]);
 
             builder.Configuration["AllowedHosts"] = "127.0.0.1;localhost";
+            builder.Configuration[TokenEnvVar] = null;
             builder.WebHost.ConfigureKestrel(k =>
             {
                 k.Listen(IPAddress.Loopback, port);

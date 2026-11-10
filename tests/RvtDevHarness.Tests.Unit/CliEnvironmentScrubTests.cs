@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using NUnit.Framework;
 using RvtDevHarness.Cli;
 
@@ -9,7 +11,8 @@ namespace RvtDevHarness.Tests.Unit
     /// WP-1.3c-i: the CLI's external-process runner strips the session token variable from every child
     /// it spawns (<c>dotnet build</c>/<c>dotnet test</c>, MSBuild tasks, test code), so a token held by
     /// the CLI or the MCP <c>serve</c> process is never inherited further. Pure dictionary tests: no
-    /// process is spawned and the real process environment is never read or written.
+    /// process is spawned and the real process environment is never read or written, except the
+    /// <c>CreateStartInfo</c> scrub test, which sets a FAKE value and restores the original in <c>finally</c>.
     /// </summary>
     [TestFixture]
     public class CliEnvironmentScrubTests
@@ -87,6 +90,50 @@ namespace RvtDevHarness.Tests.Unit
         public void NullDictionary_Throws()
         {
             Assert.That(() => ProcessRunner.ScrubChildEnvironment(null!), Throws.ArgumentNullException);
+        }
+
+        // ---- WP-1.9c: the start info Run launches carries the scrub (spawn-free) ----------------------
+
+        [Test]
+        public void CreateStartInfo_ScrubsTheTokenFromTheChildEnvironment()
+        {
+            var original = Environment.GetEnvironmentVariable(SessionToken.EnvVarName);
+            try
+            {
+                Environment.SetEnvironmentVariable(SessionToken.EnvVarName, FakeToken);
+
+                // Sanity: the planted variable reaches an unscrubbed start info's environment block.
+                var unscrubbed = new ProcessStartInfo().Environment;
+                Assert.That(unscrubbed.Keys.Any(k => string.Equals(k, SessionToken.EnvVarName, StringComparison.OrdinalIgnoreCase)), Is.True);
+                var n = unscrubbed.Count;
+
+                var psi = ProcessRunner.CreateStartInfo("dotnet", "build", null);
+
+                Assert.That(psi.Environment.Keys.Any(k => string.Equals(k, SessionToken.EnvVarName, StringComparison.OrdinalIgnoreCase)), Is.False);
+                Assert.That(psi.Environment.Values, Has.None.EqualTo(FakeToken));
+                Assert.That(psi.Environment.Count, Is.EqualTo(n - 1), "every other variable survives");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(SessionToken.EnvVarName, original);
+            }
+        }
+
+        [Test]
+        public void CreateStartInfo_SetsTheDocumentedSpawnShape()
+        {
+            var psi = ProcessRunner.CreateStartInfo("dotnet", "build x.csproj", @"C:\x");
+
+            Assert.That(psi.FileName, Is.EqualTo("dotnet"));
+            Assert.That(psi.Arguments, Is.EqualTo("build x.csproj"));
+            Assert.That(psi.WorkingDirectory, Is.EqualTo(@"C:\x"));
+            Assert.That(psi.UseShellExecute, Is.False, "a shell-executed start would ignore the scrubbed environment block");
+            Assert.That(psi.CreateNoWindow, Is.True);
+            Assert.That(psi.RedirectStandardOutput, Is.True);
+            Assert.That(psi.RedirectStandardError, Is.True);
+
+            var defaulted = ProcessRunner.CreateStartInfo("dotnet", "build", null);
+            Assert.That(defaulted.WorkingDirectory, Is.EqualTo(Environment.CurrentDirectory));
         }
     }
 }

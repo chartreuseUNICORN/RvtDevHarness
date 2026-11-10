@@ -640,6 +640,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Build_DoesNotRegisterTheToken()
         {
+            // The configuration loop below is vacuous without the variable set; see the env-set test below.
             Assert.That(_app.Services.GetService<string>(), Is.Null);
             Assert.That(_app.Services.GetService<byte[]>(), Is.Null);
 
@@ -652,6 +653,35 @@ namespace RvtDevHarness.Tests.Unit
             foreach (var pair in _app.Configuration.AsEnumerable())
             {
                 Assert.That(pair.Value ?? string.Empty, Does.Not.Contain(Token).IgnoreCase, pair.Key);
+            }
+        }
+
+        [Test]
+        public void Build_WithTheTokenInTheProcessEnvironment_KeepsItOutOfConfiguration()
+        {
+            // WP-1.9c: CreateBuilder imports the environment into IConfiguration, so with the launcher's variable set
+            // the token would be readable there. Fake token only; the original value is restored in finally. The app
+            // is built but never started, so no port is bound.
+            var original = Environment.GetEnvironmentVariable(ServeHost.TokenEnvVar);
+            WebApplication? app = null;
+            try
+            {
+                Environment.SetEnvironmentVariable(ServeHost.TokenEnvVar, Token);
+                app = BuildServeHost(Token);
+
+                Assert.That(Environment.GetEnvironmentVariable(ServeHost.TokenEnvVar), Is.EqualTo(Token), "the process environment keeps the variable");
+                Assert.That(app.Configuration[ServeHost.TokenEnvVar], Is.Null.Or.Empty);
+                foreach (var pair in app.Configuration.AsEnumerable())
+                {
+                    Assert.That(pair.Value ?? string.Empty, Does.Not.Contain(Token).IgnoreCase, pair.Key);
+                }
+
+                Assert.That(app.Configuration["AllowedHosts"], Is.EqualTo("127.0.0.1;localhost"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ServeHost.TokenEnvVar, original);
+                app?.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
         }
 

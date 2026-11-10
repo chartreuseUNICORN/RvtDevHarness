@@ -116,6 +116,26 @@ namespace RvtDevHarness.Cli
     {
         public int Run(string fileName, string arguments, string? workingDirectory, TextWriter output)
         {
+            var psi = CreateStartInfo(fileName, arguments, workingDirectory);
+
+            using var process = new Process { StartInfo = psi };
+            process.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
+            process.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
+
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+
+        /// <summary>
+        /// Builds the start info <see cref="Run"/> launches: no shell (so the explicit environment block is the
+        /// one the child gets), both output streams redirected, no window, and the session token variable
+        /// scrubbed from the child environment. Spawns nothing, so a unit test can pin the scrub.
+        /// </summary>
+        internal static ProcessStartInfo CreateStartInfo(string fileName, string arguments, string? workingDirectory)
+        {
             var psi = new ProcessStartInfo
             {
                 FileName = fileName,
@@ -127,16 +147,7 @@ namespace RvtDevHarness.Cli
                 CreateNoWindow = true,
             };
             ScrubChildEnvironment(psi.Environment);
-
-            using var process = new Process { StartInfo = psi };
-            process.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
-            process.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
-
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            process.WaitForExit();
-            return process.ExitCode;
+            return psi;
         }
 
         /// <summary>
