@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -12,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.AspNetCore;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Mcp
 {
@@ -40,11 +43,88 @@ namespace RvtDevHarness.Mcp
             "CLI and shim together instead of retrying; 11 no Python host); read it before interpreting the text.";
 
         /// <summary>
-        /// Composes the web application. <paramref name="portOverride"/> (0 for "any free loopback port")
-        /// lets a test bind without racing the configured port.
+        /// The environment variable the shim's ribbon launcher puts the session token in (WP-1.3c). Mirrors
+        /// <c>McpServerLauncher.TokenEnvVar</c> (shim) and <c>SessionToken.EnvVarName</c> (CLI).
         /// </summary>
-        public static WebApplication Build(ServeOptions options, CliToolRunner runner, ResourcePaths paths, int? portOverride = null)
+        public const string TokenEnvVar = "RVTHARNESS_TOKEN";
+
+        /// <summary>The one 401 body: identical for a missing, wrong, malformed or duplicated header, so there is no oracle.</summary>
+        private const string UnauthorizedBody = "Unauthorized: bearer token required.";
+
+        private const string BearerPrefix = "Bearer ";
+
+        /// <summary>
+        /// Reads the session token from <see cref="TokenEnvVar"/>. Valid only when it is exactly 64 characters, each
+        /// in <c>[0-9a-f]</c> (ordinal). <paramref name="token"/> is the value when valid, else <c>""</c>. Never throws
+        /// on bad input and never echoes the value.
+        /// </summary>
+        public static bool TryReadToken(Func<string, string?> getEnv, out string token)
         {
+            token = string.Empty;
+            if (getEnv == null)
+            {
+                return false;
+            }
+
+            var value = getEnv(TokenEnvVar);
+            if (value == null || value.Length != 64)
+            {
+                return false;
+            }
+
+            foreach (var c in value)
+            {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                {
+                    return false;
+                }
+            }
+
+            token = value;
+            return true;
+        }
+
+        /// <summary>
+        /// True only for exactly <c>"Bearer " + token</c>: case-sensitive scheme, exactly one space, no padding
+        /// (stricter than RFC 7235 on purpose - the bridge sends exactly this). The length check compares against a
+        /// public constant, and the value comparison is <see cref="CryptographicOperations.FixedTimeEquals"/>.
+        /// </summary>
+        public static bool BearerMatches(string? headerValue, byte[] expected)
+        {
+            if (headerValue == null || expected == null || expected.Length == 0)
+            {
+                return false;
+            }
+
+            if (headerValue.Length != BearerPrefix.Length + expected.Length ||
+                !headerValue.StartsWith(BearerPrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var candidate = Encoding.UTF8.GetBytes(headerValue.Substring(BearerPrefix.Length));
+            if (candidate.Length != expected.Length)
+            {
+                return false;
+            }
+
+            return CryptographicOperations.FixedTimeEquals(candidate, expected);
+        }
+
+        /// <summary>
+        /// Composes the web application. <paramref name="bearerToken"/> is the session token every request except
+        /// <c>GET /healthz</c> must present as <c>Authorization: Bearer &lt;token&gt;</c>; null (or anything that is not
+        /// 64 lower-case hex) means "refuse everything", <c>/healthz</c> included. <paramref name="portOverride"/>
+        /// (0 for "any free loopback port") lets a test bind without racing the configured port.
+        /// </summary>
+        public static WebApplication Build(ServeOptions options, CliToolRunner runner, ResourcePaths paths, string? bearerToken, int? portOverride = null)
+        {
+            // Captured ONLY by the Bearer middleware's closure below: never registered in DI, never put in
+            // IConfiguration, never passed to a logger.
+            var expected = bearerToken != null && TryReadToken(_ => bearerToken, out var validToken)
+                ? Encoding.ASCII.GetBytes(validToken)
+                : null;
+
             var port = portOverride ?? options.Port;
 
             var builder = WebApplication.CreateBuilder(new string[0]);
@@ -127,6 +207,32 @@ namespace RvtDevHarness.Mcp
                 await next(context);
             });
 
+            // Bearer (WP-1.3c): after the Host/Origin refusals (a browser page or a rebinding attempt is refused
+            // whatever it sends) and BEFORE the Content-Type check, routing and any body read, so an
+            // unauthenticated caller learns nothing about routes. The one exempt route is an exact GET /healthz
+            // (the shim launcher's header-less liveness probe; its body is only {"ok":true}), and only when a
+            // token is configured. The 401 body is a constant and never echoes the supplied value.
+            app.Use(async (context, next) =>
+            {
+                if (expected != null &&
+                    HttpMethods.IsGet(context.Request.Method) &&
+                    string.Equals(context.Request.Path.Value, "/healthz", StringComparison.OrdinalIgnoreCase))
+                {
+                    await next(context);
+                    return;
+                }
+
+                if (expected == null || !BearerMatches(context.Request.Headers["Authorization"].ToString(), expected))
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    context.Response.Headers["WWW-Authenticate"] = "Bearer";
+                    await context.Response.WriteAsync(UnauthorizedBody);
+                    return;
+                }
+
+                await next(context);
+            });
+
             // POST /mcp must be JSON: reject anything else with 415 before it reaches the MCP handler.
             // Segment-prefix match, not path equality: routing also sends /mcp/ and /MCP/ to MapMcp("/mcp"),
             // and the SDK's own check accepts any +json media type, so an equality test is bypassable.
@@ -165,9 +271,16 @@ namespace RvtDevHarness.Mcp
         {
             try
             {
+                // No token, no server: never fall back to unauthenticated. The value is never echoed.
+                if (!TryReadToken(Environment.GetEnvironmentVariable, out var token))
+                {
+                    Console.Error.WriteLine("rvtharness MCP server refuses to start: RVTHARNESS_TOKEN is missing or is not 64 lower-case hex characters (the ribbon launcher sets it).");
+                    return ExitCodes.UsageOrConfig;
+                }
+
                 var runner = new CliToolRunner(CliToolRunner.CreateProductionEnvironment, options.Repo, McpAuditLog.CreateDefault());
                 var paths = ResourcePaths.CreateDefault(options.Repo);
-                var app = Build(options, runner, paths);
+                var app = Build(options, runner, paths, token);
                 app.Run();
                 return 0;
             }

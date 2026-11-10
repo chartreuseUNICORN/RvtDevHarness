@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -41,6 +42,9 @@ namespace RvtDevHarness.Tests.Unit
 
         /// <summary>The pid the fake locator reports; no real process is ever touched.</summary>
         private const int FakeRevitPid = 4242;
+
+        /// <summary>A fake session token (WP-1.3c): the serve host requires it, the bridge reads it from the token file.</summary>
+        private const string Token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
         private string _tempDir = string.Empty;
         private string _serveRepo = string.Empty;
@@ -125,12 +129,22 @@ namespace RvtDevHarness.Tests.Unit
             var paths = new ResourcePaths(_serveRepo, _serveRepo);
 
             _app = ServeHost.Build(
-                new ServeOptions { Port = 0, RevitPid = 0, Repo = _serveRepo }, runner, paths, portOverride: 0);
+                new ServeOptions { Port = 0, RevitPid = 0, Repo = _serveRepo }, runner, paths, Token, portOverride: 0);
             await _app.StartAsync();
 
             var addresses = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
-            return new Uri(addresses!.Addresses.First()).Port;
+            var port = new Uri(addresses!.Addresses.First()).Port;
+
+            // What the shim publishes for a live session: the stamp advertising the MCP port (the bridge resolves
+            // the pid from it) and the owner-only token file beside it. Both land in _tempDir (BaseDirOverride).
+            new SessionStamp { Pid = FakeRevitPid, McpPort = port }.Save();
+            WriteTokenFile(Token);
+            return port;
         }
+
+        private static void WriteTokenFile(string token) =>
+            File.WriteAllText(
+                Path.Combine(SessionStamp.SessionDir, SessionToken.FileNameFor(FakeRevitPid)), token, new UTF8Encoding(false));
 
         private async Task StopHostAsync()
         {
@@ -150,7 +164,7 @@ namespace RvtDevHarness.Tests.Unit
         {
             return new BridgeCore(
                 _locator,
-                McpClientUpstream.ConnectAsync,
+                (port, ct) => McpClientUpstream.ConnectAsync(port, new FakeProcessLister { Pids = { FakeRevitPid } }, ct),
                 new StaticCatalog(),
                 _bridgeRepo,
                 _ => { },
@@ -281,6 +295,41 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(
                 ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo, _serveRepo }),
                 "The reconnected call must reach the harness with the server's own repo; the bridge cannot steer it.");
+        }
+
+        [Test]
+        public async Task CallTool_Unauthorized_ThenTokenFileFixed_NextCallSucceeds()
+        {
+            PointAt(await StartHostAsync());
+
+            // A well-formed token that is NOT the server's: the server answers 401 and nothing executes.
+            const string otherToken = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+            WriteTokenFile(otherToken);
+            await using var bridge = BuildBridge();
+
+            var rejected = await bridge.CallToolAsync("harness_status", null);
+
+            Assert.That(rejected.IsError, Is.True);
+            Assert.That(TextOf(rejected), Does.Contain("not active"));
+            Assert.That(TextOf(rejected), Does.Not.Contain(Token).IgnoreCase);
+            Assert.That(TextOf(rejected), Does.Not.Contain(otherToken).IgnoreCase);
+            Assert.That(ObservedRepos(), Is.Empty, "An unauthenticated call must never reach the harness.");
+
+            // The token file is fixed: the bridge re-reads it on the next connect, with no bridge restart.
+            WriteTokenFile(Token);
+
+            var relayed = await bridge.CallToolAsync("harness_status", null);
+
+            Assert.That(relayed.StructuredContent, Is.Not.Null, TextOf(relayed));
+            Assert.That(
+                relayed.StructuredContent!.Value.GetProperty("exitCode").GetInt32(),
+                Is.EqualTo(ExitCodes.NoRevit),
+                "the relay reached the harness (exit 2 is the no-Revit answer, not a bridge error)");
+            Assert.That(TextOf(relayed), Does.Not.Contain("not active"));
+            Assert.That(ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo }));
+
+            var tools = await bridge.ListToolsAsync();
+            Assert.That(tools.Tools.Count, Is.EqualTo(11));
         }
     }
 }

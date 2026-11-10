@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using RvtDevHarness.Cli;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Mcp
 {
@@ -25,9 +30,17 @@ namespace RvtDevHarness.Mcp
 
         private readonly McpClient _client;
 
-        private McpClientUpstream(McpClient client)
+        /// <summary>
+        /// Disposed after <see cref="_client"/>: <see cref="McpClient"/> disposes only the session it opened, never the
+        /// <see cref="HttpClientTransport"/> (SDK v2.2.0 <c>McpClientImpl.DisposeAsync</c>), and the transport owns the
+        /// <see cref="HttpClient"/> built in <see cref="ConnectAsync(int, IProcessLister, CancellationToken)"/>.
+        /// </summary>
+        private readonly HttpClientTransport _transport;
+
+        private McpClientUpstream(McpClient client, HttpClientTransport transport)
         {
             _client = client;
+            _transport = transport;
         }
 
         /// <summary>Builds the one endpoint this bridge is allowed to use. Throws on an out-of-range port.</summary>
@@ -47,16 +60,138 @@ namespace RvtDevHarness.Mcp
             }.Uri;
         }
 
-        /// <summary>Factory matching the <c>Func&lt;int, CancellationToken, Task&lt;IUpstream&gt;&gt;</c> seam.</summary>
-        public static async Task<IUpstream> ConnectAsync(int port, CancellationToken cancellationToken)
+        /// <summary>
+        /// The session token to send to the MCP server on <paramref name="port"/> (WP-1.3c): the ONE live Revit whose
+        /// session stamp advertises that MCP port names the pid, and that pid's owner-only token file is read with
+        /// the strict 1.3a reader. File only: <c>RVTHARNESS_TOKEN</c> in this process's environment is deliberately
+        /// NOT consulted (a stray value in the MCP client's environment could belong to another Revit). Read on every
+        /// call, never cached. Throws <see cref="InvalidOperationException"/> when no token can be used; no message
+        /// ever contains the token or file content.
+        /// </summary>
+        public static string ResolveBearerToken(int port, IProcessLister lister)
         {
-            var transport = new HttpClientTransport(new HttpClientTransportOptions
+            if (lister == null)
             {
-                Endpoint = EndpointFor(port),
-            });
+                throw new ArgumentNullException(nameof(lister));
+            }
 
-            var client = await McpClient.CreateAsync(transport, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return new McpClientUpstream(client);
+            if (port < 1 || port > 65535)
+            {
+                // A stamp's McpPort is 0 while the server is off; port 0 must never select a session.
+                throw new ArgumentOutOfRangeException(nameof(port), port, "MCP port must be in 1..65535.");
+            }
+
+            var live = lister.GetRevitPids();
+
+            List<SessionStamp> stamps;
+            try
+            {
+                stamps = SessionStamp.ListAll().ToList();
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException("could not read the session stamps (" + ex.GetType().Name + ")");
+            }
+
+            var pids = stamps
+                .Where(s => s.McpPort == port && s.Pid > 0 && live.Contains(s.Pid))
+                .Select(s => s.Pid)
+                .Distinct()
+                .ToList();
+
+            if (pids.Count != 1)
+            {
+                throw new InvalidOperationException(
+                    "no unique live Revit session advertises MCP port " + port.ToString(CultureInfo.InvariantCulture) +
+                    " (found " + pids.Count.ToString(CultureInfo.InvariantCulture) + ")");
+            }
+
+            var pid = pids[0];
+            var lookup = SessionToken.Resolve(pid, SessionStamp.SessionDir, _ => null);
+            if (lookup.Token == null)
+            {
+                throw new InvalidOperationException(
+                    "no usable session token for Revit pid " + pid.ToString(CultureInfo.InvariantCulture) + ": " +
+                    (lookup.Problem ?? "unknown") +
+                    ". The MCP server cannot be reached without it; restart Revit if the token file is missing.");
+            }
+
+            return lookup.Token;
+        }
+
+        /// <summary>Factory matching the <c>Func&lt;int, CancellationToken, Task&lt;IUpstream&gt;&gt;</c> seam (the real process lister).</summary>
+        public static Task<IUpstream> ConnectAsync(int port, CancellationToken cancellationToken) =>
+            ConnectAsync(port, new ProcessLister(), cancellationToken);
+
+        /// <summary>
+        /// Connects with <c>Authorization: Bearer &lt;token&gt;</c> on every request the transport makes (POST, the
+        /// GET SSE stream, the DELETE on dispose; SDK <c>HttpClientTransportOptions.AdditionalHeaders</c>). The token is
+        /// resolved FIRST, so with no usable token nothing is sent. The <see cref="HttpClient"/> is built over
+        /// <see cref="HttpTransport.CreateHandler"/>: no proxy (the Bearer must never reach an environment proxy) and
+        /// no redirects (a 3xx must never re-send it elsewhere). <c>OAuth</c> is left unset on purpose: when set, a
+        /// 401 starts an interactive OAuth flow.
+        /// </summary>
+        public static async Task<IUpstream> ConnectAsync(int port, IProcessLister lister, CancellationToken cancellationToken)
+        {
+            var endpoint = EndpointFor(port);
+            var token = ResolveBearerToken(port, lister);
+
+            var transport = new HttpClientTransport(
+                new HttpClientTransportOptions
+                {
+                    Endpoint = endpoint,
+                    AdditionalHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["Authorization"] = "Bearer " + token,
+                    },
+                },
+                new HttpClient(HttpTransport.CreateHandler(), disposeHandler: true),
+                loggerFactory: null,
+                ownsHttpClient: true);
+
+            McpClient client;
+            try
+            {
+                client = await McpClient.CreateAsync(transport, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await transport.DisposeAsync().ConfigureAwait(false);
+
+                // A server (or a same-user squatter on the port) can put the Bearer it was sent into its error body,
+                // and the SDK quotes that body in the exception message, which BridgeCore logs and returns to the MCP
+                // client. Scrub it (WP-1.3a carry-forward: reuse PipeClient.Redact).
+                if (!(ex is OperationCanceledException) && MentionsToken(ex, token))
+                {
+                    throw Scrubbed(ex, token);
+                }
+
+                throw;
+            }
+
+            return new McpClientUpstream(client, transport);
+        }
+
+        private static bool MentionsToken(Exception ex, string token)
+        {
+            for (Exception? e = ex; e != null; e = e.InnerException)
+            {
+                if (e.Message.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>A replacement with the token redacted from the top-level message and NO inner exception (it carried the token).</summary>
+        private static Exception Scrubbed(Exception ex, string token)
+        {
+            var message = PipeClient.Redact(ex.Message, token);
+            return ex is HttpRequestException http
+                ? new HttpRequestException(message, null, http.StatusCode)
+                : new InvalidOperationException(ex.GetType().Name + ": " + message);
         }
 
         public async Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
@@ -97,6 +232,16 @@ namespace RvtDevHarness.Mcp
             return await _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
-        public ValueTask DisposeAsync() => _client.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await _client.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await _transport.DisposeAsync().ConfigureAwait(false);
+            }
+        }
     }
 }

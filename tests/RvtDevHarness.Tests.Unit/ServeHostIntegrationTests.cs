@@ -37,6 +37,9 @@ namespace RvtDevHarness.Tests.Unit
         private string? _originalBaseDirOverride;
         private int _port;
 
+        /// <summary>A fake session token (WP-1.3c): every MCP request except GET /healthz must carry it as a Bearer.</summary>
+        private const string Token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
         [OneTimeSetUp]
         public async Task OneTimeSetUp()
         {
@@ -66,7 +69,7 @@ namespace RvtDevHarness.Tests.Unit
 
             var paths = new ResourcePaths(_tempDir, _tempDir);
 
-            _app = ServeHost.Build(new ServeOptions { Port = 0, RevitPid = 0, Repo = _tempDir }, runner, paths, portOverride: 0);
+            _app = ServeHost.Build(new ServeOptions { Port = 0, RevitPid = 0, Repo = _tempDir }, runner, paths, Token, portOverride: 0);
             await _app.StartAsync();
             _port = BoundPort(_app);
         }
@@ -99,6 +102,7 @@ namespace RvtDevHarness.Tests.Unit
             return McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions
             {
                 Endpoint = new Uri($"http://127.0.0.1:{_port}/mcp"),
+                AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = "Bearer " + Token },
             }));
         }
 
@@ -242,6 +246,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task PostMcp_WithTextPlainContentType_IsUnsupportedMediaType()
         {
             using var http = new HttpClient();
+            http.DefaultRequestHeaders.Add("Authorization", "Bearer " + Token);
             using var content = new StringContent("not json", Encoding.UTF8, "text/plain");
 
             var response = await http.PostAsync($"http://127.0.0.1:{_port}/mcp", content);
@@ -253,6 +258,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task PostMcp_WithJsonContentTypeAndCharset_IsNotRejectedForMediaType()
         {
             using var http = new HttpClient();
+            http.DefaultRequestHeaders.Add("Authorization", "Bearer " + Token);
             // StringContent(..., Encoding.UTF8, "application/json") produces
             // "Content-Type: application/json; charset=utf-8".
             using var content = new StringContent(
@@ -286,6 +292,7 @@ namespace RvtDevHarness.Tests.Unit
                 };
                 request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
                 request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+                request.Headers.Add("Authorization", "Bearer " + Token);
                 return request;
             }
 
@@ -337,6 +344,7 @@ namespace RvtDevHarness.Tests.Unit
             };
             request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
             request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+            request.Headers.Add("Authorization", "Bearer " + Token);
             return request;
         }
 
