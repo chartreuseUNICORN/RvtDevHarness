@@ -1,0 +1,51 @@
+# Audit WP-1.3b - exit codes 10/11 in MCP results, server instructions, CLI usage, docs; dogfood ping sends the token [mech]
+
+VERDICT: PASS
+
+No blocker or major. 1 minor, 6 notes. All ten files (the nine in the spec table plus the Amendment A1 csproj line) carry exactly the prescribed edits, and nothing else changed in them. `ExitNameFor` maps 10 -> `Unauthorized` and 11 -> `PyHostUnavailable`. 0-9 are unchanged (no deleted switch arm) and 42 stays `Unknown`, pinned by the existing test. The tool tail, server instructions, CLI usage and three docs all name 10, and 11 where the spec asks. The exit-8 "ask the human to open the gate" text is intact in `ServeHost` and `HarnessTools`. No doc gives any way to open the gate, lift the guard, or get the token other than the owner-only file or env var. The docs contain no real token, pid, user name or absolute profile path (grep of added doc lines for 64-hex, `C:\Users`, the user name and the live pid: no hit). The SKILL.md frontmatter is byte-identical: no hunk in lines 1-6. The minor finding (F1) is in the spec-prescribed SKILL.md status list. It now says 400 means "bad Host" only, but the shim also returns 400 for malformed, non-object and too-new-version bodies, and 500 on handler failure.
+
+## Snapshot identity
+
+All 10 WP-1.3b files in `$env:TEMP\wp18a-audit-tree` equal the staged blobs (LF-normalised text equal and `git hash-object` == `git rev-parse :<path>`): HarnessToolResult.cs 13952bb171, HarnessTools.cs 73eea1a4c9, ServeHost.cs 187aa17cd2, Program.cs 7873b82960, CliToolRunnerTests.cs fb8ba118f5, DogfoodTests.cs 126c3e0032, Tests.Revit.csproj 5952a8baec, SKILL.md 51e6e892d6, templates/README.md 5588166b78, README.md a0be14b3cc.
+
+## Findings
+
+| id | sev | file:line | what | evidence / failure scenario | suggested fix |
+|---|---|---|---|---|---|
+| F1 | minor | .claude/skills/rvtharness/SKILL.md:306-309 | The new status-code list ("200 normal protocol errors, 401 ..., 400 bad Host ..., 403 any Origin header, 404 ..., 413 ..., 415 ...") drops two things the replaced text and the code have. 400 is also returned for a malformed body, a non-run payload, a non-object body and `"v"` > 2 (code `version`). 500 is returned when the shim fails to handle a request. An agent reading the skill would treat a 400 as a Host problem and look in the wrong place. The text was prescribed verbatim by spec 5.7.2, so this is a spec defect carried faithfully. | `src/RvtDevHarness.Shim/HttpServer.cs:326` (`"malformed request: " + ex.Message`), `:339` (expected run/query/eval), `:354` (`ErrorCodes.Version`), `:371` (expected a JSON object), `:284` and `:391` (500). `HttpServer.cs:40-41` doc comment: "400 malformed/version/Host". | Change the bullet to "400 bad Host, malformed body, or a request `v` newer than the shim; ... 500 the shim failed to handle the request". Fold this into WP-1.3c, which edits the same section. |
+| F2 | note | SKILL.md:298-301 | The other HTTP-section claims hold against the code. Header name `X-RvtHarness-Token` (`SessionSecret.cs:35`). File `sessions\<pid>.token` beside the stamp (`SessionSecret.PathFor`, `:115`), owner-only protected DACL (`:152-155`), exactly 64 lower-case hex bytes, no newline or BOM (`:119-121`). Lookup order: file first, then `RVTHARNESS_TOKEN` (`Cli/SessionToken.cs:113-134`, env only when the file is absent or bad). Minimal ping `{"ok":true,"v":2}` (`HttpRouting.MinimalPingBody`). 403 for any Origin, 401 `unauthorized` before route resolution, 415 non-JSON (`HttpRouting.Evaluate`:179-210). `unauthorized` is `ErrorCodes.Unauthorized` (`Messages.cs:92`). The "v1 CLI shows this as exit 1" claim is true: HEAD `PipeClient.MapErrorExitCode` had no `unauthorized` arm, and its `default:` returns `ExitCodes.Failure`. | Code reads cited. | None. |
+| F3 | note (spec quality) | spec section 7 step 6 | `dotnet run ... -- skill` cannot do what the step says. The CLI answers `Usage: rvtharness skill show\|install <sourceFile> [--path P]` with exit 7, and `skill show` prints the INSTALLED user-level copy, not the repo file. I verified the frontmatter instead with `Get-Content -TotalCount 6` (lines 1-4 `---`, `name: rvtharness`, one-line `description: ...`, `---`) and the diff hunks (`@@ -290,0 +291,2`, `@@ -294,3 +296,9`, `@@ -298,3 +306,4`, none in 1-6). | Snapshot CLI run: `skill exit=7`, usage line above. | The spec template should prescribe the `Get-Content` + hunk check, not `skill`. |
+| F4 | note | templates/README.md:290-292; README.md:91-93 | The tables differ on purpose (the spec prescribed it): the templates table gains 8, 9, 10 but no 11, while README gains 9, 10, 11. Neither lists 11 in troubleshooting. Since 11 is "not produced until the pyRevit bridge ships", the gap is harmless. | Diff. | Add row 11 to templates when the bridge lands. |
+| F5 | note | tests/RvtDevHarness.Tests.Revit/DogfoodTests.cs:158-171; Tests.Revit.csproj:76 | Dogfood review. Only `GET /ping` is sent. The token is read only from `PathFor(SessionStamp.SessionDir, pid)` for THIS process's pid, never listed, never written. No assertion message includes `token`; the existing messages print the response body, which for a full or minimal ping holds no token. `File.ReadAllText(path, Encoding.ASCII)` can neither add bytes nor keep a BOM (BOM detection is on by default and the server writes none). A trailing CR/LF would be kept, but `WebHeaderCollection` rejects CR/LF in a value with `ArgumentException`, which fails loudly, not leakily (reasoned, not run). The csproj change is exactly one `<Compile Include=...SessionSecret.cs Link=...>` line. The shim assembly stays unreferenced, so there is no CS0436 duplicate. `SessionSecret.cs` needs only BCL `System.Security.AccessControl`/`Principal`, and Tests.Revit builds with 0 warnings. Side effect: the internal `Reveal`/`Publish`/`Generate` are now compiled into the test assembly. They are unused there, and the "only caller in src" invariant is unaffected. | Build tail below. `Select-String` over DogfoodTests: `token` appears only on lines 158-171. | None. H1 proves the header round-trip on net48 (spec UNVERIFIED item). |
+| F6 | note (pre-existing) | src/RvtDevHarness.Mcp/ServeHost.cs:37-40; HarnessTools.cs:36-42 | The instruction and tail lists are still not exhaustive: `ServeHost` omits 1, 4 and 6; the tool tail omits 1 and 4. Unchanged by this WP. The new 10 text tells the agent to ask the human and never to fetch the token. | Diff. | None. Optionally make both lists exhaustive in WP-1.3c. |
+| F7 | note | src/RvtDevHarness.Mcp/*.cs | No token handling in the Mcp sources (spec step 5): `Select-String 'RVTHARNESS_TOKEN\|X-RvtHarness\|\.Token\b'` -> no output. `'10 unauthorized'` -> `HarnessTools.cs:27`, `HarnessTools.cs:40`, `ServeHost.cs:39`. | Grep output. | None (WP-1.3c will add Bearer here). |
+
+## Conformance (spec sections 4, 5, 9 + Amendment A1)
+
+- Scope: `git diff --cached --stat` over the 10 paths -> `10 files changed, 70 insertions(+), 10 deletions(-)`. No other Mcp file, no Protocol or shim file, no `CliToolRunner.cs`/`McpAuditLog.cs`/`TestFakes.cs`/unit csproj.
+- 5.1: two arms in the file's spelling, doc "0-11". 5.2: class doc and `ExitCodeTail` text verbatim. 5.3: only `ServerInstructions` lines 38-40 changed; `Build`/auth/routes untouched. 5.4: two usage lines in the one-space form (per A1). Snapshot CLI with no args prints `  10 unauthorized (the shim rejected the session token - update the CLI and the shim together: install-shim with Revit closed, restart Revit)` and `  11 no Python host registered with the shim`, exit 7. 5.5: the token read and header set at the prescribed anchors, plus the comment line. 5.6: three tests in the prescribed shape. 5.7: SKILL rows 10/11 and the HTTP section as prescribed, including "Agents must not read or print the token file"; templates rows 8/9/10 plus the exit-10 troubleshooting row; README rows 9/10/11.
+
+## Reproduced verification (snapshot, sequential, `--no-incremental`)
+
+| command | tail |
+|---|---|
+| Mcp `-c Debug` | `Build succeeded. 0 Warning(s) 0 Error(s)` |
+| Cli | `Build succeeded. 0 Warning(s) 0 Error(s)` |
+| Shim `Debug R24` / `Debug R25` (`-p:SkipAddinDeploy=true`) | `Build succeeded. 0 Warning(s) 0 Error(s)` (both) |
+| Core `Debug R24` / `Debug R25` | `Build succeeded. 0 Warning(s) 0 Error(s)` (both) |
+| Tests.Revit `-c "Debug R24"` (build only) | `Build succeeded. 0 Warning(s) 0 Error(s)` |
+| `run-unit-tests.ps1 -filter "FullyQualifiedName~CliToolRunnerTests"` | `Passed!  - Failed:     0, Passed:    27, Skipped:     0, Total:    27` (HEAD attribute count 24; +3) |
+| `run-unit-tests.ps1` (full) | `Passed!  - Failed:     0, Passed:  1673, Skipped:     1, Total:  1674, Duration: 1 m 2 s - RvtDevHarness.Tests.Unit.dll (net8.0)` |
+
+Red proof: in a probe copy, I deleted both new `ExitNameFor` arms and changed `11 no Python host)` in `ServerInstructions`. The filtered run gave `Failed!  - Failed:     3, Passed:    24, Total:    27`, failing `ServerInstructions_NameExitCodes10And11`, `ToCallToolResult_WithPyHostUnavailableExitCode_MapsExitName` and `ToCallToolResult_WithUnauthorizedExitCode_MapsExitNameToUnauthorized`. Files restored (hash-checked).
+
+## Carry-forward
+
+- WP-1.3c: fix F1's status list in the same SKILL.md section it will touch for Bearer. When `serve` gains Bearer, keep the exit-10 text truthful for the MCP-HTTP 401 too, or give it a distinct message. Re-run the Mcp token grep with its new expected hits.
+- H1 (human, live Revit 2024): run `ShimCoexistence_HttpPingReachable` via ricaun -> passes with the token (this proves `HttpWebRequest.Headers[...]` on net48). MCP `harness_status` + one `revit_query` -> exit 0. Then force a mismatch (rename the token file): `exitCode 10`, `exitName "Unauthorized"`, lockstep text. The token must be absent from the tool result and from the `mcp-*.ndjson` ledger (excluding `argsHash`).
+
+## Spec quality notes
+
+- 5.7.2's status list is incomplete (F1). Spec authors should derive status lists from `HttpServer.cs`'s `Respond(ctx, N` sites, not from `HttpRouting.Evaluate` alone.
+- Step 6's `skill` command does not exist in that form (F3).
+- 5.5 claimed Tests.Revit already sees `SessionSecret`. A1 corrected this. The csproj comment block at :42 ("NEVER referenced: link-compiled") was the clue.
