@@ -292,10 +292,23 @@ namespace RvtDevHarness.Tests.Unit
         /// <summary>Every sink handed to <see cref="SubscribeAppEvents"/>, in order.</summary>
         public List<IHarnessAppEventSink> Subscribed { get; } = new List<IHarnessAppEventSink>();
 
+        /// <summary>Every registration <see cref="SubscribeAppEvents"/> returned, in order.</summary>
+        public List<CountingRegistration> Registrations { get; } = new List<CountingRegistration>();
+
+        /// <summary>When set, <see cref="SubscribeAppEvents"/> throws it (defence-in-depth tests).</summary>
+        public Exception? SubscribeThrows { get; set; }
+
         public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink)
         {
+            if (SubscribeThrows != null)
+            {
+                throw SubscribeThrows;
+            }
+
             Subscribed.Add(sink);
-            return new NoOpDisposable();
+            var registration = new CountingRegistration();
+            Registrations.Add(registration);
+            return registration;
         }
 
         /// <summary>What <see cref="InvokePython"/> returns; default is the "no Python host" error JSON.</summary>
@@ -317,10 +330,14 @@ namespace RvtDevHarness.Tests.Unit
 
         public PythonHostIdentity? PythonHost { get; set; }
 
-        private sealed class NoOpDisposable : IDisposable
+        /// <summary>A registration that counts its Dispose calls.</summary>
+        public sealed class CountingRegistration : IDisposable
         {
+            public int DisposeCalls { get; private set; }
+
             public void Dispose()
             {
+                DisposeCalls++;
             }
         }
     }

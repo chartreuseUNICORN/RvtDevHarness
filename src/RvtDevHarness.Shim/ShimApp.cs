@@ -330,6 +330,13 @@ namespace RvtDevHarness.Shim
                         ex);
                 }
 
+                // The app-event relay's Revit source (WP-1.6b). The core was autoloaded above and its sink is
+                // already registered in the relay; no event can fire before OnStartup returns, so attaching
+                // here loses nothing, and a failure costs only the relayed events (transports, gate and
+                // guard are unaffected).
+                try { AppEventRevitSource.Attach(application); }
+                catch (Exception ex) { ShimLog.Error("Failed to attach the app-event relay source; the harness core will receive NO Revit application events.", ex); }
+
                 TryBuildRibbon(application);
 
                 ShimLog.Info(
@@ -403,6 +410,10 @@ namespace RvtDevHarness.Shim
             {
                 ShimLog.Error("Failed to detach the preview staleness subscription.", ex);
             }
+
+            // The app-event relay's Revit source, before the core is stopped (below), so no Revit event
+            // reaches a core that is being shut down.
+            try { AppEventRevitSource.Detach(); } catch (Exception ex) { ShimLog.Error("Failed to detach the app-event relay source.", ex); }
 
             try
             {

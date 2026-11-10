@@ -870,5 +870,65 @@ namespace RvtDevHarness.Tests.Unit
             Assert.DoesNotThrow(() => sink.OnDocumentChanged(new object(), new object()));
             Assert.DoesNotThrow(() => sink.OnIdle(10));
         }
+
+        [Test]
+        public void HarnessCore_Start_SubscribesItsOwnSinkOnce()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = new HarnessCore();
+
+            core.Start(kernel);
+
+            Assert.That(kernel.Subscribed, Has.Count.EqualTo(1));
+            Assert.That(ReferenceEquals(kernel.Subscribed[0], core.AppEventSink), Is.True,
+                "Start must subscribe the core's own AppEventSink");
+        }
+
+        [Test]
+        public void HarnessCore_Stop_DisposesTheRegistration()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = new HarnessCore();
+            core.Start(kernel);
+
+            core.Stop();
+
+            Assert.That(kernel.Registrations, Has.Count.EqualTo(1));
+            Assert.That(kernel.Registrations[0].DisposeCalls, Is.EqualTo(1));
+
+            core.Stop();
+
+            Assert.That(kernel.Registrations[0].DisposeCalls, Is.EqualTo(1), "a second Stop must dispose nothing");
+        }
+
+        [Test]
+        public void HarnessCore_Start_SubscribeThrows_StillStarts()
+        {
+            var kernel = new FakeHarnessKernel { SubscribeThrows = new InvalidOperationException("subscribe boom") };
+            var core = new HarnessCore();
+
+            Assert.DoesNotThrow(() => core.Start(kernel));
+
+            var response = core.HandleRequest("core.status", "{}", null);
+            Assert.That(response, Is.InstanceOf<CoreResultResponse>(), "expected a routed core result, got: " + response.Encode());
+            Assert.That(response is ErrorResponse error && error.Code == ErrorCodes.NoCore, Is.False);
+            Assert.DoesNotThrow(() => core.Stop());
+        }
+
+        [Test]
+        public void HarnessCore_Restart_SubscribesAgain()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = new HarnessCore();
+
+            core.Start(kernel);
+            core.Stop();
+            core.Start(kernel);
+
+            Assert.That(kernel.Registrations, Has.Count.EqualTo(2));
+            Assert.That(kernel.Registrations[0].DisposeCalls, Is.EqualTo(1));
+            Assert.That(kernel.Registrations[1].DisposeCalls, Is.EqualTo(0), "the live registration must not be disposed");
+            Assert.That(ReferenceEquals(kernel.Subscribed[1], core.AppEventSink), Is.True);
+        }
     }
 }
