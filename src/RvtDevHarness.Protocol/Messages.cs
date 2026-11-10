@@ -441,15 +441,58 @@ namespace RvtDevHarness.Protocol
                 try
                 {
                     data = JsonCodec.Parse(Data);
+
+                    // The payload is re-encoded inside the envelope, one level deeper, and the receiver's
+                    // Parse refuses nesting beyond MaxDepth: a payload that fits only on its own would
+                    // produce a frame the peer cannot read.
+                    if (DepthOf(data) > JsonCodec.MaxDepth - 1)
+                    {
+                        throw new FormatException("data nested too deeply");
+                    }
+
+                    // Surfaces what Parse lets through but Serialize refuses (net8 parses 1e999 to
+                    // Infinity) here, inside the try, instead of later in Encode. Result discarded.
+                    JsonCodec.Serialize(data);
                 }
-                catch (FormatException)
+                catch (Exception ex) when (ex is FormatException || ex is OverflowException)
                 {
                     // Encode must never throw on a bad payload: report the failure on the wire instead.
+                    // (net48's double.Parse throws OverflowException for out-of-range numbers.)
                     obj["ok"] = false;
                     data = null;
                 }
             }
             obj["data"] = data;
+        }
+
+        /// <summary>Nesting depth of a parsed JSON value: scalars 0, an empty container 1. Bounded by Parse's MaxDepth.</summary>
+        private static int DepthOf(object? v)
+        {
+            if (v is string)
+            {
+                return 0;
+            }
+
+            var max = 0;
+            if (v is IDictionary<string, object?> dict)
+            {
+                foreach (var child in dict.Values)
+                {
+                    max = Math.Max(max, DepthOf(child));
+                }
+                return 1 + max;
+            }
+
+            if (v is System.Collections.IEnumerable items)
+            {
+                foreach (var item in items)
+                {
+                    max = Math.Max(max, DepthOf(item));
+                }
+                return 1 + max;
+            }
+
+            return 0;
         }
 
         internal static CoreResultResponse FromRaw(Dictionary<string, object?> raw)

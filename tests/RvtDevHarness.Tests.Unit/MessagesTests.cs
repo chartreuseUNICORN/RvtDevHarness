@@ -657,6 +657,27 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void PipeRequest_PreviewRequest_RunIdAndToken_RoundTrip()
+        {
+            var request = new PreviewRequest
+            {
+                Id = "req-44p",
+                AssemblyPath = "a.dll",
+                FullClassName = "T",
+                Label = "north",
+                RunId = "r-10",
+                Token = "tok-preview",
+            };
+
+            var parsed = PipeRequest.Parse(request.Encode());
+
+            Assert.That(parsed, Is.InstanceOf<PreviewRequest>());
+            Assert.That(parsed.RunId, Is.EqualTo("r-10"));
+            Assert.That(parsed.Token, Is.EqualTo("tok-preview"));
+            Assert.That(parsed.Id, Is.EqualTo("req-44p"));
+        }
+
+        [Test]
         public void PipeRequest_Defaults_VIsTwo_ContractIsThree()
         {
             Assert.That(new PipeRequest().V, Is.EqualTo(2));
@@ -775,17 +796,57 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void CoreResultResponse_InvalidDataJson_EncodesOkFalseAndNullData_DoesNotThrow()
         {
-            foreach (var data in new[] { "{not json", "{\"a\":1} trailing", new string('[', JsonCodec.MaxDepth + 2) })
+            foreach (var data in new[]
+            {
+                "{not json",
+                "{\"a\":1} trailing",
+                new string('[', JsonCodec.MaxDepth + 2),
+                "1e999",
+                "-1e999",
+                new string('9', 400),
+                new string('[', 64) + new string(']', 64),
+            })
             {
                 var response = new CoreResultResponse { Id = "req-52", Op = "core.x", Ok = true, Data = data };
+                var label = "input [" + data.Substring(0, Math.Min(40, data.Length)) + "]";
 
                 string json = string.Empty;
-                Assert.DoesNotThrow(() => json = response.Encode());
+                Assert.DoesNotThrow(() => json = response.Encode(), label);
 
                 var raw = (Dictionary<string, object?>)JsonCodec.Parse(json)!;
-                Assert.That(raw["ok"], Is.EqualTo(false));
-                Assert.That(raw["data"], Is.Null);
+                Assert.That(raw["ok"], Is.EqualTo(false), label);
+                Assert.That(raw["data"], Is.Null, label);
             }
+        }
+
+        [Test]
+        public void CoreResultResponse_HundredThousandOpenBrackets_EncodesOkFalse_DoesNotThrow()
+        {
+            var response = new CoreResultResponse { Id = "req-52b", Op = "core.x", Ok = true, Data = new string('[', 100000) };
+
+            string json = string.Empty;
+            Assert.DoesNotThrow(() => json = response.Encode());
+
+            var raw = (Dictionary<string, object?>)JsonCodec.Parse(json)!;
+            Assert.That(raw["ok"], Is.EqualTo(false));
+            Assert.That(raw["data"], Is.Null);
+        }
+
+        [Test]
+        public void CoreResultResponse_Depth63_Data_EncodesOkTrue_AndRoundTripsThroughParse()
+        {
+            var data = new string('[', 63) + new string(']', 63);
+            var json = new CoreResultResponse { Id = "req-53", Op = "core.x", Ok = true, Data = data }.Encode();
+
+            var raw = (Dictionary<string, object?>)JsonCodec.Parse(json)!;
+            Assert.That(raw["ok"], Is.EqualTo(true));
+            Assert.That(raw["data"], Is.Not.Null);
+            Assert.DoesNotThrow(() => PipeResponse.Parse(json), "the receiver must be able to parse the frame");
+
+            var big = new CoreResultResponse { Id = "req-54", Op = "core.x", Ok = true, Data = "1.5e300" }.Encode();
+            var bigRaw = (Dictionary<string, object?>)JsonCodec.Parse(big)!;
+            Assert.That(bigRaw["ok"], Is.EqualTo(true));
+            Assert.That(bigRaw["data"], Is.EqualTo(1.5e300));
         }
 
         [Test]

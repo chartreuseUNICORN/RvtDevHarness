@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Core
@@ -17,6 +18,10 @@ namespace RvtDevHarness.Core
     /// [RvtDevHarness.HarnessPreview] marker on the loaded TYPE inside the kernel, which refuses a marked
     /// type on the ordinary run/query/eval path and an unmarked one on the preview path.
     ///
+    /// "core.*" ops are looked up in a Core-owned registry by exact ordinal name; the op remains a label,
+    /// not a permission. A registered handler is Core code compiled into this assembly and none takes a
+    /// type name or assembly path from the request.
+    ///
     /// <see cref="Route"/> never throws. A core that let an exception escape onto a transport thread would
     /// leave the client with a dropped connection instead of an error response.
     /// </summary>
@@ -25,10 +30,31 @@ namespace RvtDevHarness.Core
         private readonly IHarnessKernel _kernel;
         private readonly CoreStatus _status;
 
+        // "core.<name>" handlers, looked up by exact ordinal name (the part after Ops.CorePrefix). They run
+        // on the TRANSPORT thread, unbracketed, like HandleRequest/DescribeStatus (CLAUDE.md: core code runs
+        // unbracketed on transport threads). A handler that needs the Revit API must go through
+        // _kernel.Dispatch, as RunHandler does; none registered here does. A registered name must satisfy
+        // ^[a-z0-9.-]{1,64}$, not start with '.', contain no '..' and not be "reload" (the shim rejects every
+        // other shape before the Core sees it). Delegate = (fullOp, requestJson) -> response.
+        private readonly Dictionary<string, Func<string, string, PipeResponse>> _coreOps;
+
         internal CoreRouter(IHarnessKernel kernel, CoreStatus status)
         {
             _kernel = kernel ?? throw new ArgumentNullException(nameof(kernel));
             _status = status ?? throw new ArgumentNullException(nameof(status));
+            _coreOps = new Dictionary<string, Func<string, string, PipeResponse>>(StringComparer.Ordinal)
+            {
+                ["status"] = (op, requestJson) => StatusOp(op),
+            };
+        }
+
+        /// <summary>The registered "core.*" names (without the prefix); a test seam.</summary>
+        internal IReadOnlyCollection<string> CoreOpNames => _coreOps.Keys;
+
+        /// <summary>Read-only: serializes the core's own status counters. No Revit API, no kernel call, never reads the body.</summary>
+        private PipeResponse StatusOp(string op)
+        {
+            return new CoreResultResponse { Op = op, Ok = true, Data = JsonCodec.Serialize(_status.Describe()) };
         }
 
         internal PipeResponse Route(string op, string requestJson, Action? onQueued)
@@ -59,6 +85,22 @@ namespace RvtDevHarness.Core
                     string.Equals(opLabel, Ops.PreviewClear, StringComparison.Ordinal))
                 {
                     return PreviewHandler.Handle(_kernel, opLabel, requestJson, onQueued);
+                }
+
+                // "core.<name>": an exact, ordinal, case-sensitive registry lookup. An unregistered name
+                // (empty, upper-case, "reload", anything else) falls through to the unknown-op answer below.
+                // "core-reload" (hyphen) does not start with the prefix and is never a core op.
+                if (opLabel.StartsWith(Ops.CorePrefix, StringComparison.Ordinal))
+                {
+                    var name = opLabel.Substring(Ops.CorePrefix.Length);
+                    if (_coreOps.TryGetValue(name, out var handler))
+                    {
+                        return handler(opLabel, requestJson) ?? new ErrorResponse
+                        {
+                            Code = ErrorCodes.Exception,
+                            Message = "core op '" + name + "' produced no response",
+                        };
+                    }
                 }
 
                 return new ErrorResponse
