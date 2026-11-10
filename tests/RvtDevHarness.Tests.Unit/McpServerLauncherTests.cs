@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using NUnit.Framework;
 using RvtDevHarness.Protocol;
@@ -22,6 +23,9 @@ namespace RvtDevHarness.Tests.Unit
     {
         private const int RevitPid = 4242;
         private const string ExePath = @"C:\harness\mcp\RvtDevHarness.Mcp.exe";
+
+        /// <summary>A well-formed FAKE session token (64 lower-case hex); never a real secret.</summary>
+        private static readonly string Hex = new string('a', 64);
 
         private string _stampDir = string.Empty;
         private string? _originalBaseDirOverride;
@@ -314,13 +318,178 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_starts, Is.Empty);
         }
 
-        [Test]
-        public void Constructor_RejectsMissingSeams()
+        [TestCase("portIsFree")]
+        [TestCase("tokenSource")]
+        public void Constructor_RejectsMissingSeams(string missing)
         {
+            Func<int, bool>? portIsFree = missing == "portIsFree" ? null : (_ => true);
+            Func<string?>? tokenSource = missing == "tokenSource" ? null : (() => null);
+
             Assert.That(
                 () => new McpServerLauncher(
-                    Config(null), RevitPid, new SessionStamp { Pid = RevitPid }, null!, (_, __) => null, _ => true, _ => true, Log),
-                Throws.InstanceOf<ArgumentNullException>());
+                    Config(null), RevitPid, new SessionStamp { Pid = RevitPid }, portIsFree!, (_, __, ___) => null, _ => true, _ => true, Log,
+                    tokenSource!),
+                Throws.InstanceOf<ArgumentNullException>().With.Property("ParamName").EqualTo(missing));
+        }
+
+        // ---- WP-1.3c-i: the session token reaches the child only through its environment ----
+
+        [Test]
+        public void Start_PassesTheTokenToTheChildSeam_AndKeepsArgvClean()
+        {
+            var launcher = Build();
+
+            Assert.That(launcher.Start(), Is.True);
+            Assert.That(_starts, Has.Count.EqualTo(1));
+            Assert.That(_starts[0].Token, Is.EqualTo(Hex));
+            Assert.That(_starts[0].Arguments, Is.EqualTo("serve --port 51200 --pid 4242"));
+            Assert.That(_starts[0].Arguments, Does.Not.Contain(Hex));
+            Assert.That(_starts[0].ExePath, Does.Not.Contain(Hex));
+        }
+
+        [Test]
+        public void Start_NoSecret_FailsClosed()
+        {
+            var probed = 0;
+            var launcher = Build(portIsFree: _ => { probed++; return true; }, tokenSource: () => null);
+
+            Assert.That(launcher.Start(), Is.False);
+            Assert.That(_starts, Is.Empty, "nothing may be spawned without a session secret");
+            Assert.That(probed, Is.Zero, "no port may be probed without a session secret");
+            Assert.That(launcher.Status, Is.EqualTo(McpServerStatus.Stopped));
+            Assert.That(File.Exists(StampPath), Is.False, "no mcpPort may reach the stamp");
+            Assert.That(_messages, Has.Exactly(1).Contains("no session secret"));
+            Assert.That(_messages, Has.Count.EqualTo(1));
+        }
+
+        [TestCase("")]
+        [TestCase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]   // 63
+        [TestCase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")] // 65
+        [TestCase("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]  // 64 upper
+        [TestCase("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg")]  // 64 non-hex
+        [TestCase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")] // Hex + newline
+        [TestCase(" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")] // space + Hex
+        public void Start_MalformedToken_FailsClosed(string token)
+        {
+            var launcher = Build(tokenSource: () => token);
+
+            Assert.That(launcher.Start(), Is.False);
+            Assert.That(_starts, Is.Empty);
+            Assert.That(File.Exists(StampPath), Is.False);
+        }
+
+        [Test]
+        public void Start_MalformedTokenRows_HaveTheIntendedShape()
+        {
+            // Guards the hand-typed [TestCase] literals above against a miscount.
+            Assert.That(Hex.Length, Is.EqualTo(64));
+            Assert.That(new string('a', 63), Is.EqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+            Assert.That(new string('a', 65), Is.EqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+            Assert.That(new string('A', 64), Is.EqualTo("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+            Assert.That(new string('g', 64), Is.EqualTo("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"));
+            Assert.That(Hex + "\n", Is.EqualTo("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
+            Assert.That(" " + Hex, Is.EqualTo(" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        }
+
+        [Test]
+        public void Start_TokenSourceThrows_FailsClosed()
+        {
+            var launcher = Build(tokenSource: () => throw new InvalidOperationException("boom"));
+
+            bool started = true;
+            Assert.That(() => started = launcher.Start(), Throws.Nothing);
+            Assert.That(started, Is.False);
+            Assert.That(_starts, Is.Empty);
+            Assert.That(_messages, Has.Exactly(1).Contains("reading the session secret threw"));
+        }
+
+        [Test]
+        public void Start_NeverLogsOrStampsTheToken()
+        {
+            // Success run.
+            var ok = Build();
+            Assert.That(ok.Start(), Is.True);
+            Assert.That(File.ReadAllText(StampPath), Does.Not.Contain(Hex));
+            ok.Stop();
+
+            // No-secret run.
+            Assert.That(Build(tokenSource: () => null).Start(), Is.False);
+
+            // Child-exits-immediately run (every attempt).
+            Assert.That(Build(startProcess: (_, __) => new FakeChild { HasExited = true, ExitCode = 3 }).Start(), Is.False);
+
+            Assert.That(_messages, Is.Not.Empty);
+            Assert.That(_messages, Has.None.Contains(Hex));
+        }
+
+        [Test]
+        public void Start_AlreadyRunning_DoesNotRequireOrReadTheToken()
+        {
+            string? current = Hex;
+            var reads = 0;
+            var launcher = Build(tokenSource: () => { reads++; return current; });
+
+            Assert.That(launcher.Start(), Is.True);
+            current = null;
+
+            Assert.That(launcher.Start(), Is.True, "the idempotent branch runs before the token check");
+            Assert.That(reads, Is.EqualTo(1));
+            Assert.That(_starts, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void ApplyChildEnvironment_SetsOnlyTheTokenVariable()
+        {
+            var psi = new ProcessStartInfo { FileName = ExePath, UseShellExecute = false, Arguments = "serve" };
+            var before = Snapshot(psi.EnvironmentVariables);
+
+            McpServerLauncher.ApplyChildEnvironment(psi, Hex);
+
+            Assert.That(psi.EnvironmentVariables["RVTHARNESS_TOKEN"], Is.EqualTo(Hex));
+            Assert.That(psi.Arguments, Is.EqualTo("serve"));
+            Assert.That(psi.FileName, Is.EqualTo(ExePath));
+
+            var after = Snapshot(psi.EnvironmentVariables);
+            after.Remove("RVTHARNESS_TOKEN");
+            before.Remove("RVTHARNESS_TOKEN");
+            Assert.That(after, Is.EquivalentTo(before), "no other variable may be added or removed");
+        }
+
+        [Test]
+        public void ApplyChildEnvironment_Overrides_AnInheritedValue()
+        {
+            var psi = new ProcessStartInfo { UseShellExecute = false };
+            psi.EnvironmentVariables["RVTHARNESS_TOKEN"] = "stale";
+
+            McpServerLauncher.ApplyChildEnvironment(psi, Hex);
+
+            Assert.That(psi.EnvironmentVariables["RVTHARNESS_TOKEN"], Is.EqualTo(Hex));
+        }
+
+        [Test]
+        public void ApplyChildEnvironment_RefusesShellExecute()
+        {
+            var psi = new ProcessStartInfo { UseShellExecute = true };
+
+            var ex = Assert.Throws<InvalidOperationException>(() => McpServerLauncher.ApplyChildEnvironment(psi, Hex));
+            Assert.That(ex!.Message, Does.Not.Contain(Hex));
+        }
+
+        [Test]
+        public void TokenEnvVar_IsRvtharnessToken()
+        {
+            Assert.That(McpServerLauncher.TokenEnvVar, Is.EqualTo("RVTHARNESS_TOKEN"));
+        }
+
+        private static Dictionary<string, string?> Snapshot(System.Collections.Specialized.StringDictionary env)
+        {
+            var copy = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (string key in env.Keys)
+            {
+                copy[key] = env[key];
+            }
+
+            return copy;
         }
 
         private static McpLauncherConfig Config(string? repo) => new McpLauncherConfig
@@ -344,7 +513,8 @@ namespace RvtDevHarness.Tests.Unit
             Func<int, bool>? healthOk = null,
             Func<string, bool>? fileExists = null,
             Func<int, int, bool>? sleep = null,
-            string? repo = null)
+            string? repo = null,
+            Func<string?>? tokenSource = null)
         {
             var stamp = new SessionStamp
             {
@@ -362,28 +532,32 @@ namespace RvtDevHarness.Tests.Unit
                 RevitPid,
                 stamp,
                 portIsFree ?? (_ => true),
-                (exePath, arguments) =>
+                (exePath, arguments, token) =>
                 {
-                    _starts.Add(new StartCall(exePath, arguments));
+                    _starts.Add(new StartCall(exePath, arguments, token));
                     return inner(exePath, arguments);
                 },
                 healthOk ?? (_ => true),
                 fileExists ?? (_ => true),
                 Log,
+                tokenSource ?? (() => Hex),
                 sleep ?? ((_, __) => true));
         }
 
         private sealed class StartCall
         {
-            public StartCall(string exePath, string arguments)
+            public StartCall(string exePath, string arguments, string token)
             {
                 ExePath = exePath;
                 Arguments = arguments;
+                Token = token;
             }
 
             public string ExePath { get; }
 
             public string Arguments { get; }
+
+            public string Token { get; }
         }
 
         private sealed class FakeChild : IChildProcess

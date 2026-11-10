@@ -21,7 +21,8 @@ namespace RvtDevHarness.Shim
     ///   characters. The same text is the file content, the header value and (WP-1.2b) the pipe
     ///   envelope's <c>token</c>.
     /// * There is no <c>ToString</c> and no public member that returns it. <see cref="Reveal"/> is
-    ///   internal and its ONLY caller in <c>src</c> is <see cref="Publish"/>.
+    ///   internal and its callers in <c>src</c> are <see cref="Publish"/> and
+    ///   <c>McpServerLauncher.CreateDefault</c> (the MCP child's environment, WP-1.3c-i).
     /// * Every log line this type writes excludes the token, a prefix of it and any hash of it.
     /// * <see cref="Publish"/> fails closed: any failure returns null and the caller must not start an
     ///   unauthenticated transport.
@@ -83,7 +84,10 @@ namespace RvtDevHarness.Shim
             return new SessionSecret(hex);
         }
 
-        /// <summary>The token text. ONLY caller in src: <see cref="Publish"/>.</summary>
+        /// <summary>
+        /// The token text. Callers in src: <see cref="Publish"/> and <c>McpServerLauncher.CreateDefault</c>
+        /// (the MCP child's environment, WP-1.3c-i).
+        /// </summary>
         internal string Reveal() => _hex;
 
         /// <summary>True when <paramref name="candidate"/> equals the secret (constant time).</summary>

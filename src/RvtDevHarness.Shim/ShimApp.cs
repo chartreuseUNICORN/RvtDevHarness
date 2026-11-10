@@ -238,7 +238,7 @@ namespace RvtDevHarness.Shim
                 try
                 {
                     var mcpConfig = McpLauncherConfig.Load(localAppData, SafeLauncherLog);
-                    McpServerState.Launcher = McpServerLauncher.CreateDefault(mcpConfig, _pid, stamp);
+                    McpServerState.Launcher = McpServerLauncher.CreateDefault(mcpConfig, _pid, stamp, _secret);
                     ShimLog.Info(
                         $"MCP launcher ready (human-ribbon-only): exe={mcpConfig.ExePath}, basePort={mcpConfig.BasePort}, " +
                         $"config={mcpConfig.ConfigPath}, status={McpServerState.Launcher.Status}.");

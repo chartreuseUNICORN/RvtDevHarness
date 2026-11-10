@@ -106,7 +106,12 @@ namespace RvtDevHarness.Cli
         int Run(string fileName, string arguments, string? workingDirectory, TextWriter output);
     }
 
-    /// <summary>Production <see cref="IProcessRunner"/>: launches a real process and streams both output streams.</summary>
+    /// <summary>
+    /// Production <see cref="IProcessRunner"/>: launches a real process and streams both output streams.
+    /// Every child it spawns has <c>RVTHARNESS_TOKEN</c> removed from its environment (the scrub below
+    /// runs on every start), so the session token this process may hold never reaches
+    /// <c>dotnet build</c>/<c>dotnet test</c>, MSBuild tasks or test code.
+    /// </summary>
     public sealed class ProcessRunner : IProcessRunner
     {
         public int Run(string fileName, string arguments, string? workingDirectory, TextWriter output)
@@ -121,6 +126,7 @@ namespace RvtDevHarness.Cli
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            ScrubChildEnvironment(psi.Environment);
 
             using var process = new Process { StartInfo = psi };
             process.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
@@ -131,6 +137,33 @@ namespace RvtDevHarness.Cli
             process.BeginErrorReadLine();
             process.WaitForExit();
             return process.ExitCode;
+        }
+
+        /// <summary>
+        /// Removes every <see cref="SessionToken.EnvVarName"/> entry (any casing) from a child's
+        /// environment block. This process keeps the variable - it is its own fallback token source and,
+        /// under <c>serve</c>, the MCP bearer - but no process it spawns inherits it (WP-1.3c-i).
+        /// </summary>
+        internal static void ScrubChildEnvironment(IDictionary<string, string?> environment)
+        {
+            if (environment == null)
+            {
+                throw new ArgumentNullException(nameof(environment));
+            }
+
+            var doomed = new List<string>();
+            foreach (var key in environment.Keys)
+            {
+                if (string.Equals(key, SessionToken.EnvVarName, StringComparison.OrdinalIgnoreCase))
+                {
+                    doomed.Add(key);
+                }
+            }
+
+            foreach (var key in doomed)
+            {
+                environment.Remove(key);
+            }
         }
     }
 
