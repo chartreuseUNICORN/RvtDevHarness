@@ -1,0 +1,127 @@
+{
+  "_comment": "H1 live-verification FIXTURE config (rows H1-C3, C5, C7, C9, C12-C21, D8, D15-D17, F1-F6) - deliberately adversarial test code, not for normal use. Found by the CLI's cwd walk-up when run from this folder. Guide: docs/h1-verification-fixtures.md",
+  "version": 1,
+  "revitVersion": "2024",
+  "commands": {
+    "h1-benign-query": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.BenignQuery",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c7-gate-open-query": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C7GateOpenQuery",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c7-gate-open": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C7GateOpen",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c9-pump-loop": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C9PumpLoop",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c12-unload-open-query": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C12UnloadOpenQuery",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c12-unload-open": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C12UnloadOpen",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c13-preview-unload-open": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C13PreviewUnloadOpen",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c19-preview-slow-unload": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C19PreviewSlowUnload",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c16-open-unload-throw": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C16OpenUnloadThrow",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c17-restore-probe": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C17RestoreIfChangedProbe",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c18-guard-detach-probe": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C18SaveGuardDetachProbe",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c20-staleness-detach": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C20StalenessDetach",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c21-preview-permit-probe": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.C21PreviewPermitProbe",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "d8-register-host": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.D8RegisterHost",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "d8-preview-register-host": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.D8PreviewRegisterHost",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "d15-unload-register-host": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.D15UnloadRegistersHost",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "d15-finalizer-register-host": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.D15FinalizerRegistersHost",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "d16-preview-unload-register-host": {
+      "assemblyPath": "H1Fixtures.Impl/bin/{configuration}/{tfm}/H1Fixtures.Impl.dll",
+      "fullClassName": "H1Fixtures.Impl.D16PreviewRegistersHostOnUnload",
+      "project": "H1Fixtures.Impl/H1Fixtures.Impl.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c3-reserved-name": {
+      "assemblyPath": "H1Fixtures.ReservedName/bin/{configuration}/{tfm}/RvtDevHarness.Shim.dll",
+      "fullClassName": "H1Fixtures.ReservedName.ReservedNameCommand",
+      "project": "H1Fixtures.ReservedName/H1Fixtures.ReservedName.csproj",
+      "configuration": "Debug R{rv}"
+    },
+    "c5-shim-probe": {
+      "assemblyPath": "H1Fixtures.ShimProbe/bin/{configuration}/{tfm}/H1Fixtures.ShimProbe.dll",
+      "fullClassName": "H1Fixtures.ShimProbe.ShimProbeCommand",
+      "project": "H1Fixtures.ShimProbe/H1Fixtures.ShimProbe.csproj",
+      "configuration": "Debug R{rv}"
+    }
+  }
+}

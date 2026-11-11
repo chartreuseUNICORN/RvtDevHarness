@@ -1,0 +1,95 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    H1 LIVE-VERIFICATION FIXTURE - THROWAWAY CORE. DELIBERATELY ADVERSARIAL. NOT FOR NORMAL USE.
+    Rows: H1-D10, H1-D12.1..D12.27 (caller), H1-D13, H1-D14, H1-E8, H1-E9, H1-E10, H1-F6.
+    Guide: docs\h1-verification-fixtures.md ("Throwaway core").
+
+    A hot-loadable IHarnessCore that is the REAL core (its sources are link-compiled from
+    src\RvtDevHarness.Core, minus HarnessCore.cs) plus a handful of "core.h1-*" ops and an app-event sink
+    that call kernel.InvokePython from the wrong threads, record thread ids, open the gate from a sink, or
+    throw from Start. run/query/eval/preview/core.status keep working while it is loaded.
+
+    Loaded ONLY by `rvtharness reload-core` run from tests\h1-fixtures\core (that folder's hotreload.json has
+    the core entry). Restore the real core with `rvtharness reload-core` from the repo root BEFORE closing
+    Revit: a successful reload is recorded in last-core.json and autoloaded at the next start.
+
+    Mirrors src\RvtDevHarness.Core\RvtDevHarness.Core.csproj property-for-property. NOT in the .sln.
+  -->
+
+  <PropertyGroup>
+    <Configurations>Debug;Release;Debug R24;Debug R25;Debug R26</Configurations>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R25'))">2025</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R26'))">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == ''">2024</RevitVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>H1Fixtures.Core</RootNamespace>
+    <AssemblyName>H1Fixtures.Core</AssemblyName>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
+    <TargetFramework>net48</TargetFramework>
+    <DefineConstants>$(DefineConstants);R24</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R25</DefineConstants>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2026'">
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R26</DefineConstants>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(RevitVersion)' == '2024'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2024.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitVersion)' == '2025'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(RevitVersion)' == '2026'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Private=false is load-bearing exactly as in the real core: the kernel binds this reference to the
+       shim's already-loaded Protocol copy; a second Protocol.dll next to the core would break every cast. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- The real core's sources, linked (not copied, not modified). HarnessCore.cs is left out: H1Core is the
+       single public IHarnessCore type the kernel must find in this assembly. -->
+  <ItemGroup>
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\ChangeSetCapture.cs" Link="RealCore\ChangeSetCapture.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\CoreRouter.cs" Link="RealCore\CoreRouter.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\CoreStatus.cs" Link="RealCore\CoreStatus.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\PreviewCapturerFactory.cs" Link="RealCore\PreviewCapturerFactory.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs" Link="RealCore\PreviewGeometryPolicy.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\PreviewHandler.cs" Link="RealCore\PreviewHandler.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs" Link="RealCore\PreviewMeshBuilder.cs" />
+    <Compile Include="..\..\..\..\src\RvtDevHarness.Core\RunHandler.cs" Link="RealCore\RunHandler.cs" />
+  </ItemGroup>
+
+  <Import Project="..\..\..\..\templates\HotReload.targets" />
+
+</Project>
