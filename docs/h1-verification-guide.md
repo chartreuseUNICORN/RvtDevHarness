@@ -169,7 +169,7 @@ dotnet build "$repo\src\RvtDevHarness.Core\RvtDevHarness.Core.csproj" -c 'Debug 
 dotnet build "$repo\samples\RvtDevHarness.SampleAddin\RvtDevHarness.SampleAddin.csproj" -c 'Debug R24' -p:SkipAddinDeploy=true
 dotnet build "$repo\src\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" -c Debug
 dotnet build "$repo\src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj" -c Debug
-dotnet build "$repo\tests\RvtDevHarness.Tests.Revit\RvtDevHarness.Tests.Revit.csproj" -c Debug -p:SkipAddinDeploy=true
+dotnet build "$repo\tests\RvtDevHarness.Tests.Revit\RvtDevHarness.Tests.Revit.csproj" -c "Debug R24" -p:SkipAddinDeploy=true
 ```
 
 Each must end with `Build succeeded` and `0 Error(s)`.

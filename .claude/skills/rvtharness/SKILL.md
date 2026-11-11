@@ -156,6 +156,13 @@ returns `"ok"` unless you set `result`; otherwise manage transactions yourself. 
 `.Save(`, `.SaveAs(`, `SynchronizeWithCentral` outright (whitespace variants included). With the gate
 closed you get exit 8 and no code runs — ask the human to click **Open Gate**.
 
+**Do not `return` from a `--transaction` snippet** (`eval` or `preview`). The wrapper emits your body
+before `t.Commit()`, so a `return` inside the body leaves before the commit and Revit rolls the change
+back. The call still reports success (`eval` returns Succeeded with your returned text; `preview`
+returns `previewed-empty` with 0 added), so the loss is silent. To report a value, assign it to
+`result` and let the snippet finish, or read the value back with a separate `query`. Observed live on
+Revit 2025, 2026-11-10.
+
 Flags shared by both: `--pid N` / `--revit-version V` (route/select the session, as for `run`),
 `--timeout S` (default 30 s query, 120 s eval), `--json`, `--port P` (override the HTTP port).
 Starter snippets: `samples\snippets\*.cs` in the harness repo (document info, element parameters,
