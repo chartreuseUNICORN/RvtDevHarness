@@ -33,6 +33,7 @@ lands; for now it exists to hold the phase list and the H0 log]
 | H0.5 | Claude Code tools still work (`harness_status` etc.) | tools respond | `harness_status` via the Claude Code stdio bridge: exitCode 0 in the new envelope; direct HTTP `tools/list` returned exactly eleven tools | — | pass (2026-11-09) |
 | H0.6 | `SKILL.md` frontmatter still parses | `rvtharness skill show` prints the file (exit 0) and the §7.3 frontmatter snippet passes | `rvtharness skill show` exit 0, 504 lines, frontmatter intact | — | pass (2026-11-09) |
 | H0.7 | design-doc location confirmed with the human | this file, not a new path | confirmed by the human: this file is the programme's design doc and live-verification log | — | pass (2026-11-09) |
+| H1-live | H1 minimum pass run live on Revit 2024 (sessions pid 50388 and pid 40484) on branch feat/kernel-v3 at 4bc9c32 | all rows run pass | all rows run passed; results are in §9.8 | all rows run passed except H1-E3 (`alcLeaks` 1, expected 0); results are in §9.8; fixture/optional rows are still open | pass (2026-11-10) |
 
 ## 4. Unverified / residual register
 
@@ -552,51 +553,51 @@ H1-F6 the human sends a hand-built request carrying `"runId"` (with the token) o
 
 | Row id | Revit 2024 result | Revit 2025 result | Date |
 |---|---|---|---|
-| H1-A1 | | | |
-| H1-A2 | | | |
-| H1-A3 | | | |
-| H1-A4 | | | |
-| H1-A5 | | | |
-| H1-A6 | | | |
-| H1-A7 | | | |
-| H1-A8 | | | |
-| H1-A9 | | | |
+| H1-A1 | PASS. One ACE, current user `(F)`, not inherited | PASS. One ACE, current user FullControl, not inherited | 2026-11-10 |
+| H1-A2 | PASS. 401 ×2, `unauthorized` | PASS. 401 ×2, `unauthorized` | 2026-11-10 |
+| H1-A3 | PASS. 403 | PASS. 403 | 2026-11-10 |
+| H1-A4 | PASS. 400 | PASS. 400 | 2026-11-10 |
+| H1-A5 | PASS. 415 | PASS. 415 | 2026-11-10 |
+| H1-A6 | PASS. Without token `{"ok":true,"v":2}`; with token the full body; token absent | PASS. Without token `{"ok":true,"v":2}`; with token the body does not contain the token | 2026-11-10 |
+| H1-A7 | PASS. No status line (curl exit 56); 1 error entry `HttpServer request handling failed` | PASS. No status line (curl exit 56); 1 error entry `HttpServer request handling failed` | 2026-11-10 |
+| H1-A8 | PASS. Query 10×20 and run 10×20 with the file renamed; status exit 0 with the minimal-unauthenticated-reply text; token restored | | 2026-11-10 |
+| H1-A9 | PASS. status/query/preview/preview --clear/reload-core exit 0 with the gate closed; run/eval exit 0 with the gate open; run/eval exit 8 with it closed | PASS (subset). query exit 0, eval exit 8 and reload-core exit 0 with the gate closed; eval exit 0 and run exit 0 with the gate open; preview exit 0 | 2026-11-10 |
 | H1-A10 | | | |
 | H1-A11 | | | |
 | H1-A12 | | | |
-| H1-A13 | | | |
-| H1-A14 | | | |
-| H1-A15 | | | |
-| H1-A16 | | | |
+| H1-A13 | PASS. Exit 0/0; proxy listener Pending False | | 2026-11-10 |
+| H1-A14 | PASS. `8, False` ×50 | | 2026-11-10 |
+| H1-A15 | PASS. Count 0 | | 2026-11-10 |
+| H1-A16 | PASS. Token absent from status and `--json` | PASS. Token absent from status and `--json` | 2026-11-10 |
 | H1-A17 | | | |
-| H1-A18 | | | |
-| H1-A19 | | | |
+| H1-A18 | PASS. Result with 5 keys | | 2026-11-10 |
+| H1-A19 | PASS. 404 ×5 with the token, 401 ×5 without | PASS. 404 ×3 with the token, 401 ×5 without | 2026-11-10 |
 | H1-A20 | | | |
-| H1-A21 | | | |
+| H1-A21 | PASS. `HttpServer rejected GET /run?<query>: 401`; 0 occurrences of the query text | PASS. `HttpServer rejected GET /run?<query>: 401`; 0 occurrences of the query text | 2026-11-10 |
 | H1-A22 | | | |
-| H1-A23 | | | |
-| H1-A24 | | | |
-| H1-B1 | | | |
-| H1-B2 | | | |
-| H1-B3 | | | |
-| H1-B4 | | | |
-| H1-B5 | | | |
-| H1-B6 | | | |
-| H1-B7 | | | |
-| H1-B8 | | | |
+| H1-A23 | PASS (curl part). `HttpServer rejected GET : 401` | | 2026-11-10 |
+| H1-A24 | PASS. `MCP server started on 127.0.0.1:51200` | PASS. `MCP server started on 127.0.0.1:51200` | 2026-11-10 |
+| H1-B1 | PASS. `MCP server started on 127.0.0.1:51200` | PASS. `MCP server started on 127.0.0.1:51200` | 2026-11-10 |
+| H1-B2 | PASS. 401 with `WWW-Authenticate: Bearer` | PASS. 401 with `WWW-Authenticate: Bearer` | 2026-11-10 |
+| H1-B3 | PASS. `HTTP/1.1 200 OK` on `initialize` with the Bearer | | 2026-11-10 |
+| H1-B4 | PASS. 200 `{"ok":true}` | PASS. `/healthz` 200 `{"ok":true}` | 2026-11-10 |
+| H1-B5 | PASS. `serve --port 51200 --pid <pid> --repo …`; no 64-hex string on the command line | PASS. `serve --port 51200 --pid <pid> --repo …`; no 64-hex string on the command line | 2026-11-10 |
+| H1-B6 | PASS (Claude Code). 11 tools; `harness_status` exit 0; `revit_query` exit 0. Claude Desktop half not run | | 2026-11-10 |
+| H1-B7 | PASS. After the Revit restart and MCP Server ON, `harness_status` exit 0 for the new pid with no client reconnect | PASS. After the Revit restart and MCP Server ON, `harness_status` exit 0 for the new pid with no client reconnect | 2026-11-10 |
+| H1-B8 | PASS. While renamed both tool calls failed with "no usable session token for Revit pid N: token file … not found" (the bridge message, not exit 10); after restore `harness_status` exit 0 and `revit_query` exit 0; no token in the results | | 2026-11-10 |
 | H1-B9 | | | |
-| H1-B10 | | | |
-| H1-C1 | | | |
-| H1-C2 | | | |
+| H1-B10 | PASS. `len=0`; build exit 0 | | 2026-11-10 |
+| H1-C1 | PASS. Accept from the options bar: walls 0→1, permit issued and consumed, `Change accepted: +1 ~0 -0`, no SECURITY line | PASS. Accept from the options bar: walls 0→1, permit issued and consumed, `Change accepted: +1 ~0 -0`, no SECURITY line | 2026-11-10 |
+| H1-C2 | PASS. reload-core ×2 exit 0, `alcLeaks` 0 | | 2026-11-10 |
 | H1-C3 | | | |
-| H1-C4 | | | |
+| H1-C4 | PASS. Gate closed during Accept; replay ran on the one-shot permit | PASS. Gate closed during Accept; replay ran on the one-shot permit | 2026-11-10 |
 | H1-C5 | | | |
-| H1-C6 | | | |
+| H1-C6 | PASS. 0 namecheck files mid-session and after shutdown | | 2026-11-10 |
 | H1-C7 | | | |
 | H1-C8 | | | |
 | H1-C9 | | | |
-| H1-C10 | | | |
-| H1-C11 | | | |
+| H1-C10 | PASS. Reject: `Change rejected: 'h1 reject' was discarded. Nothing was applied.` | PASS. Reject: `Change rejected: 'h1 r25 reject' was discarded. Nothing was applied.` | 2026-11-10 |
+| H1-C11 | PASS. `SaveSyncGuard attached (active=True)`, `DISARMED by the ribbon`, `re-armed`; at shutdown `SaveSyncGuard detached.` | PASS. `SaveSyncGuard attached (active=True)`, `DISARMED by the ribbon`, `re-armed`; at shutdown `SaveSyncGuard detached.` | 2026-11-10 |
 | H1-C12 | | | |
 | H1-C13 | | | |
 | H1-C14 | | | |
@@ -607,14 +608,14 @@ H1-F6 the human sends a hand-built request carrying `"runId"` (with the token) o
 | H1-C19 | | | |
 | H1-C20 | | | |
 | H1-C21 | | | |
-| H1-C22 | | | |
-| H1-D1 | | | |
+| H1-C22 | PASS. Re-run `-> Succeeded` ×2, no SECURITY line. Fallback ribbon Accept not exercised (the options bar was attached) | PASS. Re-run with the gate closed refused ×2 (`[gate-closed]`, Revit's own command-failed dialog shown); with the gate open `-> Succeeded`. No SECURITY line. Fallback ribbon Accept not exercised | 2026-11-10 |
+| H1-D1 | PASS. One `Python bridge live` line per session; no `NOT marked live` | PASS. One `Python bridge live` line per session | 2026-11-10 |
 | H1-D2 | | | |
 | H1-D3 | | | |
 | H1-D4 | | | |
 | H1-D5 | | | |
-| H1-D6 | | | |
-| H1-D7 | | | |
+| H1-D6 | PASS. No `Failed to stop the Python bridge` at shutdown; one `Python bridge live` line after reopen | PASS. No `Failed to stop the Python bridge` at shutdown; one `Python bridge live` line after reopen | 2026-11-10 |
+| H1-D7 | PASS. Status output has no Python field | PASS. Status output has no Python field | 2026-11-10 |
 | H1-D8 | | | |
 | H1-D9 | | | |
 | H1-D10 | | | |
@@ -624,13 +625,13 @@ H1-F6 the human sends a hand-built request carrying `"runId"` (with the token) o
 | H1-D15 | | | |
 | H1-D16 | | | |
 | H1-D17 | | | |
-| H1-E1 | | | |
-| H1-E2 | | | |
-| H1-E3 | | | |
-| H1-E4 | | | |
-| H1-E5 | | | |
-| H1-E6 | | | |
-| H1-E7 | | | |
+| H1-E1 | PASS. `attached: opened=True closing=True changed=True idling=True`; session 2 autoloaded the last core from `last-core.json` (sha256 verified) | PASS. `attached: opened=True closing=True changed=True idling=True`; session 2 autoloaded the last core from `last-core.json` (sha256 verified) | 2026-11-10 |
+| H1-E2 | PASS. `AppEventRevitSource detached.`; no relay errors | PASS. `AppEventRevitSource detached.`; no relay errors | 2026-11-10 |
+| H1-E3 | PASS. reload-core ×2, `core started` ×2, `alcLeaks` 0 | DEVIATION. reload-core exit 0 every time and `core started` each time, no relay subscription errors, but `alcLeaks` 1 (expected 0), steady over 6 reloads in session 1 and 3 in session 2, not growing. In each session the only core context reported still alive is the one loaded at startup; each swap logs the `CoreHost: 1 unloaded load context(s) still alive` error. Not root-caused | 2026-11-10 |
+| H1-E4 | PASS. No `app-event sink threw` / `took` lines after open, edit, close and idle; gate closed | PASS. No `app-event sink threw` / `took` lines after a family document open, edit, close and idle; gate closed | 2026-11-10 |
+| H1-E5 | PASS. Gate followed the ribbon clicks; no SECURITY line | PASS. Gate followed the ribbon clicks; no SECURITY line | 2026-11-10 |
+| H1-E6 | PASS. Pending change went `stale` twice on outside model changes (default 3D view creation, a Move) | | 2026-11-10 |
+| H1-E7 | PASS. No error after `core stopped and unloaded at shutdown` | PASS. No error after `core stopped and unloaded at shutdown` | 2026-11-10 |
 | H1-E8 | | | |
 | H1-E9 | | | |
 | H1-E10 | | | |
@@ -640,10 +641,12 @@ H1-F6 the human sends a hand-built request carrying `"runId"` (with the token) o
 | H1-F4 | | | |
 | H1-F5 | | | |
 | H1-F6 | | | |
-| H1-G1 | | | |
-| H1-G2 | | | |
+| H1-G1 | PASS (both sessions). Token occurrences 0 in the logs and 0 in the MCP ledger | PASS (session 1). Token occurrences 0 in the logs | 2026-11-10 |
+| H1-G2 | PASS. Token file removed at shutdown; sessions folder empty | | 2026-11-10 |
 | H1-G3 | | | |
 | H1-G4 | | | |
+
+Revit 2024 results recorded 2026-11-10 from two sessions (pid 50388, then pid 40484 after a restart), shim 0.2.0, shim hash c4262a3d…, gate/guard rows on a disposable model. Rows left empty were not run in this pass (fixture rows, the elevation matrix, H1-A22, H1-B9, the Claude Desktop half of H1-B6, Group F, pyRevit rows). Revit 2025 results recorded 2026-11-10 from two sessions (pid 39900, then pid 34064 after a restart), shim 0.2.0, shim hash 2b56213f…; rows with an empty 2025 cell were not run on 2025. Across both sessions the shim log held no SECURITY event and no warning; the only error entries were the known `LoaderNet48: could not delete temp folder` line on each net48 hot-load and the one expected entry from H1-A7. On Revit 2025 the log also held the `CoreHost: 1 unloaded load context(s) still alive after the core swap` error on every `reload-core` (see H1-E3) and two expected `gate-closed` errors from Re-run clicks made with the gate closed (see H1-C22). On Revit 2025 the sample `run` and Re-run loaded the sample add-in's `Debug R24` net48 build, because the repo's `hotreload.json` names that configuration.
 
 
 ## 10. Whole-branch verification (2026-11-10)
