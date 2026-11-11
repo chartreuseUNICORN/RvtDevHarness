@@ -190,6 +190,8 @@ refused while Revit is open is still intact; `templates\` consumers still build.
 
 Phase 1 outcome (2026-11-10): **implemented and audited; awaiting human checkpoint H1.** WPs were split during the phase (1.2 → a/b, 1.3 → a/b/c-i/c-ii, 1.4 → a-e, 1.5 → a/b/c, 1.6 → a/b, 1.8 → a/b) and follow-ups 1.9a-d were added from audit findings; reasons are in `docs\agent-loop-design.md` §6. Residual risks, open decisions and the H1 script are in the same doc (§5-§9). Every WP below has a code commit and a worklog commit (spec and audit) on `feat/kernel-v3`.
 
+H1 progress (2026-11-11): the H1 minimum pass was run live on 2026-11-10 on Revit 2024 (46 rows, all passed) and Revit 2025 (32 rows, 31 passed, one deviation: H1-E3). The fixture rows, Group F, the pyRevit rows, H1-A11, H1-A22, H1-B9, H1-A17 and the Claude Desktop half of H1-B6 were not run, and the human has not yet decided whether the minimum pass is accepted as H1. Three commits followed (nothing pushed): `40b337b` (H1 verification guide, session script and fixtures), `1007235` (H1 results for Revit 2024 and 2025) and `7c4ff3c` (H1 follow-ups). The H1-E3 finding (startup core load context stays alive on Revit 2025) is open and recorded in `docs\agent-loop-design.md` §7.3.
+
 | WP | Commit | Worklog commit | Audit verdict |
 |---|---|---|---|
 | 1.1 | `f925270` | `a10e328` | PASS |
