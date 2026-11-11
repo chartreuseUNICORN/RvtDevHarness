@@ -49,6 +49,13 @@ restart. Shim or Protocol changes still need the reinstall cycle below — only 
   `.stamp.json` and `.pdb` into `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\`, prints
   `Core: <source> -> <deployed> (stamp <s>)`, and — if no core is found — warns on stderr and still
   exits 0.
+- When walking the human through ribbon steps (observed live, 2026-11-10): **Re-run last** goes through
+  the gate, so with the gate closed it is refused and Revit shows its own command-failed dialog — ask
+  for Open Gate first when the step should succeed. A pending preview goes stale on any outside model
+  change, including a view switch that makes Revit create the default 3D view, so ask for Accept or
+  Reject before anything else. `run` uses the configuration named in `hotreload.json`; against a
+  different Revit version it loads that configuration's build (the repo's own `run` loaded the `Debug R24` sample into
+  Revit 2025); see "hotreload.json + multi-version tokens" for per-version configurations.
 
 ## Developing the harness itself
 

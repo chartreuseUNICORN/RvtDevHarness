@@ -150,7 +150,10 @@ cycle, a core change needs `reload-core`.**
 ## Session ownership
 
 The human starts/stops Revit, approves the security dialog, opens the gate, and lifts the save guard.
-The agent never launches or kills Revit and never runs `install-shim` while any Revit is open. Stash
+The agent never launches or kills Revit and never runs `install-shim` while any Revit is open. The
+agent never attaches a dump, profiler or debugger tool to a Revit process (added 2026-11-11:
+`dotnet-dump collect` hung Revit 2025 and Windows closed it); if a dump is the only way forward, the
+human runs it on a session with nothing unsaved. Stash
 unrelated add-in manifests at session start and restore them at the end (skill: "Add-in manifest
 stash"; shared-assembly rule).
 
