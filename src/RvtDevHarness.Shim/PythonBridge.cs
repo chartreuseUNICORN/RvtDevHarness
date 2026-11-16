@@ -347,6 +347,35 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        // ---- Dispatch UI-thread refusal (WP-1.14; Revit-free so it is unit-testable) ----
+
+        /// <summary>The constant message of the <c>busy</c> refusal of <c>RequestDispatcher.Dispatch</c> on the UI thread.</summary>
+        internal const string DispatchUiThreadRefusal = "Dispatch must not be called on the Revit UI thread";
+
+        /// <summary>
+        /// The UI-thread rule of <c>RequestDispatcher.Dispatch</c>: when <paramref name="currentThreadId"/> is the
+        /// thread <see cref="MarkLive"/> recorded as the Revit UI thread, the <c>busy</c> refusal to return at once
+        /// (a blocking wait there would hold the thread the ExternalEvent needs, for the whole clamped timeout);
+        /// otherwise null. Not live means <see cref="UiThreadId"/> is 0, which is never a real managed id and is
+        /// explicitly never a match, so a copy that never went live never refuses. The message is a constant; nothing the caller passes is
+        /// echoed except the request id the dispatcher already puts on every response. Never throws.
+        /// </summary>
+        internal static ErrorResponse? RefuseDispatchOnUiThread(int currentThreadId, string? requestId)
+        {
+            var uiThreadId = UiThreadId;
+            if (uiThreadId == 0 || currentThreadId != uiThreadId)
+            {
+                return null;
+            }
+
+            return new ErrorResponse
+            {
+                Id = requestId ?? string.Empty,
+                Code = ErrorCodes.Busy,
+                Message = DispatchUiThreadRefusal,
+            };
+        }
+
         private static void SafeError(string message)
         {
             try

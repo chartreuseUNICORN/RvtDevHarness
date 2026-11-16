@@ -19,7 +19,9 @@ namespace RvtDevHarness.Shim
     /// to the clamped request timeout. On timeout the item is marked <see cref="WorkItem.Abandoned"/>
     /// and the slot is NOT released — the handler releases it when it eventually fires and sees the
     /// flag, so a transport never frees a slot whose handler may still run. The slot IS released here
-    /// on every non-Accepted / failure path.
+    /// on every non-Accepted / failure path. Called on the Revit UI thread (recorded by
+    /// <c>PythonBridge.MarkLive</c>) it is refused with <c>busy</c> at once: a blocking wait there would hold
+    /// the thread the ExternalEvent needs, for the whole clamped timeout.
     ///
     /// The op label is never a permission input; it only reaches the log. Likewise the work delegate
     /// carries no authority of its own: anything it does with a hot-loaded assembly still goes through
@@ -48,7 +50,9 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// Runs one unit of UI-thread work to completion and returns the response the transport should
-        /// write. Never returns null; every response carries <paramref name="requestId"/>.
+        /// write. Never returns null; every response carries <paramref name="requestId"/>. Called on the Revit
+        /// UI thread (recorded by <c>PythonBridge.MarkLive</c>) it is refused with <c>busy</c> at once: a blocking
+        /// wait there would hold the thread the ExternalEvent needs, for the whole clamped timeout.
         ///
         /// <paramref name="opLabel"/> reaches the log only. <paramref name="timeoutMs"/> is clamped to
         /// [<see cref="DefaultTimeoutMs"/> when non-positive, <see cref="MaxTimeoutMs"/> ceiling].
@@ -70,6 +74,12 @@ namespace RvtDevHarness.Shim
             if (work == null)
             {
                 throw new ArgumentNullException(nameof(work));
+            }
+
+            var uiRefusal = PythonBridge.RefuseDispatchOnUiThread(Environment.CurrentManagedThreadId, requestId);
+            if (uiRefusal != null)
+            {
+                return uiRefusal;
             }
 
             if (_eventHandler == null || _externalEvent == null)
