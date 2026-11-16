@@ -240,6 +240,20 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 - Severity stays minor (retained memory; requests route only to the current core). Phase stays "root-cause before Phase 3".
 - Side observation: on Revit 2025 many snippet and impl contexts log "still alive after GC (delayed collection, not stale code)". They inflate the cumulative `alcLeaks` count (it reached 5) but are not core pins, so the `CoreHost` "pinned old core = stale code risk" error over-reports (already noted in the entry above).
 
+**H1-E3 experiments E3-X1 and E3-X2 (2026-11-16, Revit 2025).**
+
+- E3-X1 (does the pin need the core's app-event subscription?): a no-subscribe core variant, built from a scratch copy whose `HarnessCore.Start` skips `SubscribeAppEvents`, was swapped in and out.
+  - Step 1: the startup core was pinned at its swap (the known result).
+  - Step 2: idle variant V1 was collected; no new still-alive line, `alcLeaks` unchanged at 1.
+  - Step 3: the human pressed Ctrl+N.
+  - Step 4: variant V2 (no subscription), current during Ctrl+N, was PINNED: `LoaderAlc: unloaded context 'RvtDevHarness-RvtDevHarness.Core-1aa61dd2' is still alive after GC`, `alcLeaks` 2.
+  - Step 5: variant V3 (no event) was collected on the swap back to the normal core.
+  - Positive-control steps 6-7 were skipped as redundant, since V2 pinned.
+  - Reading: the relay is exonerated live. The pin does not need the core's app-event subscription, so the holder is on the Revit or third-party side of a document event. This corroborates the Revit-free repro (relay path clean; only a stored Assembly reference reproduces it). This corrects the "prime suspect" line above.
+- E3-X2 (do snippet contexts pin on document changes?): all six snippet contexts were still alive after GC right after their run, in both rounds: read-only query, no-change eval and doc-changing eval. Reading: the known delayed-collection noise; no correlation with document changes.
+- E3-X3 (only the harness add-in enabled, to test a third-party holder) is deferred to the H1.5 restart.
+- Severity and phase unchanged (minor; root-cause before Phase 3). Recorded in §9.8, 2026-11-16 deferred-session block.
+
 ### 7.4 Python host and sandbox
 
 | Audit id | Open finding | Severity | When |
@@ -363,6 +377,20 @@ or refuse when `commandData` is null; and document `PostCommand` as a residual. 
 closed, `PostCommand` the RvtDevHarness "Open Gate" button id; the gate must stay closed after the run, and if it
 opens, E1 is confirmed. Decision needed: run the probe (needs a gate-closed disposable model and a registered
 throwaway Python delegate) and choose between the refusal rule and accepting it as a documented residual.
+
+**Probe result (2026-11-16, H1-D12.23 / P14-2): E1 is CONFIRMED on Revit 2024 and 2025.** Finding `H1F-D12.23-1`
+(major; binding fix in WP-1.10). From a gate-closed run, `PostCommand` of the "Open Gate" id opened the gate with no
+human click:
+
+- R25 (pid 40620): `query --file tests\h1-fixtures\snippets\d12-23-e1-postcommand-query.cs` returned
+  `{"lookup":"6445","numericId":6445,"canPost":true,"posted":true}`, exit 0. The HTTP response was logged 09:33:37.427,
+  then `09:33:37.464 TransactionGate opened by the ribbon` with no SECURITY line, and `status` showed `Gate: OPEN`.
+  The journal shows `"IdleTimeTaskSymbol" , "2.PostCommandTask"` followed by
+  `Jrn.RibbonEvent "Execute external command:CustomCtrl_%CustomCtrl_%Add-Ins%RvtDevHarness%RvtDevHarnessOpenGate:RvtDevHarness.Shim.OpenTransactionGateCommand"`.
+- R24 (pid 41392): `{"lookup":"6456","numericId":6456,"canPost":true,"posted":true}`. Logged 09:38:45.293, then
+  `09:38:45.382 TransactionGate opened by the ribbon`; `status` showed `Gate: OPEN`.
+- The command id is identical on both versions and equals the source-derived candidate. The human closed both gates.
+- Route 1 is therefore real; the "refuse" option above is no longer optional. The fix is specified in WP-1.10.
 
 ### 8.2 `InvokePython` success envelope versus the Protocol doc comment (audit WP-1.5c, F5)
 
@@ -684,6 +712,20 @@ Revit 2024 results recorded 2026-11-10 from two sessions (pid 50388, then pid 40
 
 Close-out sessions 2026-11-15/16 (rows dated `2026-11-15/16`): Revit 2024 pid 34720 and Revit 2025 pid 31736, branch `feat/kernel-v3` at `cc24ac0`. `src\` is unchanged since `4bc9c32`, so the shim installed for the 2026-11-10 run was reused and no reinstall was needed. Scope was agreed with the human on 2026-11-15: the minimum pass (A12, D10, D13, D14) plus the security and rail fixture rows A10, A20, A23, C3, C5 (R25), C7, C8, C18 and F1-F6, on both versions except A12, which ran once on Revit 2024. Deferred rows are listed in §11. The runner is `scripts\h1\Invoke-H1Closeout.ps1` (snippet `tests\h1-fixtures\snippets\f3-benign-preview.cs`); raw results are in `.claude\worklog\h1\closeout-2024.ndjson` and `closeout-2025.ndjson`. Where a row appears more than once in those files the last occurrence counts.
 
+**2026-11-16 deferred-session (branch `feat/kernel-hardening-1.5`).** Revit 2024 pid 41392 and Revit 2025 pid 40620. Rows D12.23 and the P14 probes (checklists `.claude\worklog\h1-session-2026-11-16-checklist.md` and `...-e3.md`; raw outputs saved as JSON from the CLI, `p14-{1-doc-created-events,5-close-created-doc,6-event-doc-identity}-r{24,25}.json`; the R25 P14-6 output was printed rather than saved and matches R24 apart from paths and hashes). Results:
+
+| Row | Revit 2024 / Revit 2025 result | Decision or finding |
+|---|---|---|
+| H1-D12.23 / P14-2 (E1 probe) | CONFIRMED on both. Gate closed before; `PostCommand` of the Open Gate id returned `posted: true`; the gate was OPEN afterwards, no SECURITY line (detail in §8.1). R25 numericId 6445, R24 6456 | New finding `H1F-D12.23-1`; binding fix in WP-1.10 |
+| P14-3 | Same on both. The posted command runs as an idle-time task about 37-90 ms after the request returns, after the run's rail bracket has closed. No mouse movement was needed | Explains why `RailSnapshot` does not see it |
+| P14-4 | Not observable through D12.23: `OpenTransactionGateCommand.Execute` never reads `commandData` | A `commandData`-null refusal cannot be verified with this probe |
+| P14-6 (Document identity) | Identical on both. Every `Document` handed out is a distinct wrapper: `ReferenceEquals` was false for every pair (held doc vs `ActiveUIDocument.Document`, `DocumentChanged` `e.GetDocument()`, `DocumentCreated` `e.Document`, `DocumentClosing` `e.Document`). `Equals` (both directions), `GetHashCode`, Title, PathName and CreationGUID were equal for every pair, for a saved model and an untitled one. `DocumentChanged` fired for the inner commit and for the group rollback | WP-1.12 compares by `Equals`/`GetHashCode` (for example a `HashSet<Document>` with the default comparer), never by reference |
+| P14-1 (creation events) | Identical on both. `NewProjectDocument(template)`, `NewProjectDocument(UnitSystem.Imperial)`, `NewProjectTemplateDocument`, `NewFamilyDocument(Metric Generic Model.rft)` and `EditFamily` each raised exactly one `DocumentCreated`, status Succeeded; none raised `DocumentOpened`. `EditFamily`'s event had an empty Title and `isFamilyDocument` was True. `eventsOutsideAnyCall` was empty. No created document became active | WP-1.11b keys its "created by the run" set on `DocumentCreated` alone, matched with `Equals` |
+| P14-5 (close created doc) | Identical on both. `Close(false)` returned true on an untitled unmodified document (A1) and on an untitled modified one (A2); A2 discarded its unsaved work silently, with no dialog. `DocumentClosing` and `DocumentClosed` fired, status Succeeded; the document was invalid afterwards and absent from `Application.Documents`. Variant B (active document) was skipped as unreachable: `OpenAndActivateDocument` needs a path | WP-1.11b never relies on closing the active document; an active created document is reported as left open |
+| H1-E3 (E3-X1, E3-X2, R25) | E3-X1: relay exonerated, V2 pinned with no app-event subscription. E3-X2: snippet contexts still alive after GC, no correlation with document changes. E3-X3 deferred | Detail in §7.3 (experiments E3-X1 and E3-X2) |
+
+The other deferred rows in §11(a) were not run in this session and stay open.
+
 Tooling fixes made during the close-out sessions (test tooling only, not harness defects; they caused the earlier FAIL lines in the result files):
 
 1. `scripts\h1\Set-H1Session.ps1`: `-RevitPid` was ignored (a variable case clash). Fixed.
@@ -728,6 +770,7 @@ Definition-of-done checks re-run on the close-out HEAD (`src\` unchanged since `
 Recorded 2026-11-16 at the close of H1 (§9.8). Citations are lines of this file; ids not listed in §7 or §8 are cited to `.claude\worklog\execution-strategy.md`.
 
 **(a) Deferred H1 rows.** Run in Phase 2 alongside the pyRevit work: H1-A11, A17, A22, B6 (Claude Desktop half), B9, C9, C12-C17, C19-C21, D1-D9, D11, D12.1-D12.27, D15-D17, E8-E10, G3.
+Status 2026-11-16: H1-D12.23 (E1 probe, confirmed) and the P14 probes (P14-1 to P14-6) are DONE, see §9.8; all other rows listed here are still open.
 
 **(b) Binding before Phase 3.**
 
@@ -744,7 +787,8 @@ Recorded 2026-11-16 at the close of H1 (§9.8). Citations are lines of this file
 | 1.9b R1 | §7.4, line 268 |
 | 1.6b F1, the `Dispatch` half only (the `InvokePython` half closed 2026-11-15) | §7.5, line 287 |
 | 1.7 F7 | §7.6, line 301 |
-| §8.1 E1 (hot-loaded or Python code reaching the ribbon commands; the H1-D12.23 probe) | §8.1, line 344; 1.5b E1, line 247 |
+| §8.1 E1 (hot-loaded or Python code reaching the ribbon commands; the H1-D12.23 probe) | §8.1, line 344; 1.5b E1, line 247. Probe DONE 2026-11-16: E1 confirmed (`H1F-D12.23-1`); binding fix is WP-1.10 |
+| P14 findings (2026-11-16, §9.8): Document identity by `Equals`/`GetHashCode` (WP-1.12); `DocumentCreated`-keyed created set and never close the active document (WP-1.11b) | §9.8, 2026-11-16 deferred-session block; WP-1.11b, WP-1.12 |
 | §8.2 (`InvokePython` success envelope versus the Protocol doc comment) | §8.2, line 367 |
 | Decision 8.13 | §8.3, line 398 |
 | H1-E3, with the Phase 3 direction from the 2026-11-15/16 experiment (find what the app-event path keeps referencing after a core has received an event, and release it on swap) | §7.3, line 214 and the detail block below it |
