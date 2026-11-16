@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Shim
@@ -88,6 +89,111 @@ namespace RvtDevHarness.Shim
 
         internal string Title { get; }
         internal bool Closed { get; }
+    }
+
+    /// <summary>
+    /// What became of one document a Python run created (WP-1.11b). <see cref="LeftOpen"/> is the zero value on
+    /// purpose: an unset state is the loud one.
+    /// </summary>
+    internal enum PyCreatedState
+    {
+        /// <summary>The document is still open and unsaved; the harness did not (or could not) close it. A reported residual.</summary>
+        LeftOpen = 0,
+
+        /// <summary>The document was closed without saving (or was already gone).</summary>
+        Closed,
+
+        /// <summary>The run's changes were kept, so the created document stays open (unsaved).</summary>
+        Kept,
+    }
+
+    /// <summary>What <c>PySandbox.CloseCreated</c> does with one created document (WP-1.11b); <see cref="LeaveOpen"/> is the zero value (no close).</summary>
+    internal enum PyCreatedAction
+    {
+        /// <summary>Do not close it (the active document, or one whose active-ness could not be read).</summary>
+        LeaveOpen = 0,
+
+        /// <summary>Close it without saving.</summary>
+        Close,
+
+        /// <summary>The run was kept: leave it open.</summary>
+        KeepOpen,
+
+        /// <summary>The document is already invalid, so there is nothing to close.</summary>
+        AlreadyGone,
+    }
+
+    /// <summary>A document the Python run created (kernel-captured, never host-supplied) and its final state.</summary>
+    internal sealed class PyCreatedDoc
+    {
+        internal PyCreatedDoc(string? title, PyCreatedState state)
+        {
+            Title = title ?? string.Empty;
+            State = state;
+        }
+
+        internal string Title { get; }
+        internal PyCreatedState State { get; }
+    }
+
+    /// <summary>
+    /// The documents one Python run created, in first-seen order (WP-1.11b). Identity is the DEFAULT comparer
+    /// (<c>Equals</c>/<c>GetHashCode</c>), never reference identity: every Revit <c>Document</c> wrapper is a new
+    /// object (P14-6). Uncapped, because closing is the safety action (the cap applies to the report only). A null
+    /// document is not tracked and marks the set <see cref="Incomplete"/>. Never throws.
+    /// </summary>
+    internal sealed class PyCreatedDocSet<T> where T : class
+    {
+        private readonly List<T> _docs = new List<T>();
+        private readonly List<string?> _eventTitles = new List<string?>();
+        private readonly HashSet<T> _seen = new HashSet<T>();
+
+        /// <summary>True when the kernel could not track every creation (a null event document, or a failed handler).</summary>
+        internal bool Incomplete { get; private set; }
+
+        /// <summary>How many distinct documents are tracked.</summary>
+        internal int Count => _docs.Count;
+
+        /// <summary>The tracked document at <paramref name="i"/> (first-seen order).</summary>
+        internal T DocAt(int i) => _docs[i];
+
+        /// <summary>The title the creation event reported for the document at <paramref name="i"/> (may be null or empty).</summary>
+        internal string? EventTitleAt(int i) => _eventTitles[i];
+
+        /// <summary>Records that a creation could not be tracked.</summary>
+        internal void MarkIncomplete()
+        {
+            Incomplete = true;
+        }
+
+        /// <summary>True when <paramref name="doc"/> was added; null is not (and marks the set incomplete), an equal document is not.</summary>
+        internal bool Add(T? doc, string? eventTitle)
+        {
+            if (doc == null)
+            {
+                Incomplete = true;
+                return false;
+            }
+
+            try
+            {
+                if (!_seen.Add(doc))
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                // An unhashable wrapper cannot be deduplicated; tracking it twice only costs a second, harmless Close.
+                _docs.Add(doc);
+                _eventTitles.Add(eventTitle);
+                return true;
+            }
+
+            _docs.Add(doc);
+            _eventTitles.Add(eventTitle);
+            return true;
+        }
     }
 
     /// <summary>
@@ -193,6 +299,9 @@ namespace RvtDevHarness.Shim
 
         /// <summary>Most distinct transaction names put into the merged answer (WP-1.11a).</summary>
         internal const int MaxTxNames = 1000;
+
+        /// <summary>Most created documents put into the merged answer (WP-1.11b); left-open entries are reported first, then kept, then closed.</summary>
+        internal const int MaxCreatedDocsReported = 100;
 
         /// <summary>The one <c>tx</c> wire value that requests keeping the changes. Ordinal, exact.</summary>
         internal const string KeepValue = "keep";
@@ -421,10 +530,179 @@ namespace RvtDevHarness.Shim
             return cut ? body + "..." : body;
         }
 
+        /// <summary>
+        /// What to do with one created document (WP-1.11b), first match wins: already invalid -> nothing to close;
+        /// the run was kept -> leave it open; active or active-ness unknown -> never closed; else close it. Pure.
+        /// </summary>
+        internal static PyCreatedAction DecideCreated(bool kept, bool knownInvalid, bool activeOrUnknown)
+        {
+            if (knownInvalid)
+            {
+                return PyCreatedAction.AlreadyGone;
+            }
+
+            if (kept)
+            {
+                return PyCreatedAction.KeepOpen;
+            }
+
+            if (activeOrUnknown)
+            {
+                return PyCreatedAction.LeaveOpen;
+            }
+
+            return PyCreatedAction.Close;
+        }
+
+        /// <summary>
+        /// The reported state after <see cref="DecideCreated"/>'s action was carried out (WP-1.11b). A close counts
+        /// only when Revit returned true, nothing threw and the document is no longer valid (or unreadable is
+        /// treated as still valid by the caller); everything unproven, and any undefined action, is
+        /// <see cref="PyCreatedState.LeftOpen"/>. Pure.
+        /// </summary>
+        internal static PyCreatedState CreatedOutcome(PyCreatedAction action, bool closeReturnedTrue, bool closeThrew, bool stillValidOrUnreadable)
+        {
+            switch (action)
+            {
+                case PyCreatedAction.AlreadyGone:
+                    return PyCreatedState.Closed;
+
+                case PyCreatedAction.KeepOpen:
+                    return PyCreatedState.Kept;
+
+                case PyCreatedAction.LeaveOpen:
+                    return PyCreatedState.LeftOpen;
+
+                case PyCreatedAction.Close:
+                    return closeReturnedTrue && !closeThrew && !stillValidOrUnreadable
+                        ? PyCreatedState.Closed
+                        : PyCreatedState.LeftOpen;
+
+                default:
+                    return PyCreatedState.LeftOpen;
+            }
+        }
+
+        /// <summary>
+        /// The title to report for a created document: the close-time read, else the event-time read, else
+        /// <c>"(untitled document)"</c> (an <c>EditFamily</c> event carries an empty title; the later read is the .rfa name).
+        /// </summary>
+        internal static string PickTitle(string? atClose, string? atEvent)
+        {
+            if (!string.IsNullOrEmpty(atClose))
+            {
+                return atClose!;
+            }
+
+            if (!string.IsNullOrEmpty(atEvent))
+            {
+                return atEvent!;
+            }
+
+            return "(untitled document)";
+        }
+
+        /// <summary>The wire spelling of a created-document state; anything undefined is the loud <c>"leftOpen"</c>.</summary>
+        internal static string StateWire(PyCreatedState s)
+        {
+            switch (s)
+            {
+                case PyCreatedState.Closed:
+                    return "closed";
+
+                case PyCreatedState.Kept:
+                    return "kept";
+
+                default:
+                    return "leftOpen";
+            }
+        }
+
+        /// <summary>
+        /// The suffix every error answer of a Python run carries when documents the run created are still open
+        /// (amendment A1, F3): <c>" N document(s) this run created are still open and unsaved; see the shim log."</c>,
+        /// where N counts the <see cref="PyCreatedState.LeftOpen"/> entries (and any undefined state, which reports
+        /// as <c>leftOpen</c>) of the FULL, uncapped list. Empty when there are none; null lists and null items count
+        /// as nothing. Pure, never throws.
+        /// </summary>
+        internal static string CreatedLeftOpenNote(IList<PyCreatedDoc>? createdDocs)
+        {
+            var count = 0;
+            if (createdDocs != null)
+            {
+                foreach (var c in createdDocs)
+                {
+                    if (c != null && c.State != PyCreatedState.Kept && c.State != PyCreatedState.Closed)
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            return count == 0
+                ? string.Empty
+                : " " + count.ToString(CultureInfo.InvariantCulture) +
+                  " document(s) this run created are still open and unsaved; see the shim log.";
+        }
+
+        /// <summary>
+        /// The suffix every error answer of a Python run carries when the kernel could not track every creation
+        /// (amendment A2, N-R3): <c>" A document this run created may not have been tracked; see the shim log."</c>
+        /// when <paramref name="incomplete"/> is set, else empty. Pure.
+        /// </summary>
+        internal static string CreatedIncompleteNote(bool incomplete)
+        {
+            return incomplete
+                ? " A document this run created may not have been tracked; see the shim log."
+                : string.Empty;
+        }
+
+        /// <summary>
+        /// Everything an error answer of a Python run appends about the documents it created (amendments A1 F3, A2
+        /// N-R3): <see cref="CreatedLeftOpenNote"/> followed by <see cref="CreatedIncompleteNote"/>. Empty when
+        /// nothing was left open and tracking was complete. Pure, never throws.
+        /// </summary>
+        internal static string CreatedErrorNote(IList<PyCreatedDoc>? createdDocs, bool incomplete)
+        {
+            return CreatedLeftOpenNote(createdDocs) + CreatedIncompleteNote(incomplete);
+        }
+
+        /// <summary>
+        /// True when <paramref name="isMatch"/> answers true for any non-null item of <paramref name="items"/>
+        /// (amendment A2, F4: the open-at-start guard of <c>PySandbox.CloseCreated</c>, which matches with
+        /// <c>Equals</c> only). Every item is asked, first to last, until one matches. A null or empty list is
+        /// false. A throwing <paramref name="isMatch"/> is NOT swallowed: the caller's per-document catch then
+        /// reports the document as left open, which is the fail-closed outcome.
+        /// </summary>
+        internal static bool AnyMatches<T>(IList<T>? items, Func<T, bool> isMatch) where T : class
+        {
+            if (isMatch == null)
+            {
+                throw new ArgumentNullException(nameof(isMatch));
+            }
+
+            if (items == null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (item != null && isMatch(item))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>Every key the kernel writes (or removes) in <see cref="Merge"/>; a host key matching any of them in any case is dropped.</summary>
         private static readonly HashSet<string> KernelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "tx_count", "txNames", "delta", "openedDocs", "kept", "deltaTruncated", "txNamesTruncated",
+            "createdDocs", "createdDocsTruncated", "createdDocsIncomplete",
         };
 
         /// <summary>
@@ -436,11 +714,15 @@ namespace RvtDevHarness.Shim
         /// first (so a host cannot forge <c>kept</c> as <c>Kept</c>). <c>deltaTruncated=true</c> is set when any
         /// list was cut and <c>txNamesTruncated=true</c> when names were cut (by this call or by the caller:
         /// <paramref name="txNamesTruncated"/>); both are absent otherwise. Null lists and null items are treated
-        /// as empty/skipped.
+        /// as empty/skipped. WP-1.11b: <c>createdDocs</c> (<c>{title, state}</c>, left open first, then kept, then closed, at most
+        /// <see cref="MaxCreatedDocsReported"/>) is written only when at least one entry exists,
+        /// <c>createdDocsTruncated=true</c> only when that list was cut and <c>createdDocsIncomplete=true</c> only
+        /// when <paramref name="createdDocsIncomplete"/> is set.
         /// </summary>
         internal static string Merge(Dictionary<string, object?> host, int txCount, IList<string> txNames,
                                      IList<PyDocDelta> delta, IList<PyOpenedDoc> openedDocs, bool kept,
-                                     bool txNamesTruncated = false)
+                                     bool txNamesTruncated = false, IList<PyCreatedDoc>? createdDocs = null,
+                                     bool createdDocsIncomplete = false)
         {
             var target = host ?? new Dictionary<string, object?>();
 
@@ -521,6 +803,61 @@ namespace RvtDevHarness.Shim
             if (namesTruncated)
             {
                 target["txNamesTruncated"] = true;
+            }
+
+            // Report order (amendment A1, N4): left open (and any undefined state, which reports as leftOpen), then
+            // kept, then closed, so a document that is still open is never cut by the cap.
+            var created = new List<PyCreatedDoc>();
+            if (createdDocs != null)
+            {
+                foreach (var c in createdDocs)
+                {
+                    if (c != null && c.State != PyCreatedState.Kept && c.State != PyCreatedState.Closed)
+                    {
+                        created.Add(c);
+                    }
+                }
+
+                foreach (var c in createdDocs)
+                {
+                    if (c != null && c.State == PyCreatedState.Kept)
+                    {
+                        created.Add(c);
+                    }
+                }
+
+                foreach (var c in createdDocs)
+                {
+                    if (c != null && c.State == PyCreatedState.Closed)
+                    {
+                        created.Add(c);
+                    }
+                }
+            }
+
+            if (created.Count > 0)
+            {
+                var reportCount = Math.Min(created.Count, MaxCreatedDocsReported);
+                var report = new List<object?>(reportCount);
+                for (var k = 0; k < reportCount; k++)
+                {
+                    report.Add(new Dictionary<string, object?>
+                    {
+                        ["title"] = created[k].Title,
+                        ["state"] = StateWire(created[k].State),
+                    });
+                }
+
+                target["createdDocs"] = report;
+                if (created.Count > MaxCreatedDocsReported)
+                {
+                    target["createdDocsTruncated"] = true;
+                }
+            }
+
+            if (createdDocsIncomplete)
+            {
+                target["createdDocsIncomplete"] = true;
             }
 
             return JsonCodec.Serialize(target);

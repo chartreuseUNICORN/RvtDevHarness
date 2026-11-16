@@ -778,14 +778,22 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RepoSource.Count(src, @"\bkeep\s*[|&^]="), Is.EqualTo(0), "no compound assignment to keep");
             Assert.That(RepoSource.Count(src, @"if \(!keep\)"), Is.EqualTo(1), "the rollback branch reads keep");
 
-            // Every code use of the identifier: string literals and // comments (which say "keep" in prose) are
-            // blanked first, so the count is the declaration plus `if (!keep)` and nothing else (no ref/out/lambda use).
-            var code = System.Text.RegularExpressions.Regex.Replace(src, @"""(?:[^""\\\r\n]|\\.)*""", @"""""");
+            // WP-1.11b (N-A2): `keep` is never handed on by out/ref/in or as a first call argument. Checked on the RAW text.
+            Assert.That(RepoSource.Count(src, @"\b(?:out|ref|in)\s+keep\b"), Is.EqualTo(0), "keep is never passed by out/ref/in");
+            Assert.That(RepoSource.Count(src, @"\(\s*keep\s*,"), Is.EqualTo(0), "keep is never a first argument");
+
+            // Every code use of the identifier: char literals, string literals and // comments (which say "keep" in
+            // prose, or '"' as a char) are blanked first (char literals first, so a '"' cannot open a fake string),
+            // so the count is the declaration plus `if (!keep)` and nothing else (no ref/out/lambda use).
+            var code = System.Text.RegularExpressions.Regex.Replace(src, @"'(?:[^'\\\r\n]|\\.)'", "''");
+            code = System.Text.RegularExpressions.Regex.Replace(code, @"""(?:[^""\\\r\n]|\\.)*""", @"""""");
             code = System.Text.RegularExpressions.Regex.Replace(code, @"//[^\r\n]*", string.Empty);
             Assert.That(RepoSource.Count(code, @"\bkeep\b"), Is.EqualTo(2), "declaration plus `if (!keep)` only");
 
             // F2: each case label is followed by its own body (not a bare break or a different return).
-            Assert.That(RepoSource.Count(src, @"case PyAnswer\.Unconfirmed:\s*return Error\(ErrorCodes\.Exception, UnconfirmedMessage\(finalized\.Unconfirmed!\), runId\);"), Is.EqualTo(1));
+            // WP-1.11b amendments A1 (F3) and A2 (N-R3): the body gained the created-documents note; the
+            // UnconfirmedMessage wording is unchanged.
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.Unconfirmed:\s*return Error\(ErrorCodes\.Exception, UnconfirmedMessage\(finalized\.Unconfirmed!\) \+ createdNote, runId\);"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(src, @"case PyAnswer\.KeepFailed:\s*return Error\(ErrorCodes\.Exception,\s*""python sandbox: keep was approved but assimilating '"""), Is.EqualTo(1));
             Assert.That(RepoSource.Count(src, @"case PyAnswer\.RailTamper:\s*return Error\(RailTamper\.ErrorCode,\s*RailTamper\.Message\(label, null\)"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(src, @"case PyAnswer\.HostThrew when hostEx != null:\s*\{\s*var typeName = RunScope\.Sanitize\(SafeTypeName\(hostEx\)\)"), Is.EqualTo(1));
@@ -799,6 +807,943 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(start, Is.GreaterThanOrEqualTo(0));
             Assert.That(end, Is.GreaterThan(start));
             Assert.That(RepoSource.Count(src.Substring(start, end - start), @"break;"), Is.EqualTo(1), "only Success breaks");
+        }
+
+        // ---- WP-1.11b: PyCreatedDocSet<T> ---------------------------------------------------------------
+
+        /// <summary>Models P14-6: every wrapper is a new object, but two wrappers of one document are Equal.</summary>
+        private sealed class FakeDoc
+        {
+            internal FakeDoc(int id) { Id = id; }
+
+            internal int Id { get; }
+
+            public override bool Equals(object? obj) => obj is FakeDoc other && other.Id == Id;
+
+            public override int GetHashCode() => Id;
+        }
+
+        [Test]
+        public void Add_SameDocumentDifferentWrapper_CountsOnce()
+        {
+            var set = new PyCreatedDocSet<FakeDoc>();
+
+            Assert.That(set.Add(new FakeDoc(1), "A"), Is.True);
+            Assert.That(set.Add(new FakeDoc(1), "A again"), Is.False);
+
+            Assert.That(set.Count, Is.EqualTo(1));
+            Assert.That(set.Incomplete, Is.False);
+            Assert.That(set.EventTitleAt(0), Is.EqualTo("A"), "the first sighting's title is kept");
+        }
+
+        [Test]
+        public void Add_DistinctDocuments_AllTracked_NoCap()
+        {
+            var set = new PyCreatedDocSet<FakeDoc>();
+
+            for (var i = 0; i < 500; i++)
+            {
+                Assert.That(set.Add(new FakeDoc(i), "t" + i), Is.True);
+            }
+
+            Assert.That(set.Count, Is.EqualTo(500));
+            Assert.That(set.DocAt(499).Id, Is.EqualTo(499));
+            Assert.That(PySandboxDecision.MaxCreatedDocsReported, Is.EqualTo(100));
+            Assert.That(set.Incomplete, Is.False);
+        }
+
+        [Test]
+        public void Add_Null_MarksIncomplete_AndIsNotTracked()
+        {
+            var set = new PyCreatedDocSet<FakeDoc>();
+
+            Assert.That(set.Add(null, "x"), Is.False);
+
+            Assert.That(set.Count, Is.EqualTo(0));
+            Assert.That(set.Incomplete, Is.True);
+        }
+
+        [Test]
+        public void MarkIncomplete_SetsFlag()
+        {
+            var set = new PyCreatedDocSet<FakeDoc>();
+            Assert.That(set.Incomplete, Is.False);
+
+            set.MarkIncomplete();
+
+            Assert.That(set.Incomplete, Is.True);
+        }
+
+        [Test]
+        public void EventTitleAt_ReturnsEventTitle()
+        {
+            var set = new PyCreatedDocSet<FakeDoc>();
+            set.Add(new FakeDoc(1), "One.rvt");
+            set.Add(new FakeDoc(2), null);
+
+            Assert.That(set.EventTitleAt(0), Is.EqualTo("One.rvt"));
+            Assert.That(set.EventTitleAt(1), Is.Null);
+            Assert.That(set.DocAt(1).Id, Is.EqualTo(2));
+        }
+
+        /// <summary>A wrapper whose hash cannot be computed (amendment A1, N8).</summary>
+        private sealed class UnhashableDoc
+        {
+            public override bool Equals(object? obj) => ReferenceEquals(this, obj);
+
+            public override int GetHashCode() => throw new InvalidOperationException("unhashable");
+        }
+
+        [Test]
+        public void Add_Unhashable_StillTracked_NoThrow_NotIncomplete()
+        {
+            var set = new PyCreatedDocSet<UnhashableDoc>();
+            var doc = new UnhashableDoc();
+
+            bool first = false, second = false;
+            Assert.DoesNotThrow(() => first = set.Add(doc, "U1"));
+            Assert.DoesNotThrow(() => second = set.Add(doc, "U2"));
+
+            // It cannot be deduplicated, so it is tracked on every sighting: a second close of an invalid document
+            // is AlreadyGone, which costs nothing. It is never dropped and never marks the set incomplete.
+            Assert.That(first, Is.True);
+            Assert.That(second, Is.True);
+            Assert.That(set.Count, Is.EqualTo(2));
+            Assert.That(set.DocAt(0), Is.SameAs(doc));
+            Assert.That(set.DocAt(1), Is.SameAs(doc));
+            Assert.That(set.EventTitleAt(0), Is.EqualTo("U1"));
+            Assert.That(set.EventTitleAt(1), Is.EqualTo("U2"));
+            Assert.That(set.Incomplete, Is.False);
+        }
+
+        // ---- WP-1.11b: DecideCreated ---------------------------------------------------------------------
+
+        private static PyCreatedAction ReferenceCreatedAction(bool kept, bool knownInvalid, bool activeOrUnknown)
+        {
+            if (knownInvalid) return PyCreatedAction.AlreadyGone;
+            if (kept) return PyCreatedAction.KeepOpen;
+            if (activeOrUnknown) return PyCreatedAction.LeaveOpen;
+            return PyCreatedAction.Close;
+        }
+
+        [Test]
+        public void DecideCreated_FullTruthTable()
+        {
+            for (var mask = 0; mask < 8; mask++)
+            {
+                bool kept = (mask & 1) != 0, invalid = (mask & 2) != 0, active = (mask & 4) != 0;
+
+                Assert.That(PySandboxDecision.DecideCreated(kept, invalid, active),
+                            Is.EqualTo(ReferenceCreatedAction(kept, invalid, active)), "mask " + mask);
+            }
+        }
+
+        [Test]
+        public void Invalid_BeatsKept()
+        {
+            Assert.That(PySandboxDecision.DecideCreated(true, true, true), Is.EqualTo(PyCreatedAction.AlreadyGone));
+            Assert.That(PySandboxDecision.DecideCreated(true, true, false), Is.EqualTo(PyCreatedAction.AlreadyGone));
+        }
+
+        [Test]
+        public void Kept_NeverCloses()
+        {
+            Assert.That(PySandboxDecision.DecideCreated(true, false, false), Is.EqualTo(PyCreatedAction.KeepOpen));
+            Assert.That(PySandboxDecision.DecideCreated(true, false, true), Is.EqualTo(PyCreatedAction.KeepOpen));
+        }
+
+        [Test]
+        public void ActiveOrUnknown_NeverCloses_WhenNotKept()
+        {
+            Assert.That(PySandboxDecision.DecideCreated(false, false, true), Is.EqualTo(PyCreatedAction.LeaveOpen));
+        }
+
+        [Test]
+        public void Rollback_NotActive_Closes()
+        {
+            Assert.That(PySandboxDecision.DecideCreated(false, false, false), Is.EqualTo(PyCreatedAction.Close));
+        }
+
+        [Test]
+        public void Default_IsLeaveOpen()
+        {
+            Assert.That(default(PyCreatedAction), Is.EqualTo(PyCreatedAction.LeaveOpen));
+            Assert.That(default(PyCreatedState), Is.EqualTo(PyCreatedState.LeftOpen));
+        }
+
+        // ---- WP-1.11b: CreatedOutcome ---------------------------------------------------------------------
+
+        [Test]
+        public void Close_ConfirmedOnlyWhenReturnedTrueNotThrewAndInvalidAfter()
+        {
+            for (var mask = 0; mask < 8; mask++)
+            {
+                bool returned = (mask & 1) != 0, threw = (mask & 2) != 0, stillValid = (mask & 4) != 0;
+                var expected = returned && !threw && !stillValid ? PyCreatedState.Closed : PyCreatedState.LeftOpen;
+
+                Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.Close, returned, threw, stillValid),
+                            Is.EqualTo(expected), "mask " + mask);
+            }
+        }
+
+        [Test]
+        public void CloseReturnsFalse_IsLeftOpen()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.Close, false, false, false), Is.EqualTo(PyCreatedState.LeftOpen));
+        }
+
+        [Test]
+        public void CloseThrew_IsLeftOpen()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.Close, true, true, false), Is.EqualTo(PyCreatedState.LeftOpen));
+        }
+
+        [Test]
+        public void StillValidAfterClose_IsLeftOpen()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.Close, true, false, true), Is.EqualTo(PyCreatedState.LeftOpen));
+        }
+
+        [Test]
+        public void AlreadyGone_Closed()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.AlreadyGone, false, true, true), Is.EqualTo(PyCreatedState.Closed));
+        }
+
+        [Test]
+        public void KeepOpen_Kept()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.KeepOpen, false, true, true), Is.EqualTo(PyCreatedState.Kept));
+        }
+
+        [Test]
+        public void LeaveOpen_LeftOpen()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome(PyCreatedAction.LeaveOpen, true, false, false), Is.EqualTo(PyCreatedState.LeftOpen));
+        }
+
+        [Test]
+        public void UndefinedEnum_IsLeftOpen()
+        {
+            Assert.That(PySandboxDecision.CreatedOutcome((PyCreatedAction)99, true, false, false), Is.EqualTo(PyCreatedState.LeftOpen));
+        }
+
+        // ---- WP-1.11b: PickTitle / StateWire ---------------------------------------------------------------
+
+        [Test]
+        public void CloseTitleWins()
+        {
+            Assert.That(PySandboxDecision.PickTitle("Fam.rfa", ""), Is.EqualTo("Fam.rfa"));
+            Assert.That(PySandboxDecision.PickTitle("Fam.rfa", "Other"), Is.EqualTo("Fam.rfa"));
+        }
+
+        [Test]
+        public void EventTitleFallback()
+        {
+            Assert.That(PySandboxDecision.PickTitle(null, "Project1"), Is.EqualTo("Project1"));
+            Assert.That(PySandboxDecision.PickTitle("", "Project1"), Is.EqualTo("Project1"));
+        }
+
+        [Test]
+        public void BothEmpty_Untitled()
+        {
+            Assert.That(PySandboxDecision.PickTitle(null, null), Is.EqualTo("(untitled document)"));
+            Assert.That(PySandboxDecision.PickTitle("", ""), Is.EqualTo("(untitled document)"));
+        }
+
+        [Test]
+        public void EditFamilyShape()
+        {
+            Assert.That(PySandboxDecision.PickTitle("Door.rfa", ""), Is.EqualTo("Door.rfa"));
+        }
+
+        [Test]
+        public void StateWire_ThreeStrings_UndefinedIsLeftOpen()
+        {
+            Assert.That(PySandboxDecision.StateWire(PyCreatedState.Closed), Is.EqualTo("closed"));
+            Assert.That(PySandboxDecision.StateWire(PyCreatedState.Kept), Is.EqualTo("kept"));
+            Assert.That(PySandboxDecision.StateWire(PyCreatedState.LeftOpen), Is.EqualTo("leftOpen"));
+            Assert.That(PySandboxDecision.StateWire((PyCreatedState)99), Is.EqualTo("leftOpen"));
+        }
+
+        // ---- WP-1.11b: Merge createdDocs ---------------------------------------------------------------------
+
+        private static Dictionary<string, object?> MergeCreated(string hostJson, IList<PyCreatedDoc>? created, bool incomplete = false) =>
+            ParseObject(PySandboxDecision.Merge(Host(hostJson), 0, new string[0], new PyDocDelta[0], new PyOpenedDoc[0],
+                                                kept: false, txNamesTruncated: false, createdDocs: created,
+                                                createdDocsIncomplete: incomplete));
+
+        [Test]
+        public void Merge_CreatedDocs_WrittenWithTitleAndState()
+        {
+            var merged = MergeCreated("{}", new[]
+            {
+                new PyCreatedDoc("A", PyCreatedState.Closed),
+                new PyCreatedDoc("B", PyCreatedState.Kept),
+                new PyCreatedDoc("C", PyCreatedState.LeftOpen),
+            });
+
+            var list = (List<object?>)merged["createdDocs"]!;
+            Assert.That(list, Has.Count.EqualTo(3));
+            var states = list.Select(o => (string)((Dictionary<string, object?>)o!)["state"]!).OrderBy(s => s, StringComparer.Ordinal).ToList();
+            Assert.That(states, Is.EqualTo(new[] { "closed", "kept", "leftOpen" }));
+            var byTitle = list.Cast<Dictionary<string, object?>>().ToDictionary(d => (string)d["title"]!, d => (string)d["state"]!);
+            Assert.That(byTitle["A"], Is.EqualTo("closed"));
+            Assert.That(byTitle["B"], Is.EqualTo("kept"));
+            Assert.That(byTitle["C"], Is.EqualTo("leftOpen"));
+            Assert.That(merged.ContainsKey("createdDocsTruncated"), Is.False);
+            Assert.That(merged.ContainsKey("createdDocsIncomplete"), Is.False);
+        }
+
+        [Test]
+        public void Merge_NoCreatedDocs_KeyAbsent()
+        {
+            Assert.That(MergeCreated("{}", null).ContainsKey("createdDocs"), Is.False);
+            Assert.That(MergeCreated("{}", new List<PyCreatedDoc>()).ContainsKey("createdDocs"), Is.False);
+            Assert.That(MergeCreated("{}", new PyCreatedDoc[] { null! }).ContainsKey("createdDocs"), Is.False);
+        }
+
+        [Test]
+        public void Merge_CreatedDocs_NonClosedReportedFirst_CappedAtMax()
+        {
+            var many = new List<PyCreatedDoc>();
+            for (var i = 0; i < 150; i++)
+            {
+                many.Add(new PyCreatedDoc("c" + i, PyCreatedState.Closed));
+            }
+
+            many.Add(new PyCreatedDoc("stuck", PyCreatedState.LeftOpen));
+
+            var merged = MergeCreated("{}", many);
+
+            var list = (List<object?>)merged["createdDocs"]!;
+            Assert.That(list, Has.Count.EqualTo(PySandboxDecision.MaxCreatedDocsReported));
+            Assert.That(((Dictionary<string, object?>)list[0]!)["title"], Is.EqualTo("stuck"));
+            Assert.That(((Dictionary<string, object?>)list[0]!)["state"], Is.EqualTo("leftOpen"));
+            Assert.That(merged["createdDocsTruncated"], Is.EqualTo(true));
+
+            var exact = new List<PyCreatedDoc>();
+            for (var i = 0; i < PySandboxDecision.MaxCreatedDocsReported; i++)
+            {
+                exact.Add(new PyCreatedDoc("c" + i, PyCreatedState.Closed));
+            }
+
+            var atCap = MergeCreated("{}", exact);
+            Assert.That((List<object?>)atCap["createdDocs"]!, Has.Count.EqualTo(PySandboxDecision.MaxCreatedDocsReported));
+            Assert.That(atCap.ContainsKey("createdDocsTruncated"), Is.False);
+        }
+
+        [Test]
+        public void Merge_CreatedDocsIncomplete_ParameterSetsKey()
+        {
+            Assert.That(MergeCreated("{}", null, incomplete: true)["createdDocsIncomplete"], Is.EqualTo(true));
+            Assert.That(MergeCreated("{}", null, incomplete: false).ContainsKey("createdDocsIncomplete"), Is.False);
+            Assert.That(MergeCreated("{\"createdDocsIncomplete\":true}", null, incomplete: false).ContainsKey("createdDocsIncomplete"), Is.False);
+        }
+
+        [TestCase("CreatedDocs")]
+        [TestCase("CREATEDDOCS")]
+        [TestCase("createdDocs")]
+        [TestCase("createdDocsTruncated")]
+        [TestCase("CreatedDocsIncomplete")]
+        public void Merge_CaseVariantsOfNewKernelKeys_AreRemoved(string variant)
+        {
+            var merged = MergeCreated("{\"" + variant + "\":[{\"title\":\"x\",\"state\":\"closed\"}]}", null);
+
+            Assert.That(merged.Keys.Where(k => string.Equals(k, variant, StringComparison.OrdinalIgnoreCase)), Is.Empty,
+                        "a host cannot forge " + variant);
+        }
+
+        // ---- WP-1.11b amendment A1 (N4): report order is left open, then kept, then closed ---------------------
+
+        private static List<string> CreatedTitles(Dictionary<string, object?> merged) =>
+            ((List<object?>)merged["createdDocs"]!).Select(o => (string)((Dictionary<string, object?>)o!)["title"]!).ToList();
+
+        [Test]
+        public void Merge_CreatedDocs_OrderIsLeftOpenThenKeptThenClosed_StableWithinEach()
+        {
+            var merged = MergeCreated("{}", new[]
+            {
+                new PyCreatedDoc("c1", PyCreatedState.Closed),
+                new PyCreatedDoc("k1", PyCreatedState.Kept),
+                new PyCreatedDoc("l1", PyCreatedState.LeftOpen),
+                new PyCreatedDoc("c2", PyCreatedState.Closed),
+                new PyCreatedDoc("k2", PyCreatedState.Kept),
+                new PyCreatedDoc("u1", (PyCreatedState)99),
+                new PyCreatedDoc("l2", PyCreatedState.LeftOpen),
+            });
+
+            Assert.That(CreatedTitles(merged), Is.EqualTo(new[] { "l1", "u1", "l2", "k1", "k2", "c1", "c2" }),
+                        "an undefined state reports as leftOpen and ranks with it");
+        }
+
+        [Test]
+        public void Merge_CreatedDocs_150KeptPlusOneLeftOpen_TheLeftOpenIsReported()
+        {
+            var many = new List<PyCreatedDoc>();
+            for (var i = 0; i < 150; i++)
+            {
+                many.Add(new PyCreatedDoc("k" + i, PyCreatedState.Kept));
+            }
+
+            many.Add(new PyCreatedDoc("stuck", PyCreatedState.LeftOpen));
+
+            var merged = MergeCreated("{}", many);
+
+            var list = (List<object?>)merged["createdDocs"]!;
+            Assert.That(list, Has.Count.EqualTo(PySandboxDecision.MaxCreatedDocsReported));
+            Assert.That(((Dictionary<string, object?>)list[0]!)["title"], Is.EqualTo("stuck"));
+            Assert.That(((Dictionary<string, object?>)list[0]!)["state"], Is.EqualTo("leftOpen"));
+            Assert.That(((Dictionary<string, object?>)list[1]!)["state"], Is.EqualTo("kept"));
+            Assert.That(merged["createdDocsTruncated"], Is.EqualTo(true));
+        }
+
+        [Test]
+        public void Merge_CreatedDocs_KeptRankAheadOfClosed_UnderTheCap()
+        {
+            var many = new List<PyCreatedDoc>();
+            for (var i = 0; i < 150; i++)
+            {
+                many.Add(new PyCreatedDoc("c" + i, PyCreatedState.Closed));
+            }
+
+            many.Add(new PyCreatedDoc("kept-one", PyCreatedState.Kept));
+
+            var titles = CreatedTitles(MergeCreated("{}", many));
+
+            Assert.That(titles[0], Is.EqualTo("kept-one"));
+            Assert.That(titles, Has.Count.EqualTo(PySandboxDecision.MaxCreatedDocsReported));
+        }
+
+        // ---- WP-1.11b amendment A1 (F3): the error-answer note ----------------------------------------------------
+
+        private const string NoteTail = " document(s) this run created are still open and unsaved; see the shim log.";
+
+        [Test]
+        public void CreatedLeftOpenNote_NoneLeftOpen_IsEmpty()
+        {
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(null), Is.EqualTo(string.Empty));
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(new List<PyCreatedDoc>()), Is.EqualTo(string.Empty));
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(new PyCreatedDoc[] { null! }), Is.EqualTo(string.Empty));
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(new[]
+            {
+                new PyCreatedDoc("c", PyCreatedState.Closed),
+                new PyCreatedDoc("k", PyCreatedState.Kept),
+            }), Is.EqualTo(string.Empty));
+        }
+
+        [Test]
+        public void CreatedLeftOpenNote_ExactText_CountsOnlyLeftOpen()
+        {
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(new[] { new PyCreatedDoc("l", PyCreatedState.LeftOpen) }),
+                        Is.EqualTo(" 1 document(s) this run created are still open and unsaved; see the shim log."));
+
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(new[]
+            {
+                new PyCreatedDoc("c", PyCreatedState.Closed),
+                new PyCreatedDoc("l1", PyCreatedState.LeftOpen),
+                null!,
+                new PyCreatedDoc("k", PyCreatedState.Kept),
+                new PyCreatedDoc("l2", PyCreatedState.LeftOpen),
+                new PyCreatedDoc("u", (PyCreatedState)99),
+            }), Is.EqualTo(" 3" + NoteTail), "two LeftOpen plus one undefined state (reported as leftOpen)");
+        }
+
+        [Test]
+        public void CreatedLeftOpenNote_CountsTheFullList_NotTheReportCap()
+        {
+            var many = new List<PyCreatedDoc>();
+            for (var i = 0; i < 150; i++)
+            {
+                many.Add(new PyCreatedDoc("l" + i, PyCreatedState.LeftOpen));
+            }
+
+            Assert.That(PySandboxDecision.CreatedLeftOpenNote(many), Is.EqualTo(" 150" + NoteTail));
+        }
+
+        // ---- WP-1.11b amendment A2 (re-audit N-R3): the incomplete-tracking note ---------------------------------
+
+        private const string IncompleteNote = " A document this run created may not have been tracked; see the shim log.";
+
+        [Test]
+        public void CreatedIncompleteNote_ExactText_OnlyWhenIncomplete()
+        {
+            Assert.That(PySandboxDecision.CreatedIncompleteNote(true),
+                        Is.EqualTo(" A document this run created may not have been tracked; see the shim log."));
+            Assert.That(PySandboxDecision.CreatedIncompleteNote(false), Is.EqualTo(string.Empty));
+        }
+
+        [Test]
+        public void CreatedErrorNote_IsLeftOpenNoteThenIncompleteNote()
+        {
+            var leftOpen = new[] { new PyCreatedDoc("l", PyCreatedState.LeftOpen), new PyCreatedDoc("k", PyCreatedState.Kept) };
+
+            Assert.That(PySandboxDecision.CreatedErrorNote(null, false), Is.EqualTo(string.Empty));
+            Assert.That(PySandboxDecision.CreatedErrorNote(new[] { new PyCreatedDoc("c", PyCreatedState.Closed) }, false), Is.EqualTo(string.Empty));
+            Assert.That(PySandboxDecision.CreatedErrorNote(null, true), Is.EqualTo(IncompleteNote));
+            Assert.That(PySandboxDecision.CreatedErrorNote(leftOpen, false), Is.EqualTo(" 1" + NoteTail));
+            Assert.That(PySandboxDecision.CreatedErrorNote(leftOpen, true), Is.EqualTo(" 1" + NoteTail + IncompleteNote));
+        }
+
+        // ---- WP-1.11b amendment A2 (re-audit F2): a single created document is reported ---------------------------
+
+        [Test]
+        public void Merge_CreatedDocs_SingleEntry_IsReported()
+        {
+            var cases = new[]
+            {
+                new KeyValuePair<PyCreatedState, string>(PyCreatedState.LeftOpen, "leftOpen"),
+                new KeyValuePair<PyCreatedState, string>(PyCreatedState.Kept, "kept"),
+                new KeyValuePair<PyCreatedState, string>(PyCreatedState.Closed, "closed"),
+            };
+
+            foreach (var c in cases)
+            {
+                var merged = MergeCreated("{}", new[] { new PyCreatedDoc("only", c.Key) });
+
+                Assert.That(merged.ContainsKey("createdDocs"), Is.True, c.Value);
+                var list = (List<object?>)merged["createdDocs"]!;
+                Assert.That(list, Has.Count.EqualTo(1), c.Value);
+                Assert.That(((Dictionary<string, object?>)list[0]!)["title"], Is.EqualTo("only"), c.Value);
+                Assert.That(((Dictionary<string, object?>)list[0]!)["state"], Is.EqualTo(c.Value));
+                Assert.That(merged.ContainsKey("createdDocsTruncated"), Is.False, c.Value);
+            }
+        }
+
+        // ---- WP-1.11b amendment A2 (re-audit F4): AnyMatches, the Equals-only open-at-start guard ----------------
+
+        [Test]
+        public void AnyMatches_NullOrEmpty_IsFalse()
+        {
+            Assert.That(PySandboxDecision.AnyMatches<FakeDoc>(null, d => true), Is.False);
+            Assert.That(PySandboxDecision.AnyMatches(new List<FakeDoc>(), d => true), Is.False);
+            Assert.That(PySandboxDecision.AnyMatches(new FakeDoc[] { null! }, d => true), Is.False, "a null item is never asked");
+        }
+
+        [Test]
+        public void AnyMatches_FindsFirstMiddleAndLast_ByEqualsAcrossWrappers()
+        {
+            var atStart = new List<FakeDoc> { new FakeDoc(1), new FakeDoc(2), new FakeDoc(3) };
+
+            Assert.That(PySandboxDecision.AnyMatches(atStart, s => s.Equals(new FakeDoc(1))), Is.True, "first");
+            Assert.That(PySandboxDecision.AnyMatches(atStart, s => s.Equals(new FakeDoc(2))), Is.True, "middle");
+            Assert.That(PySandboxDecision.AnyMatches(atStart, s => s.Equals(new FakeDoc(3))), Is.True, "last");
+            Assert.That(PySandboxDecision.AnyMatches(atStart, s => s.Equals(new FakeDoc(4))), Is.False, "absent");
+        }
+
+        [Test]
+        public void AnyMatches_AsksEveryItemInOrder_UntilTheFirstMatch()
+        {
+            var items = new List<FakeDoc> { new FakeDoc(1), null!, new FakeDoc(2), new FakeDoc(3), new FakeDoc(4) };
+
+            var asked = new List<int>();
+            Assert.That(PySandboxDecision.AnyMatches(items, s => { asked.Add(s.Id); return false; }), Is.False);
+            Assert.That(asked, Is.EqualTo(new[] { 1, 2, 3, 4 }), "every non-null item, first to last, once");
+
+            asked.Clear();
+            Assert.That(PySandboxDecision.AnyMatches(items, s => { asked.Add(s.Id); return s.Id == 3; }), Is.True);
+            Assert.That(asked, Is.EqualTo(new[] { 1, 2, 3 }), "stops at the first match");
+        }
+
+        [Test]
+        public void AnyMatches_ThrowingPredicate_Propagates_NullPredicateThrows()
+        {
+            // CloseCreated's per-document catch then reports the document left open: the fail-closed outcome.
+            Assert.Throws<InvalidOperationException>(() =>
+                PySandboxDecision.AnyMatches(new[] { new FakeDoc(1) }, s => throw new InvalidOperationException("boom")));
+            Assert.Throws<ArgumentNullException>(() => PySandboxDecision.AnyMatches(new[] { new FakeDoc(1) }, null!));
+            Assert.Throws<ArgumentNullException>(() => PySandboxDecision.AnyMatches<FakeDoc>(null, null!));
+        }
+
+        // ---- WP-1.11b: source pins on PySandbox.cs -----------------------------------------------------------
+
+        [Test]
+        public void PySandbox_CreatedDocs_WiringIsPinned()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            Assert.That(RepoSource.Count(src, @"new PyCreatedDocSet<Document>\(\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"app\.DocumentCreated \+= createdHandler"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"app\.DocumentCreated -= createdHandler"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"created\.Add\(d, TitleOrNull\(d\)\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.DecideCreated\(kept, knownInvalid, activeOrUnknown\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.CreatedOutcome\(action, closeReturned, closeThrew, stillValid\)"), Is.EqualTo(1));
+            // Amendment A1 (N1) added openAtStart to the call.
+            Assert.That(RepoSource.Count(src, @"CloseCreated\(uiApp, created, openAtStart, kept\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.PickTitle\(TitleOrNull\(d\), created\.EventTitleAt\(k\)\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.Merge\(hostObj!, txCount, txNames\.Names, deltas, openedDocs, kept, txNames\.Truncated, createdDocs, created\.Incomplete\)"), Is.EqualTo(1));
+
+            // Close() and Close(true) save: only the two Close(false) calls (opened + created) may exist.
+            Assert.That(RepoSource.Count(src, @"\.Close\("), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(src, @"\.Close\(false\)"), Is.EqualTo(2));
+        }
+
+        // WP-1.11b amendment A1 (audit F2): the subscription, the handler and the single CloseCreated call are pinned
+        // by how they are used, not only by their text.
+
+        [Test]
+        public void PySandbox_CreatedDocs_SubscriptionAndHandlerUseArePinned()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            // S1: the flag that drives the unsubscribe is set right after the subscribe, and the unsubscribe reads it.
+            Assert.That(RepoSource.Count(src, @"app\.DocumentCreated \+= createdHandler;\s*createdSubscribed = true;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"\bcreatedSubscribed\s*=(?!=)"), Is.EqualTo(2), "declaration false, then true after the subscribe");
+            Assert.That(RepoSource.Count(src, @"if \(createdSubscribed\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"if \(createdSubscribed\)\s*\{\s*try\s*\{\s*app\.DocumentCreated -= createdHandler;"), Is.EqualTo(1));
+
+            // S3: the subscribed handler is OnCreated itself.
+            Assert.That(RepoSource.Count(src, @"var createdHandler = new EventHandler<DocumentCreatedEventArgs>\(OnCreated\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"new EventHandler<DocumentCreatedEventArgs>\("), Is.EqualTo(1));
+
+            // O1: exactly one call (plus the definition); its position after `var kept` is pinned by the order test.
+            Assert.That(RepoSource.Count(src, @"\bCloseCreated\("), Is.EqualTo(2), "one call and the definition");
+
+            // S4: both failure paths of the handler mark the set incomplete.
+            Assert.That(RepoSource.Count(src, @"created\.MarkIncomplete\(\)"), Is.EqualTo(2));
+
+            // S2: OnCreated filters nothing: its only early return is the null-document path, which marks the set.
+            var start = src.IndexOf("void OnCreated(", StringComparison.Ordinal);
+            var end = src.IndexOf("var changedHandler", start + 1, StringComparison.Ordinal);
+            Assert.That(start, Is.GreaterThanOrEqualTo(0));
+            Assert.That(end, Is.GreaterThan(start));
+            var handler = src.Substring(start, end - start);
+            Assert.That(RepoSource.Count(handler, @"\breturn\b"), Is.EqualTo(1), "one early return");
+            Assert.That(RepoSource.Count(handler, @"if \(d == null\)\s*\{\s*created\.MarkIncomplete\(\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(handler, @"\bif\b"), Is.EqualTo(1), "no other condition can skip a created document");
+            Assert.That(RepoSource.Count(handler, @"created\.MarkIncomplete\(\)"), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(handler, @"created\.Add\("), Is.EqualTo(1));
+
+            // Amendment A2 (re-audit F5): `d` is the event's document, assigned once, and the tracked value is that `d`.
+            var handlerCode = StripLiteralsAndComments(handler);
+            Assert.That(RepoSource.Count(handlerCode, @"var d = e\?\.Document;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(handlerCode, @"\bd\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(1), "only the declaration assigns d");
+            Assert.That(RepoSource.Count(handlerCode, @"\b(?:out|ref|in)\s+d\b"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(handlerCode, @"created\.Add\(d, TitleOrNull\(d\)\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(handlerCode, @"\bd\b"), Is.EqualTo(4), "declaration, null check, Add and TitleOrNull");
+        }
+
+        // WP-1.11b amendments A1 (audit F3) and A2 (re-audit N-R3): every error answer after the created documents
+        // were handled names how many are still open, and whether a creation may have gone untracked.
+
+        [Test]
+        public void PySandbox_ErrorAnswers_CarryTheCreatedNote()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+            var code = StripLiteralsAndComments(src);
+
+            Assert.That(RepoSource.Count(src, @"var createdNote = PySandboxDecision\.CreatedErrorNote\(createdDocs, created\.Incomplete\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bcreatedNote\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(1), "assigned once, at its declaration");
+            Assert.That(RepoSource.Count(src, @"\+ createdNote\b"), Is.EqualTo(7),
+                        "Unconfirmed, KeepFailed, RailTamper, HostThrew, HostNotObject, default and the Merge failure");
+            Assert.That(RepoSource.Count(code, @"\bcreatedNote\b"), Is.EqualTo(8), "the declaration plus seven uses");
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.Created(?:LeftOpen|Incomplete|Error)Note\("), Is.EqualTo(1), "the one combined note call");
+
+            // The note is computed after the created documents were handled and before the answer is chosen.
+            var closeCreated = src.IndexOf("CloseCreated(uiApp, created, openAtStart, kept)", StringComparison.Ordinal);
+            var note = src.IndexOf("var createdNote", StringComparison.Ordinal);
+            var answer = src.IndexOf("switch (PySandboxDecision.SelectAnswer(", StringComparison.Ordinal);
+            Assert.That(closeCreated, Is.GreaterThanOrEqualTo(0));
+            Assert.That(closeCreated, Is.LessThan(note));
+            Assert.That(note, Is.LessThan(answer));
+
+            // Each error body in the answer switch carries it before its runId (the HostThrew body sets Message).
+            var start = src.IndexOf("switch (PySandboxDecision.SelectAnswer(", StringComparison.Ordinal);
+            var end = src.IndexOf("return new CoreResultResponse", start, StringComparison.Ordinal);
+            Assert.That(end, Is.GreaterThan(start));
+            var tail = src.Substring(start, end - start);
+            Assert.That(RepoSource.Count(tail, @"\+ createdNote,\s*runId\)"), Is.EqualTo(6), "every Error(...) body: Unconfirmed, KeepFailed, RailTamper, HostNotObject, default and the Merge failure");
+            Assert.That(RepoSource.Count(tail, @"""python sandbox: unexpected answer state"" \+ createdNote, runId\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(tail, @"retry once it finished\."" \+ createdNote,\s*Stack ="), Is.EqualTo(1));
+        }
+
+        // WP-1.11b amendment A2 (re-audit F3): the created-documents list flows unchanged from CloseCreated to the
+        // log, the note and Merge. Counted on comment- and literal-stripped text.
+
+        [Test]
+        public void PySandbox_CreatedDocsFlow_IsNeverAlteredAfterCloseCreated()
+        {
+            var code = StripLiteralsAndComments(RepoSource.ReadShim("PySandbox.cs"));
+
+            Assert.That(RepoSource.Count(code, @"var createdDocs = CloseCreated\(uiApp, created, openAtStart, kept\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bcreatedDocs\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(1), "assigned once, at its declaration");
+            Assert.That(RepoSource.Count(code, @"\bcreatedDocs\.(?!Count\b)"), Is.EqualTo(0), "no member call (Clear, RemoveAll, Add, ...) other than Count");
+            Assert.That(RepoSource.Count(code, @"\bcreatedDocs\.Count\b"), Is.EqualTo(1), "the log line");
+            Assert.That(RepoSource.Count(code, @"\b(?:out|ref)\s+createdDocs\b"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(code, @"\bin\s+createdDocs\b"), Is.EqualTo(1), "only the foreach; never an `in` argument");
+            Assert.That(RepoSource.Count(code, @"foreach \(var c in createdDocs\)"), Is.EqualTo(1), "the log counts");
+            Assert.That(RepoSource.Count(code, @"PySandboxDecision\.CreatedErrorNote\(createdDocs, created\.Incomplete\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"txNames\.Truncated, createdDocs, created\.Incomplete\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bcreatedDocs\b"), Is.EqualTo(5), "declaration, log loop, log count, note, Merge");
+
+            // The tracked set itself is created once and never replaced.
+            Assert.That(RepoSource.Count(code, @"var created = new PyCreatedDocSet<Document>\(\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bcreated\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bcreated\.Incomplete\b"), Is.EqualTo(2), "the note and Merge");
+
+            // `kept` is decided once and never reassigned anywhere in the file.
+            Assert.That(RepoSource.Count(code, @"\bkept\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(1), "only `var kept = ...IsKept(...)`");
+        }
+
+        /// <summary>Blanks char literals, then string literals, then `//` comments (the 1.11a keep-pin recipe).</summary>
+        private static string StripLiteralsAndComments(string src)
+        {
+            var code = System.Text.RegularExpressions.Regex.Replace(src, @"'(?:[^'\\\r\n]|\\.)'", "''");
+            code = System.Text.RegularExpressions.Regex.Replace(code, @"""(?:[^""\\\r\n]|\\.)*""", @"""""");
+            return System.Text.RegularExpressions.Regex.Replace(code, @"//[^\r\n]*", string.Empty);
+        }
+
+        [Test]
+        public void PySandbox_CreatedDocs_OrderIsPinned()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            var finalize = src.IndexOf("FinalizeGroups(groups, groupTitles, verdict)", StringComparison.Ordinal);
+            var closeOpened = src.IndexOf("CloseOpened(opened", StringComparison.Ordinal);
+            var keptAt = src.IndexOf("var kept = PySandboxDecision.IsKept", StringComparison.Ordinal);
+            var closeCreated = src.IndexOf("CloseCreated(uiApp, created, openAtStart, kept)", StringComparison.Ordinal);
+
+            Assert.That(finalize, Is.GreaterThanOrEqualTo(0));
+            Assert.That(closeOpened, Is.GreaterThanOrEqualTo(0));
+            Assert.That(keptAt, Is.GreaterThanOrEqualTo(0));
+            Assert.That(closeCreated, Is.GreaterThanOrEqualTo(0));
+            Assert.That(finalize, Is.LessThan(keptAt), "groups end before the keep decision");
+            Assert.That(closeOpened, Is.LessThan(keptAt), "opened documents are closed before the keep decision");
+            Assert.That(keptAt, Is.LessThan(closeCreated), "created documents are decided only after the keep decision");
+        }
+
+        [Test]
+        public void PySandbox_CloseCreated_CloseIsGatedByTheDecision()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            var start = src.IndexOf("private static List<PyCreatedDoc> CloseCreated(", StringComparison.Ordinal);
+            Assert.That(start, Is.GreaterThanOrEqualTo(0));
+            var end = src.IndexOf("private static", start + 1, StringComparison.Ordinal);
+            Assert.That(end, Is.GreaterThan(start));
+            var body = src.Substring(start, end - start);
+
+            Assert.That(RepoSource.Count(body, @"\.Close\(false\)"), Is.EqualTo(1), "one Close(false) in the method");
+            Assert.That(RepoSource.Count(body, @"\.Close\("), Is.EqualTo(1), "no Close() or Close(true)");
+
+            var caseAt = body.IndexOf("case PyCreatedAction.Close:", StringComparison.Ordinal);
+            var closeAt = body.IndexOf(".Close(false)", StringComparison.Ordinal);
+            Assert.That(caseAt, Is.GreaterThanOrEqualTo(0));
+            Assert.That(closeAt, Is.GreaterThan(caseAt), "Close(false) follows its case label");
+            var nextCase = body.IndexOf("case PyCreatedAction.", caseAt + 1, StringComparison.Ordinal);
+            var nextDefault = body.IndexOf("default:", caseAt + 1, StringComparison.Ordinal);
+            var limit = new[] { nextCase, nextDefault }.Where(i => i >= 0).DefaultIfEmpty(int.MaxValue).Min();
+            Assert.That(closeAt, Is.LessThan(limit), "Close(false) precedes the next case or default");
+            Assert.That(RepoSource.Count(body, @"case PyCreatedAction\.Close:"), Is.EqualTo(1));
+
+            // Amendment A1 (N3): a missing uiApp is unknown through its own branch, never through `?.` (which would
+            // now read as "no active document", meaning not active, so the document would be closed).
+            Assert.That(RepoSource.Count(body, @"uiApp\.ActiveUIDocument\?\.Document"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"uiApp\?\."), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(body, @"\.Equals\(d\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"ReferenceEquals"), Is.EqualTo(0));
+
+            Assert.That(RepoSource.Count(body, @"closeThrew = true"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"stillValid = true"), Is.EqualTo(1));
+
+            // Was 1 before amendment A1: the N3 change added the explicit missing-uiApp branch next to the catch.
+            Assert.That(RepoSource.Count(body, @"activeOrUnknown = true"), Is.EqualTo(2), "the missing-uiApp branch and the catch");
+        }
+
+        // WP-1.11b amendment A1 (audit F1): CloseCreated's RESULTS are pinned by how they are computed and used, so a
+        // forced action, a constant switch, a negated or constant read, a fixed report state or a reassigned `kept`
+        // each changes a count.
+
+        [Test]
+        public void PySandbox_CloseCreated_ResultsAreBoundToTheirUse()
+        {
+            var body = CloseCreatedBody();
+
+            // The action is DecideCreated's result, assigned once, and the switch reads it.
+            Assert.That(RepoSource.Count(body, @"var action = PySandboxDecision\.DecideCreated\(kept, knownInvalid, activeOrUnknown\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\baction\s*[|&^+-]?=(?!=)"), Is.EqualTo(1), "only the declaration assigns action");
+            Assert.That(RepoSource.Count(body, @"switch \(action\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bswitch\b"), Is.EqualTo(1));
+
+            // knownInvalid: the read, or false when the read throws (then the decision never says AlreadyGone).
+            Assert.That(RepoSource.Count(body, @"knownInvalid = !d\.IsValidObject;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"catch\s*\{\s*knownInvalid = false;\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bknownInvalid\s*[|&^]?=(?!=)"), Is.EqualTo(2));
+
+            // activeOrUnknown (N3): a read with no active document is NOT active; a throw is unknown.
+            Assert.That(RepoSource.Count(body, @"activeOrUnknown = active != null && active\.Equals\(d\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"if \(uiApp == null\)\s*\{\s*activeOrUnknown = true;\s*\}\s*else\s*\{\s*var active = uiApp\.ActiveUIDocument\?\.Document;\s*activeOrUnknown = active != null && active\.Equals\(d\);\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"catch\s*\{\s*activeOrUnknown = true;\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bactiveOrUnknown\s*[|&^]?=(?!=)"), Is.EqualTo(3));
+            Assert.That(RepoSource.Count(body, @"\buiApp\b"), Is.EqualTo(3), "the parameter, the null check and the one read");
+
+            // stillValid: false unless a Close was attempted; then the read, or true when the read throws.
+            Assert.That(RepoSource.Count(body, @"var stillValid = false;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"stillValid = d\.IsValidObject;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"catch\s*\{\s*stillValid = true;\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bstillValid\s*[|&^]?=(?!=)"), Is.EqualTo(3));
+
+            // closeReturned / closeThrew: only the Close call and its catch set them.
+            Assert.That(RepoSource.Count(body, @"var closeReturned = false;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"closeReturned = d\.Close\(false\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bcloseReturned\s*[|&^]?=(?!=)"), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(body, @"var closeThrew = false;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bcloseThrew\s*[|&^]?=(?!=)"), Is.EqualTo(2));
+
+            // The reported state is CreatedOutcome's result; the only other entry is the unexpected-failure LeftOpen.
+            Assert.That(RepoSource.Count(body, @"var state = PySandboxDecision\.CreatedOutcome\(action, closeReturned, closeThrew, stillValid\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"\bstate\s*[|&^]?=(?!=)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"result\.Add\(new PyCreatedDoc\(title, state\)\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"result\.Add\(new PyCreatedDoc\(title, PyCreatedState\.LeftOpen\)\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body, @"new PyCreatedDoc\("), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(body, @"PyCreatedState\.Closed"), Is.EqualTo(0), "CloseCreated never names Closed itself");
+
+            // `kept` is the caller's decision: never reassigned here (A8/A9).
+            Assert.That(RepoSource.Count(body, @"\bkept\s*[|&^]?=(?!=)"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(body, @"\bkept\b\s*(?:\+\+|--)"), Is.EqualTo(0));
+        }
+
+        // WP-1.11b amendment A2 (re-audit F1 plus the sweep): every tracked document is visited, and no local result
+        // is reassigned. Counted on literal- and comment-stripped text, so prose cannot hide or fake a match.
+
+        [Test]
+        public void PySandbox_CloseCreated_LoopAndLocalsArePinned()
+        {
+            var code = StripLiteralsAndComments(CloseCreatedBody());
+            const string Assign = @"\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)";
+
+            // F1: one loop, over every index from 0 to Count - 1, step 1.
+            Assert.That(RepoSource.Count(code, @"for \(var k = 0; k < created\.Count; k\+\+\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\b(?:for|foreach|while|do)\b"), Is.EqualTo(1), "the one loop");
+            Assert.That(RepoSource.Count(code, @"\bk" + Assign), Is.EqualTo(2), "`var k = 0` and `k++` only");
+            Assert.That(RepoSource.Count(code, @"\bk\b"), Is.EqualTo(5), "declaration, bound, step, DocAt(k), EventTitleAt(k)");
+            Assert.That(RepoSource.Count(code, @"\bbreak;"), Is.EqualTo(2), "the two switch sections; no loop exit");
+            Assert.That(RepoSource.Count(code, @"\breturn\b"), Is.EqualTo(1), "only `return result;` after the loop");
+            Assert.That(RepoSource.Count(code, @"\bgoto\b"), Is.EqualTo(0));
+
+            // The document is the k-th tracked one, read once.
+            Assert.That(RepoSource.Count(code, @"var d = created\.DocAt\(k\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bd" + Assign), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"created\.EventTitleAt\(k\)"), Is.EqualTo(1));
+
+            // The result list: created once, only appended to, returned.
+            Assert.That(RepoSource.Count(code, @"var result = new List<PyCreatedDoc>\(created\.Count\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bresult" + Assign), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bresult\.(?!Add\()"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(code, @"\bresult\.Add\("), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(code, @"return result;"), Is.EqualTo(1));
+
+            // The title: the fallback, then PickTitle's answer; nothing else writes it.
+            Assert.That(RepoSource.Count(code, @"var title = """";"), Is.EqualTo(1), "the fallback literal (blanked)");
+            Assert.That(RepoSource.Count(code, @"\btitle" + Assign), Is.EqualTo(2));
+
+            // The active read is assigned once.
+            Assert.That(RepoSource.Count(code, @"\bactive" + Assign), Is.EqualTo(1));
+
+            // The remaining results are assigned exactly as ResultsAreBoundToTheirUse expects, also on stripped text.
+            Assert.That(RepoSource.Count(code, @"\baction" + Assign), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bstate" + Assign), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bknownInvalid" + Assign), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(code, @"\bactiveOrUnknown" + Assign), Is.EqualTo(3));
+            Assert.That(RepoSource.Count(code, @"\bstillValid" + Assign), Is.EqualTo(3));
+            Assert.That(RepoSource.Count(code, @"\bcloseReturned" + Assign), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(code, @"\bcloseThrew" + Assign), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(code, @"\bkept" + Assign), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(code, @"\b(?:out|ref|in)\s+\w+"), Is.EqualTo(0), "no local is handed out by out/ref/in");
+        }
+
+        // WP-1.11b amendments A1 (N1) and A2 (F4, N-R1): a document that was open before the run is never closed nor
+        // reported by CloseCreated. It is matched by Equals only (never IsSameDocument's title/path fallback, which
+        // could over-match), the skip is logged as SECURITY, and the guard runs before any decision.
+
+        [Test]
+        public void PySandbox_CloseCreated_SkipsDocumentsOpenAtStart()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+            var body = CloseCreatedBody();
+            var code = StripLiteralsAndComments(body);
+
+            Assert.That(RepoSource.Count(src, @"private static List<PyCreatedDoc> CloseCreated\(UIApplication\? uiApp, PyCreatedDocSet<Document> created,\s*List<Document> openAtStart, bool kept\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(body,
+                @"if \(PySandboxDecision\.AnyMatches\(openAtStart, s => SameDocumentByEquals\(s, d\)\)\)\s*\{\s*" +
+                @"SafeError\(""SECURITY: python sandbox: '"" \+ title \+ ""' raised DocumentCreated during the run but was open before it; the harness left it open and did not report it\.""\);\s*" +
+                @"continue;\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bopenAtStart\b"), Is.EqualTo(2), "the parameter and the guard");
+            Assert.That(RepoSource.Count(code, @"IndexOf\("), Is.EqualTo(0), "never IndexOf/IsSameDocument (title/path over-match)");
+            Assert.That(RepoSource.Count(code, @"IsSameDocument"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(code, @"AnyMatches\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"SameDocumentByEquals\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"SameDocumentByEquals\("), Is.EqualTo(3), "definition, OnOpened dedupe, CloseCreated guard");
+            Assert.That(RepoSource.Count(src, @"IndexOf\(d, openAtStart\) >= 0"), Is.EqualTo(1), "CloseOpened only");
+            Assert.That(RepoSource.Count(body, @"SafeError\(""SECURITY: "), Is.EqualTo(3), "the guard skip, a left-open document, an unexpected failure");
+            Assert.That(RepoSource.Count(body, @"WARNING"), Is.EqualTo(0));
+
+            var guard = body.IndexOf("if (PySandboxDecision.AnyMatches(openAtStart,", StringComparison.Ordinal);
+            var decide = body.IndexOf("PySandboxDecision.DecideCreated(", StringComparison.Ordinal);
+            var close = body.IndexOf(".Close(false)", StringComparison.Ordinal);
+            var report = body.IndexOf("result.Add(new PyCreatedDoc(title, state));", StringComparison.Ordinal);
+            Assert.That(guard, Is.GreaterThanOrEqualTo(0));
+            Assert.That(guard, Is.LessThan(decide), "the guard comes before the decision");
+            Assert.That(guard, Is.LessThan(close));
+            Assert.That(guard, Is.LessThan(report));
+            Assert.That(RepoSource.Count(body, @"\bcontinue;"), Is.EqualTo(1), "the guard is the only skip");
+        }
+
+        private static string CloseCreatedBody()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+            var start = src.IndexOf("private static List<PyCreatedDoc> CloseCreated(", StringComparison.Ordinal);
+            Assert.That(start, Is.GreaterThanOrEqualTo(0));
+            var end = src.IndexOf("private static", start + 1, StringComparison.Ordinal);
+            Assert.That(end, Is.GreaterThan(start));
+            return src.Substring(start, end - start);
+        }
+
+        // WP-1.11b (orchestrator decision): OnOpened's dedupe compared wrappers by reference, which is always false
+        // for the same document (P14-6: every Document is a fresh wrapper). It must compare by Equals.
+
+        [Test]
+        public void PySandbox_OpenedDedupe_UsesEquals_NotReferenceEquals()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            Assert.That(RepoSource.Count(src, @"ReferenceEquals\(known"), Is.EqualTo(0), "the opened-document dedupe never compares references");
+            Assert.That(RepoSource.Count(src, @"if \(SameDocumentByEquals\(known, d\)\)"), Is.EqualTo(1), "the dedupe goes through the Equals helper");
+            Assert.That(RepoSource.Count(src, @"a\.Equals\(b\)"), Is.EqualTo(1), "the helper compares by Equals");
+
+            // Amendment A1 (F4): the helper's whole expression, so no extra conjunct can make it always false.
+            Assert.That(RepoSource.Count(src, @"return a != null && b != null && a\.Equals\(b\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"private static bool SameDocumentByEquals\(Document\? a, Document\? b\)\s*\{\s*try\s*\{\s*return a != null && b != null && a\.Equals\(b\);\s*\}\s*catch\s*\{\s*return false;\s*\}\s*\}"), Is.EqualTo(1));
+
+            // The one remaining ReferenceEquals is IsSameDocument's fast path, which is followed by Equals.
+            Assert.That(RepoSource.Count(src, @"ReferenceEquals"), Is.EqualTo(1), "exactly one ReferenceEquals remains in the file");
+            Assert.That(RepoSource.Count(src, @"ReferenceEquals\(candidate, sandboxed\) \|\| candidate\.Equals\(sandboxed\)"), Is.EqualTo(1));
+        }
+
+        // WP-1.11b amendment A2 (re-audit F4): CloseOpened's open-at-start guard and the DocumentChanged capture still
+        // rely on IndexOf/IsSameDocument, so both bodies are pinned whole (title AND path, no early true, every index).
+
+        [Test]
+        public void PySandbox_IsSameDocumentAndIndexOf_ArePinnedWhole()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            Assert.That(RepoSource.Count(src,
+                @"private static bool IsSameDocument\(Document\? candidate, Document sandboxed\)\s*\{\s*try\s*\{\s*" +
+                @"if \(candidate == null\)\s*\{\s*return false;\s*\}\s*" +
+                @"if \(ReferenceEquals\(candidate, sandboxed\) \|\| candidate\.Equals\(sandboxed\)\)\s*\{\s*return true;\s*\}\s*" +
+                @"return string\.Equals\(candidate\.Title, sandboxed\.Title, StringComparison\.Ordinal\)\s*" +
+                @"&& string\.Equals\(candidate\.PathName, sandboxed\.PathName, StringComparison\.Ordinal\);\s*" +
+                @"\}\s*catch\s*\{\s*return false;\s*\}\s*\}"), Is.EqualTo(1));
+
+            Assert.That(RepoSource.Count(src,
+                @"private static int IndexOf\(Document\? candidate, List<Document> docs\)\s*\{\s*" +
+                @"if \(candidate == null\)\s*\{\s*return -1;\s*\}\s*" +
+                @"for \(var i = 0; i < docs\.Count; i\+\+\)\s*\{\s*if \(IsSameDocument\(candidate, docs\[i\]\)\)\s*\{\s*return i;\s*\}\s*\}\s*" +
+                @"return -1;\s*\}"), Is.EqualTo(1));
+
+            Assert.That(RepoSource.Count(src, @"\bIsSameDocument\("), Is.EqualTo(2), "the definition and IndexOf");
+            Assert.That(RepoSource.Count(src, @"(?<!\.)\bIndexOf\("), Is.EqualTo(3), "the definition, OnChanged and CloseOpened");
         }
     }
 }
