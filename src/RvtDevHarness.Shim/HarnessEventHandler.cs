@@ -181,6 +181,7 @@ namespace RvtDevHarness.Shim
             }
             finally
             {
+                HumanCommandContext.MarkHarnessActivity();
                 Release(item);
             }
         }
