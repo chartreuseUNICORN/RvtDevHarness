@@ -294,6 +294,21 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(message, Does.Contain("Snippet and impl contexts are not counted here"));
         }
 
+        [TestCase(1)]
+        [TestCase(7)]
+        public void CorePinnedMessage_DoesNotOverclaimTheHolderOrTheCore(int count)
+        {
+            var message = CoreHostLogic.CorePinnedMessage(count);
+
+            Assert.That(message, Is.Not.Null);
+            // A reload-core core pinned too (E3-X1 variant V2), so it is not only the startup core.
+            Assert.That(message, Does.Not.Contain("startup core"));
+            // E3-X3 is still pending, so the message must not tell the operator the harness is cleared.
+            Assert.That(message, Does.Not.Contain("no reference to release"));
+            Assert.That(message, Does.Contain("a core that was current during a document event"));
+            Assert.That(message, Does.Contain("E3-X1 found no harness-side holder (E3-X3 pending)"));
+        }
+
         [Test]
         public void CorePinnedMessage_IsAsciiOnly()
         {
@@ -316,6 +331,29 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RepoSource.Count(text, @"CoreHostLogic\.CorePinnedMessage\(alcLeaks\)"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(text, @"stale code risk"), Is.EqualTo(0));
             Assert.That(RepoSource.Count(text, @"unloaded load context\(s\)"), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void CoreHost_CoreOnlyCountReachesEveryConsumer()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            // The helper returns the core-only counter result unchanged (no arithmetic on it).
+            Assert.That(RepoSource.Count(text, @"return LoaderAlc\.CountAliveUnloadedCoreContexts\(\);"), Is.EqualTo(1));
+            // The count is stored, reported in the reload summary and returned in the response as-is.
+            Assert.That(RepoSource.Count(text, @"_alcLeaks = alcLeaks;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"\[""alcLeaks""\] = \(long\)alcLeaks,"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"AlcLeaks = alcLeaks,"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void CoreHost_AlcLeaksSummary_SaysCoreContextsOnly()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            Assert.That(
+                RepoSource.Count(text, @"Alive-but-unloaded CORE load contexts measured after the last swap \(net8 only; 0 on net48\)"),
+                Is.EqualTo(1));
         }
 
         [Test]

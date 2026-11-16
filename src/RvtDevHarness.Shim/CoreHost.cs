@@ -91,7 +91,10 @@ namespace RvtDevHarness.Shim
             get { lock (_gate) { return _contractVersion; } }
         }
 
-        /// <summary>Alive-but-unloaded load contexts measured after the last swap (net8 only; 0 on net48).</summary>
+        /// <summary>
+        /// Alive-but-unloaded CORE load contexts measured after the last swap (net8 only; 0 on net48).
+        /// Snippet, impl and replay contexts are not counted.
+        /// </summary>
         public int AlcLeaks
         {
             get { lock (_gate) { return _alcLeaks; } }
