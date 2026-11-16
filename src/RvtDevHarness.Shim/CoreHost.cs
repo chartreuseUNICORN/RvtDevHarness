@@ -533,18 +533,18 @@ namespace RvtDevHarness.Shim
             DisposeQuietly(oldImpl, "previous core");
             oldImpl = null;
 
-            var alcLeaks = CountAliveUnloadedContexts();
+            // Core contexts only (WP-1.15): snippet/impl contexts are not a core pin, and counting them
+            // inflated this figure. The count must stay AFTER the dispose above.
+            var alcLeaks = CountAliveUnloadedCoreContexts();
             lock (_gate)
             {
                 _alcLeaks = alcLeaks;
             }
 
-            if (alcLeaks > 0)
+            var pinned = CoreHostLogic.CorePinnedMessage(alcLeaks);
+            if (pinned != null)
             {
-                SafeError(
-                    "CoreHost: " + alcLeaks + " unloaded load context(s) still alive after the core swap — a pinned old core " +
-                    "= stale code risk, not just memory. Restart Revit if behaviour looks stale.",
-                    null);
+                SafeError(pinned, null);
             }
 
             TryWriteLastCoreRecord(dllPath, stamp);
@@ -642,12 +642,12 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        private static int CountAliveUnloadedContexts()
+        private static int CountAliveUnloadedCoreContexts()
         {
 #if NET
             try
             {
-                return LoaderAlc.CountAliveUnloadedContexts();
+                return LoaderAlc.CountAliveUnloadedCoreContexts();
             }
             catch (Exception)
             {

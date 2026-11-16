@@ -131,6 +131,264 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(LoadAndDescribeBytes(_scratchDll), Is.EqualTo("bytes=True;pdb=True"));
         }
 
+        // ---------------------------------------------------------------- core vs other registry (WP-1.15)
+        // The registries are process-static, so every assertion is a DELTA against a baseline taken in the
+        // same test, and every test releases what it pinned (the existing collectibility test asserts the
+        // TOTAL reaches 0 and runs in the same process).
+
+        private enum LoadKind { Core, Other, Replay }
+
+        /// <summary>Holds the loaded assembly strongly so the UNLOADED context stays alive (the pinned case).</summary>
+        private sealed class Pin
+        {
+            public Assembly? Asm;
+            public int LeaksAfterDispose;
+        }
+
+        /// <summary>Loads, keeps the assembly, disposes the load. Returns only the holder.</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private Pin LoadPinnedAndDispose(LoadKind kind)
+        {
+            LoadedImpl impl;
+            switch (kind)
+            {
+                case LoadKind.Core:
+                    impl = ImplLoader.LoadCore(_scratchDll, null);
+                    break;
+                case LoadKind.Replay:
+                    impl = ImplLoader.LoadFromBytes(File.ReadAllBytes(_scratchDll), null, _scratchDll, null);
+                    break;
+                default:
+                    impl = ImplLoader.Load(_scratchDll, null);
+                    break;
+            }
+
+            var pin = new Pin { Asm = impl.LoadedAssembly };
+            impl.Dispose();
+            pin.LeaksAfterDispose = impl.AlcLeaksAfterDispose;
+            return pin;
+        }
+
+        /// <summary>Counts after letting any already-released context finish collecting.</summary>
+        private static (int Core, int All) Settled()
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            return (LoaderAlc.CountAliveUnloadedCoreContexts(), LoaderAlc.CountAliveUnloadedContexts());
+        }
+
+        /// <summary>Drops the pins and pumps GC until both counts are back at the baseline (or 20 passes).</summary>
+        private static (int Core, int All) ReleaseAndSettle(int core0, int all0, params Pin[] pins)
+        {
+            foreach (var pin in pins)
+            {
+                pin.Asm = null;
+            }
+
+            // Read the TOTAL alone until it settles, so a total that fails to prune the core list is seen
+            // (a core-count read in the same loop would prune that list as a side effect and hide it).
+            var all = -1;
+            for (var i = 0; i < 20; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                all = LoaderAlc.CountAliveUnloadedContexts();
+                if (all <= all0)
+                {
+                    break;
+                }
+            }
+
+            var core = -1;
+            for (var i = 0; i < 20; i++)
+            {
+                core = LoaderAlc.CountAliveUnloadedCoreContexts();
+                if (core <= core0)
+                {
+                    break;
+                }
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            return (core, all);
+        }
+
+        [Test]
+        public void PinnedCoreContext_CountsInCoreAndTotal()
+        {
+            var (core0, all0) = Settled();
+            var pin = LoadPinnedAndDispose(LoadKind.Core);
+            try
+            {
+                Assert.That(LoaderAlc.CountAliveUnloadedCoreContexts(), Is.EqualTo(core0 + 1));
+                Assert.That(LoaderAlc.CountAliveUnloadedContexts(), Is.EqualTo(all0 + 1));
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, pin);
+            }
+        }
+
+        [Test]
+        public void PinnedOtherContext_CountsInTotalNotCore()
+        {
+            var (core0, all0) = Settled();
+            var pin = LoadPinnedAndDispose(LoadKind.Other);
+            try
+            {
+                Assert.That(LoaderAlc.CountAliveUnloadedCoreContexts(), Is.EqualTo(core0), "an impl context is not a core context");
+                Assert.That(LoaderAlc.CountAliveUnloadedContexts(), Is.EqualTo(all0 + 1));
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, pin);
+            }
+        }
+
+        [Test]
+        public void PinnedReplayContext_CountsInTotalNotCore()
+        {
+            var (core0, all0) = Settled();
+            var pin = LoadPinnedAndDispose(LoadKind.Replay);
+            try
+            {
+                Assert.That(LoaderAlc.CountAliveUnloadedCoreContexts(), Is.EqualTo(core0), "a replay context is never a core");
+                Assert.That(LoaderAlc.CountAliveUnloadedContexts(), Is.EqualTo(all0 + 1));
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, pin);
+            }
+        }
+
+        [Test]
+        public void Mixed_CoreCountIgnoresOthers()
+        {
+            var (core0, all0) = Settled();
+            var a = LoadPinnedAndDispose(LoadKind.Other);
+            var b = LoadPinnedAndDispose(LoadKind.Core);
+            var c = LoadPinnedAndDispose(LoadKind.Replay);
+            try
+            {
+                Assert.That(LoaderAlc.CountAliveUnloadedCoreContexts(), Is.EqualTo(core0 + 1));
+                Assert.That(LoaderAlc.CountAliveUnloadedContexts(), Is.EqualTo(all0 + 3));
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, a, b, c);
+            }
+        }
+
+        [Test]
+        public void ReleasedCoreContext_LeavesBothCounts()
+        {
+            var (core0, all0) = Settled();
+            var pin = LoadPinnedAndDispose(LoadKind.Core);
+            Assert.That(LoaderAlc.CountAliveUnloadedCoreContexts(), Is.EqualTo(core0 + 1), "precondition: it was pinned");
+
+            var after = ReleaseAndSettle(core0, all0, pin);
+
+            Assert.That(after.Core, Is.EqualTo(core0), "the core registry is pruned once the context is collected");
+            Assert.That(after.All, Is.EqualTo(all0), "the total is pruned too");
+        }
+
+        [Test]
+        public void ReleasedCoreContext_IsPrunedByTheCoreCounterAlone()
+        {
+            // Only the core counter is read while waiting: it must prune the core list itself.
+            var (core0, all0) = Settled();
+            var pin = LoadPinnedAndDispose(LoadKind.Core);
+            pin.Asm = null;
+
+            var core = -1;
+            for (var i = 0; i < 20; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                core = LoaderAlc.CountAliveUnloadedCoreContexts();
+                if (core == core0)
+                {
+                    break;
+                }
+            }
+
+            Assert.That(core, Is.EqualTo(core0));
+            ReleaseAndSettle(core0, all0);
+        }
+
+        [Test]
+        public void ReleasedOtherContext_DoesNotDisturbAPinnedCore()
+        {
+            // Hold a core pin, release an "other" one, and ask for the CORE count first: the pruning in the
+            // core counter must not drop a still-alive core entry.
+            var (core0, all0) = Settled();
+            var core = LoadPinnedAndDispose(LoadKind.Core);
+            var other = LoadPinnedAndDispose(LoadKind.Other);
+            try
+            {
+                other.Asm = null;
+                var allNow = -1;
+                for (var i = 0; i < 20; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    LoaderAlc.CountAliveUnloadedCoreContexts();
+                    allNow = LoaderAlc.CountAliveUnloadedContexts();
+                    if (allNow == all0 + 1)
+                    {
+                        break;
+                    }
+                }
+
+                Assert.That(allNow, Is.EqualTo(all0 + 1), "only the core pin remains in the total");
+                Assert.That(LoaderAlc.CountAliveUnloadedCoreContexts(), Is.EqualTo(core0 + 1));
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, core, other);
+            }
+        }
+
+        [Test]
+        public void LoadedImpl_FromLoadCore_MeasuresCoreCount()
+        {
+            var (core0, all0) = Settled();
+            // A pinned NON-core context first, so the total and the core-only figure differ.
+            var other = LoadPinnedAndDispose(LoadKind.Other);
+            var core = LoadPinnedAndDispose(LoadKind.Core);
+            try
+            {
+                Assert.That(core.LeaksAfterDispose, Is.EqualTo(core0 + 1), "a core load measures the core-only count");
+                Assert.That(core.LeaksAfterDispose, Is.Not.EqualTo(all0 + 2), "...not the total");
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, other, core);
+            }
+        }
+
+        [Test]
+        public void LoadedImpl_FromLoad_MeasuresTotalCount()
+        {
+            var (core0, all0) = Settled();
+            var core = LoadPinnedAndDispose(LoadKind.Core);
+            var other = LoadPinnedAndDispose(LoadKind.Other);
+            try
+            {
+                Assert.That(other.LeaksAfterDispose, Is.EqualTo(all0 + 2), "an impl load measures the cumulative total");
+            }
+            finally
+            {
+                ReleaseAndSettle(core0, all0, core, other);
+            }
+        }
+
         /// <summary>Loads from memory in a fresh collectible ALC and returns only a plain string (no ALC reference escapes).</summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static string LoadFromBytesInvokePing(byte[] dllBytes, string originalDllPath)
