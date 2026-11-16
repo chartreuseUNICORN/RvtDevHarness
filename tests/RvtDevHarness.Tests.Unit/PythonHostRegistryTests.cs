@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using NUnit.Framework;
 using RvtDevHarness.Protocol;
 using RvtDevHarness.Shim;
@@ -171,6 +172,78 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(PythonHostRegistry.Sanitize(once, 100), Is.EqualTo(once));
         }
 
+        [TestCase('\u200E')]
+        [TestCase('\u200F')]
+        [TestCase('\u202A')]
+        [TestCase('\u202B')]
+        [TestCase('\u202C')]
+        [TestCase('\u202D')]
+        [TestCase('\u202E')]
+        [TestCase('\u2066')]
+        [TestCase('\u2067')]
+        [TestCase('\u2068')]
+        [TestCase('\u2069')]
+        public void Sanitize_MapsBidiControls_ToUnderscore(char c)
+        {
+            Assert.That(PythonHostRegistry.Sanitize("a" + c + "b", 100), Is.EqualTo("a_b"));
+        }
+
+        [Test]
+        public void Sanitize_MapsEveryC1Control_ToUnderscore()
+        {
+            for (var c = 0x80; c <= 0x9F; c++)
+            {
+                Assert.That(PythonHostRegistry.Sanitize("a" + (char)c + "b", 100), Is.EqualTo("a_b"), "U+" + c.ToString("X4"));
+            }
+
+            Assert.That(PythonHostRegistry.Sanitize("a\u009Bb", 100), Is.EqualTo("a_b"), "CSI");
+        }
+
+        [Test]
+        public void Sanitize_ExistingMappings_Unchanged()
+        {
+            for (var c = 0; c < 0x20; c++)
+            {
+                Assert.That(PythonHostRegistry.Sanitize("a" + (char)c + "b", 100), Is.EqualTo("a_b"), "U+" + c.ToString("X4"));
+            }
+
+            foreach (var c in new[] { '\u007F', '\u0085', '\u2028', '\u2029' })
+            {
+                Assert.That(PythonHostRegistry.Sanitize("a" + c + "b", 100), Is.EqualTo("a_b"), "U+" + ((int)c).ToString("X4"));
+            }
+        }
+
+        [Test]
+        public void Sanitize_NeighbouringSafeChars_AreNotMapped()
+        {
+            // NBSP is embedded: Trim() may remove a lone one, which says nothing about the mapping range.
+            foreach (var safe in new[] { "a\u00A0b", "a\u200Db", "a\u202Fb", "a\u2065b", "a\u206Ab", "a\u00FFb", "aéb", "日本" })
+            {
+                Assert.That(PythonHostRegistry.Sanitize(safe, 100), Is.EqualTo(safe));
+            }
+        }
+
+        [Test]
+        public void Sanitize_BidiAndC1_AreIdempotent()
+        {
+            var once = PythonHostRegistry.Sanitize("\u202Eevil\u009B\u2066x", 100);
+
+            Assert.That(PythonHostRegistry.Sanitize(once, 100), Is.EqualTo(once));
+            Assert.That(once, Is.EqualTo("_evil_" + "_x"));
+            Assert.That(once.IndexOf('\u202E'), Is.EqualTo(-1));
+            Assert.That(once.IndexOf('\u009B'), Is.EqualTo(-1));
+            Assert.That(once.IndexOf('\u2066'), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void TryParseIdentity_HostileEngineAndPath_StoredWithoutBidiOrC1()
+        {
+            Assert.That(PythonHostRegistry.TryParseIdentity("py\u202Ethon|C:\\x\u009By\u2067z", Now, out var identity), Is.True);
+
+            Assert.That(identity.Engine, Is.EqualTo("py_thon"));
+            Assert.That(identity.ExtensionPath, Is.EqualTo("C:\\x_y_z"));
+        }
+
         [TestCase(null, 10, "")]
         [TestCase("abc   def", 4, "abc")]
         [TestCase("abcdef", 0, "")]
@@ -203,7 +276,7 @@ namespace RvtDevHarness.Tests.Unit
         // ---- ReplacementLine --------------------------------------------------------------------------
 
         [Test]
-        public void ReplacementLine_Same_ContainsExpectedAfterReload()
+        public void ReplacementLine_Same_SaysSelfAsserted_NotExpectedAfterReload()
         {
             var first = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now);
             var second = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now);
@@ -213,8 +286,36 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(line, Does.StartWith("SECURITY:"));
             Assert.That(line, Is.EqualTo(
                 "SECURITY: Python host REPLACED (generation 1 -> 2): was 'IronPython 3.4|C:\\ext\\a', now " +
-                "'IronPython 3.4|C:\\ext\\a'; same identity (expected after a pyRevit Reload)."));
+                "'IronPython 3.4|C:\\ext\\a'; same identity (the identity is self-asserted: this is not proof that " +
+                "the same extension registered)."));
+            Assert.That(line, Does.Not.Contain("expected after a pyRevit Reload"));
             Assert.That(first.Current, Is.SameAs(second.Previous));
+        }
+
+        [Test]
+        public void ReplacementLine_ReSanitisesBothRegistrations_EvenIfRewrittenByReflection()
+        {
+            var first = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current!;
+            var second = _registry.Register(Echo, "CPython 3.12|C:\\ext\\b", Now).Current!;
+            RewriteFields(first, "evil\r\n[INF] forged\u0085\u009B\u202E", new string('p', 5000) + "\u2067");
+            RewriteFields(second, "evil2\u2028\u2067\u009B", "C:\\x\r\n" + new string('q', 5000));
+
+            var line = PythonHostRegistry.ReplacementLine(first, second, false);
+
+            Assert.That(line, Does.StartWith("SECURITY:"));
+            foreach (var bad in new[] { (char)13, (char)10, (char)0x85, (char)0x9B, (char)0x2028, (char)0x202E, (char)0x2067 })
+            {
+                Assert.That(line.IndexOf(bad), Is.EqualTo(-1), "U+" + ((int)bad).ToString("X4"));
+            }
+
+            Assert.That(line.Length, Is.LessThan(2 * (64 + 260) + 200));
+        }
+
+        private static void RewriteFields(PythonHostRegistry.Registration registration, string engine, string path)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(PythonHostRegistry.Registration).GetField("_engine", flags)!.SetValue(registration, engine);
+            typeof(PythonHostRegistry.Registration).GetField("_extensionPath", flags)!.SetValue(registration, path);
         }
 
         [Test]
@@ -358,6 +459,22 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(line.IndexOf((char)0x2028), Is.EqualTo(-1));
             Assert.That(line.IndexOf((char)0x2029), Is.EqualTo(-1));
             Assert.That(line.IndexOf((char)0x85), Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void FirstRegistrationLine_ReSanitisesStoredFields_EvenIfRewrittenByReflection()
+        {
+            var current = _registry.Register(Echo, "IronPython 3.4|C:\\ext\\a", Now).Current!;
+            RewriteFields(current, "evil\r\n[INF] forged\u202E", new string('p', 5000));
+
+            var line = PythonHostRegistry.FirstRegistrationLine(current);
+
+            Assert.That(line, Does.StartWith("SECURITY:"));
+            Assert.That(line.IndexOf((char)13), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)10), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)0x2028), Is.EqualTo(-1));
+            Assert.That(line.IndexOf((char)0x202E), Is.EqualTo(-1));
+            Assert.That(line, Does.Contain("|" + new string('p', PythonHostRegistry.MaxExtensionPathLength) + "'"));
         }
 
         // ---- Clear / never invokes --------------------------------------------------------------------
