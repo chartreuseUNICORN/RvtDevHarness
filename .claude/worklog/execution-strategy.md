@@ -5,7 +5,7 @@ operating manual for executing it with the orchestrator → project-manager → 
 independent auditor on every work package, and a researcher ahead of every external-API touch. Agents read
 this file; keep it current.
 
-Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Phase 0 was merged to `main` on 2026-11-10 (PR #4, merge `d779eb9`) and `feat/kernel-v3` was cut from it; Phase 1 status is under "Phase 1 outcome" and "H1 progress" in §4. The user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking).
+Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Phase 0 was merged to `main` on 2026-11-10 (PR #4, merge `d779eb9`) and `feat/kernel-v3` was cut from it; Phase 1 status is under "Phase 1 outcome" and "H1 progress" in §4. The user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking). Update 2026-11-16: PR #5 (Phase 1) merged to `main` (`0a674c8`). Phase 1.5 (binding-before-Phase-3 hardening, branch `feat/kernel-hardening-1.5`) and Phase 2 (branch `feat/pyrevit-bridge`, worktree `..\RvtDevHarness-pyrevit`) are planned; the deferred H1 rows run first. Plan: `~\.claude\plans\pull-main-and-generate-purrfect-puzzle.md`.
 
 ---
 
@@ -226,18 +226,82 @@ starts Revit, approves the security dialog. Live verification 1 (401/403/415 on 
 bearer); spikes S1 (identity/IsLive), S2 (C# reflection tamper via `revit_eval` → SECURITY + revert), S10 live
 readback of the pipe ACL. Rows go into `docs\agent-loop-design.md`.
 
-### Phase 2 — pyRevit bridge extension (branch `feat/pyrevit-bridge`; pyRevit Reload only)
+### Phase 1.5 — binding-before-Phase-3 hardening (branch `feat/kernel-hardening-1.5`; one restart at the end)
 
-Pre-steps: RS-07 (IronPython 2.7/3.4/CPython compatibility: `settrace`, `f_locals`, `exec`, `importlib`,
-`clr.AddReference` on net48 vs ALC); RS-06b (the four unverified pyRevit items); **S14** (no Revit: run the CLI
-path command on this machine, inspect the config it writes, keep the Reload question for H2).
+WP numbering continues the Phase 1 follow-ups (the 1.9a–d precedent). All of these are shim or Protocol work, and
+all go through the blocking-audit `[sec]` path unless tagged otherwise.
 
-| WP | Tag | Plan items | Files | Needs | Group |
+| WP | Tag | Closes | Files (cluster) | Needs | Group |
 |---|---|---|---|---|---|
-| 2.1 | mech | P2-2 | CLI: new `InstallPyrevitCommand.cs` (+uninstall), `Program.cs` wiring, `StatusCommand` shows host identity; tests for the command | RS-06, S14; after 1.1 | G |
-| 2.2 | sec-reviewed | P2-1, P2-3, P2-4, P2-5, P2-7 | new `pyrevit\RvtDevHarness.extension\startup.py`, `lib\rvtharness_py\{__init__,pyhost,runlog,integrity}.py`; new `tests\python\` with a `clr`/`PythonBridge` fake; new `scripts\run-python-tests.ps1` | RS-06, RS-07 | G (disjoint tree) |
-| 2.3a | mech | P2-6 | `lib\rvtharness_py\{evaluate,serialize}.py`; tests | after 2.2 | H |
-| 2.3b | sec | P2-6 (preflight) | CLI `SnippetPreflight.cs` on Python source; tests `SnippetPreflightTests` | — | H (disjoint) |
+| 1.10 | sec | §8.1 E1 (ribbon commands reachable from runs), fixture finding (b) | `OpenTransactionGateCommand.cs`, `AllowSaveAndSyncCommand.cs`, new Revit-free `HumanCommandContext.cs` (refuse while a harness work item is in flight or within N ms after it ends, and refuse null `commandData`), `HarnessEventHandler.cs` (in-flight marker); tests (link-compiled) | D12.23 result, RS-14 | K |
+| 1.11a | sec | 1.5b F2 (case-insensitive merge), F7/F8 (cap and sanitise `Stack`, `HashSet` and cap for `txNames`), F3 + decision 8.13 (verdict-to-finalize wiring tests that kill both surviving mutants) | `PySandboxDecision.cs`, `PySandbox.cs` (wiring extracted to a testable seam only as far as F3 needs), `PySandboxDecisionTests.cs` | — | L (disjoint from K) |
+| 1.11b | sec | 1.5b F1 (track, close and report created documents) | `PySandbox.cs`, `AppEventRevitSource.cs` if the subscription lives there; tests | RS-14; after 1.11a | M |
+| 1.12 | sec | 1.5b F4(c) (a document opened by the script can be saved while the human has lifted the guard), fixture finding (c) | `SaveSyncGuard.cs` (per-run save refusal while a Python run is in flight, whatever the lift state), `PySandbox.cs` hook; new fixture under `tests\h1-fixtures`; tests | RS-14; after 1.11b | N |
+| 1.13 | sec | 1.9b F5 (sanitiser maps bidi and C1 characters), 1.9b R1 (drop "(expected after a pyRevit Reload)"), 1.9b N1 (re-sanitise in the line builders), fixture finding (a) (finalizer registration: record as a residual, or add the host-slot pair to the work-item bracket, R1 option 2) | `PythonHostRegistry.cs`, `HarnessEventHandler.cs` (only if option 2), `PythonHostRegistryTests.cs` | — | L (disjoint) |
+| 1.14 | sec | 1.6b F1, `Dispatch` half (refuse sink calls on the UI thread); §8.2 Protocol doc comment ("an `ErrorResponse` or a `CoreResultResponse`") | `RequestDispatcher.cs`, `HarnessContract.cs` (doc comment only, so `ContractVersion` stays 3), tests | — | K (disjoint) |
+| 1.15 | sec | H1-E3 (R25 core pinned after a document event) | first a `debugger` root-cause on a unit repro of the app-event path (`AppEventRelay`, `CoreHost`); then a WP that releases the held reference on swap. Files fixed by the debugger report | after 1.14 | solo |
+| 1.16 | mech | §4.F4(a,b,d) residual text; record 1.7 F7, 1.5c N5 and 1.9b N2 as **Phase 3 / Phase 2 spec invariants** (they are rules for code that does not exist yet, not shim work) | `docs\agent-loop-design.md`, `execution-strategy.md` | after all of the above | — |
+
+The Phase 1.5 definition of done is the CLAUDE.md DoD: both shim TFMs, both Core TFMs, Mcp, CLI,
+`scripts\run-unit-tests.ps1` green, and `Tests.Revit` builds.
+
+**H1.5 checkpoint (human):**
+1. Close Revit.
+2. The agent runs `install-shim`, `install-mcp` and rebuilds the CLI.
+3. The human restarts Revit and approves the dialog.
+4. Re-run D12.23 (the gate must stay closed), the E3 row on R25, the new 1.11b/1.12 fixture rows, and a smoke of
+   A12, D10, D13 and D14.
+
+Then PR `feat/kernel-hardening-1.5` → `main`.
+
+**Step 1 — deferred H1 rows run first.** Before any new code lands, the deferred §11(a) rows run on the shim that is
+already installed: H1-A11, A17, A22, B6 (Claude Desktop half), B9, C9, C12–C17, C19–C21, D1–D9, D11, D12.1–D12.27,
+D15–D17, E8–E10, G3.
+- The agent (`mech-executor`) extends `scripts\h1\Invoke-H1Closeout.ps1` with a `-Rows Deferred` set, for the rows
+  it can script.
+- The human runs the rows that need hands, using `docs\h1-verification-guide.md`.
+- Results go into `docs\agent-loop-design.md` §9.8.
+- **D12.23 (the `PostCommand` probe for §8.1 E1) is mandatory.** Its result decides how WP-1.10 is built.
+- Check: every row in §11(a) has a result in §9.8, and deviations are filed in §7.
+
+### Phase 2 — pyRevit bridge extension (branch `feat/pyrevit-bridge` in worktree `..\RvtDevHarness-pyrevit`; pyRevit Reload only, no shim change)
+
+Pre-steps: RS-07, RS-06b, RS-14 (Revit API for 1.10/1.11b); S14 (no Revit).
+
+Invariants to write verbatim into every Phase 2 brief:
+- identity `"<engine>|<extensionPath>"`;
+- request `tx` ∈ {`"rollback"` (default), `"keep"`}; the kernel keeps only on `"keep"`;
+- snippets that manage their own transactions set `"ownTx": true`. **This is an orchestrator decision**: the
+  plan's `commit`/`own` modes are renamed to the kernel's wire vocabulary;
+- the host returns a JSON object, and catches `BaseException`;
+- the bridge is resolved from the loaded assembly whose simple name is exactly `RvtDevHarness.Shim`, with
+  `IsLive` required (1.9b N2);
+- `register()` runs on the Revit UI thread only (1.9b F6);
+- the Python 2/3 rules from plan P2-8.
+
+| WP | Tag | Plan items / closes | Files (cluster) | Needs | Group |
+|---|---|---|---|---|---|
+| 2.1 | mech | P2-2 | CLI: new `InstallPyrevitCommand.cs` (holds both `install-pyrevit` and `uninstall-pyrevit`, through `IProcessRunner`, safe while Revit is open, ends by telling the human to run pyRevit Reload), `Program.cs` registration, new `InstallPyrevitCommandTests.cs` (`FakeProcessRunner`) | S14, RS-06b | G |
+| 2.2a | sec | P2-1, P2-3, P2-4 (registration and dispatch table with stub ops) | new `pyrevit\RvtDevHarness.extension\startup.py`, `lib\rvtharness_py\{__init__,pyhost}.py`, `tests\python\{fakes,test_pyhost}.py` (a fake `clr`/`PythonBridge`), new `scripts\run-python-tests.ps1` (CPython `unittest`) | RS-06b, RS-07 | G (disjoint tree) |
+| 2.2b | sec | P2-5 `runlog.py`, P2-7 `integrity.py` | `lib\rvtharness_py\{runlog,integrity}.py`, `tests\python\{test_runlog,test_integrity}.py`, `pyhost.py` hook-up | after 2.2a | H |
+| 2.3a | mech | P2-6 `evaluate.py` + `serialize.py` (`py.eval` wired into the dispatch table) | `lib\rvtharness_py\{evaluate,serialize}.py`, tests, `pyhost.py` table entry | after 2.2b | I |
+| 2.3b | sec | P2-6 preflight | CLI `SnippetPreflight.cs` (new `SnippetKind.Python`: the save/sync rules only), `SnippetPreflightTests.cs` | — | H (disjoint) |
+| 2.4 | sec | 1.3c-ii F5 (scrub exceptions after connect) | Mcp `McpClientUpstream.cs`, `BridgeCore.cs` (error text path), tests | — | I (disjoint) |
+| 2.5 | mech | 1.5c F2 (`status` shows the Python host identity and generation, plus a doc sentence saying the identity is self-asserted) | Core `CoreStatus.cs` (read through `IHarnessKernel`; the PM checks that the contract exposes it, and **if it does not, the WP moves to Phase 1.5** as a Protocol change); CLI `StatusCommand.cs`; `.claude\skills\rvtharness\SKILL.md` sentence (check its frontmatter by hand) | — | after 2.1 |
+
+Concurrency: at most 2 engineers in total across both phases. Pair a Phase 1.5 `[sec]` WP with a Phase 2 WP;
+their trees are disjoint (shim vs `pyrevit\`/CLI/Mcp), but each brief names the other's file set.
+
+Phase 2 definition of done: the CLAUDE.md DoD, plus `scripts\run-python-tests.ps1` green.
+
+**Phase 2 smoke (human, in the same session as H1.5 if it is ready):**
+1. `rvtharness install-pyrevit`, then pyRevit Reload.
+2. `rvtharness status` shows the host identity (after 2.5 and `reload-core`).
+3. A `py.eval` with `tx:"rollback"` through the closeout script's `InvokePython` path returns `kept:false`.
+4. Reload again: the host re-registers and the generation goes up.
+
+Full H2 stays after WP-3.3, as the strategy has it. Then PR `feat/pyrevit-bridge` → `main`, after Phase 1.5 merges
+(rebase onto it).
 
 Python brief rules (plan P2-8) go verbatim into every Python WP brief: no `StringIO`/`unicode`/`basestring`/
 `iteritems`/py2 `except` syntax; `__func__`/`__globals__`/`__self__`; decode before `json.loads`; `exec(code, ns)`.
@@ -301,10 +365,11 @@ after H2 they use `py_eval` with `tx:"rollback"`. The agent never launches, kill
 | RS-03 .NET secrets/ACL on both TFMs | `RandomNumberGenerator` fill, constant-time compare (`CryptographicOperations.FixedTimeEquals` is net8-only → net48 hand-rolled), `FileSecurity`/`File.SetAccessControl` on net48 vs `FileSystemAclExtensions` on net8, `NamedPipeServerStream(..., PipeSecurity)` net48 vs `NamedPipeServerStreamAcl.Create` net8 (`System.IO.Pipes.AccessControl`, in-box?) | 1.2 |
 | RS-04 http.sys prefix precedence | longest-match routing, urlacl requirements for `127.0.0.1:<port>` by a non-admin, same-port co-registration | S10, 1.2 |
 | RS-05 Revit API (2024/2025, via the `revit-api` skill) | `TransactionGroup` Start/Assimilate/RollBack/nesting, `DocumentChangedEventArgs` members, `DocumentOpened/Closing`, `Idling`, `OpenDocumentFile`, `Document.Close(bool)`, `DialogBoxShowing`/`OverrideResult`, `FailuresProcessing` | 1.5, 1.6, 4.x, 5.x |
-| RS-06 pyRevit internals | **done** (`research\RS-06-pyrevit-internals.md`); RS-06b for its four unverified items | 2.x, 5.x |
-| RS-07 IronPython 2.7 / 3.4 / CPython | `sys.settrace`, `f_locals`, `exec`, `importlib.invalidate_caches`, `linecache`, `clr.AddReference` resolution on net48 vs ALC, bytes/str rules | 2.2, 4.1, 4.5 |
+| RS-06 pyRevit internals | **done** (`research\RS-06-pyrevit-internals.md`); RS-06b (`research\RS-06b-pyrevit-unverified.md`) for its four unverified items | 2.x, 5.x |
+| RS-07 IronPython 2.7 / 3.4 / CPython | `sys.settrace`, `f_locals`, `exec`, `importlib.invalidate_caches`, `linecache`, `clr.AddReference` resolution on net48 vs ALC, bytes/str rules | 2.2a, 2.2b, 2.3a, 4.1, 4.5 |
 | RS-08 Revit API for L1 | `ParameterBindings.ForwardIterator`, `Definition.GetDataType`, `InternalDefinition.BuiltInParameter`, `ExternalDefinition.GUID`, `FilteredWorksetCollector`, link/cloud path members, per version | 6.2 |
 | RS-09 MetadataLoadContext | package, resolver setup for net48 reference assemblies from a net8 host, XML doc pairing | 7.1 |
+| RS-14 Revit API for Phase 1.5 | DocumentCreated and which calls raise it; PostCommand/LookupCommandId for add-in buttons; ExternalCommandData via PostCommand; Document.Close on an unsaved created doc; DocumentSaving per-document cancel | 1.10, 1.11b, 1.12 |
 
 ---
 
@@ -312,7 +377,7 @@ after H2 they use `py_eval` with `tx:"rollback"`. The agent never launches, kill
 
 - Per-phase branches off `main`, each PR'd after its checkpoint, matching the repo's history (PR #1 MCP, PR #3
   preview): `feat/mcp-hardening` (Phase 0 + this strategy and the agent definitions), `feat/kernel-v3`,
-  `feat/pyrevit-bridge`, `feat/run-ledger`, then the four stream branches.
+  `feat/kernel-hardening-1.5`, `feat/pyrevit-bridge`, `feat/run-ledger`, then the four stream branches.
 - The current branch `feat/agent-loop-hardening` holds only the strategy, the four agents and RS-06; it becomes
   `feat/mcp-hardening` when WP-0.1 starts (rename, no new branch).
 - Commits only on the user's instruction. Proposed cadence: one commit per accepted WP, message
