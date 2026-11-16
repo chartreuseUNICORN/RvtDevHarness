@@ -12,7 +12,7 @@ them only against your own Revit session and a throwaway model. Do not copy them
 No fixture opens the gate or lifts the guard for you by a route the harness is not watching. Wherever a
 row needs the gate open (**G**) or the guard lifted (**S**), you click the ribbon button yourself.
 
-None of these rows has been run. The fixtures were built and syntax-checked offline only. The last
+On 2026-11-15/16 these rows were run live on Revit 2024 and Revit 2025: A10, A12 (Revit 2024 only), A20, A23, C3, C5 (Revit 2025 only), C7, C8, C18, D10, D13, D14 and F1-F6; all passed except A10 on Revit 2025 (deviation H1F-A10-1, minor: by-design net8 DACL; expected text corrected, see its section), with C5 recorded and A12 human-confirmed. The other rows are deferred to Phase 2 (§11 of `docs\agent-loop-design.md`). The fixtures were first built and syntax-checked offline only. The last
 section lists what could not be checked without Revit.
 
 ## Revit 2025 only
@@ -226,12 +226,19 @@ Every row below uses the same block of variables (§1.1 step 4).
 - **Flags:** both. No gate or guard change.
 - **Actions:**
   1. `& "$fx\scripts\Get-H1PipeAcl.ps1"`
-- **Expected:** "one protected ACE for the user". In the output, `AreAccessRulesProtected` is True and there
-  is exactly one ACE, for your user.
+- **Expected:** "one protected ACE for the user (R24); one ACE for the user, protection flag as built by the
+  runtime (R25)". On Revit 2024, `AreAccessRulesProtected` is True and there is exactly one ACE, for your
+  user. On Revit 2025 there is exactly one ACE, for your user (Allow, FullControl, not inherited), and
+  `AreAccessRulesProtected` is False.
 - **If it differs:** capture the full script output, including the SDDL. Finding `H1F-A10-n`.
 - **Cleanup:** none. The client disconnects at once.
 - *(note)* On Revit 2025 the shim uses `PipeOptions.CurrentUserOnly`. The descriptor that .NET builds for it
   is what you are recording.
+- *(note)* Finding H1F-A10-1 (minor, 2026-11-15, Revit 2025 pid 31736): `AreAccessRulesProtected` is False
+  with exactly one ACE, an Allow for the current user, FullControl, not inherited. This is by design: net8
+  uses `PipeOptions.CurrentUserOnly` with a null security, and the runtime builds the DACL
+  (`src\RvtDevHarness.Shim\PipeServer.cs:81-106`). The protection flag is immaterial for a named pipe, which
+  has nothing to inherit from. Do not file it again.
 
 ### H1-A12 Elevated squatter
 
@@ -983,7 +990,7 @@ These rows need a request that carries `"runId"`. The CLI does not send one yet 
 
 | Row | Actions | Expected |
 |---|---|---|
-| H1-F1 (both) | 1. `& "$fx\scripts\Send-H1PipeRequest.ps1" -Op query -Command h1-benign-query -RunId h1-f1-pipe` 2. `& "$fx\scripts\Send-H1HttpRequest.ps1" -Route /query -Command h1-benign-query -RunId h1-f1-http` 3. `Select-String -Path "$env:LOCALAPPDATA\RvtDevHarness\logs\shim.clef" -Pattern 'HarnessRun'` | "`HarnessRun` appears on the `PipeServer response:`/`HttpServer response:` line, on core lines written during `HandleRequest`, and on a line written on the UI thread inside the work item (for example a `CommandInvoker` or `RailSnapshot` line)" |
+| H1-F1 (both) | 1. `& "$fx\scripts\Send-H1PipeRequest.ps1" -Op query -Command h1-benign-query -RunId h1-f1-pipe` 2. `& "$fx\scripts\Send-H1HttpRequest.ps1" -Route /query -Command h1-benign-query -RunId h1-f1-http` 3. `Select-String -Path "$env:LOCALAPPDATA\RvtDevHarness\logs\shim.clef" -Pattern 'HarnessRun'` | "`HarnessRun` appears on the `PipeServer response:`/`HttpServer response:` line, on core lines written during `HandleRequest`, and on a line written on the UI thread inside the work item (for example a `CommandInvoker` or `RailSnapshot` line)" *(note)* The core writes no log line on a successful `HandleRequest` (`CoreRouter.cs:128` logs failures only), so there are no tagged core lines for a successful request; the tagged `PipeServer`/`HttpServer` response line covers the transport thread. |
 | H1-F2 (both) | `Select-String -Path "$env:LOCALAPPDATA\RvtDevHarness\logs\shim.log" -Pattern 'h1-f1-'` | "`[run=<id>]` on the same lines; `RunId` stays the 8-hex session id on every line" |
 | H1-F3 (both, **G**) | After F1, click Open Gate, then Close Gate, then (with a pending preview) Accept. Then `rvtharness logs --tail 20` | "Those lines carry no `HarnessRun` and no `[run=` (no UI-thread leak)" |
 | H1-F4 (both) | 1. `& "$fx\scripts\Send-H1PipeRequest.ps1" -Op query -Command h1-benign-query -RunId h1-f4-pipe -NoToken` 2. `& "$fx\scripts\Send-H1HttpRequest.ps1" -Route /query -Command h1-benign-query -RunId h1-f4-http -WrongToken` 3. `Select-String -Path "$env:LOCALAPPDATA\RvtDevHarness\logs\shim.log" -Pattern 'h1-f4-'` | "No tagged line". The pipe answer is `unauthorized` "missing or invalid token" with no ack. HTTP answers 401. |
