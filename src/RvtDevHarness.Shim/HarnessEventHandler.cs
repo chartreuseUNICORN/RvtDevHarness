@@ -28,10 +28,18 @@ namespace RvtDevHarness.Shim
             OpLabel = opLabel;
             Work = work ?? throw new ArgumentNullException(nameof(work));
             Completion = new TaskCompletionSource<PipeResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RunId = RunScope.CurrentRunId;
         }
 
         /// <summary>Protocol request id; stamped onto the response the work produces.</summary>
         public string Id { get; }
+
+        /// <summary>
+        /// Run id of the request that produced this item, captured on the TRANSPORT thread when the item is
+        /// built (from that thread's <see cref="RunScope"/>, already sanitised); log-only, never a permission
+        /// input.
+        /// </summary>
+        public string? RunId { get; }
 
         /// <summary>The clamped wait the dispatching transport applies; diagnostic on this side.</summary>
         public long TimeoutMs { get; }
@@ -99,6 +107,11 @@ namespace RvtDevHarness.Shim
                 return;
             }
 
+            // Log tagging only (never a rail input): a [ThreadStatic] scope set on the transport thread is
+            // invisible here, so the item carries the run id across the hop. Method-level, so it covers the
+            // try, the catch's failure line, the rail bracket's SECURITY lines and the finally.
+            using var runScope = RunScope.Enter(item.RunId, item.Id);
+
             try
             {
                 if (item.Abandoned)
@@ -110,11 +123,16 @@ namespace RvtDevHarness.Shim
                 // THE rail bracket for every unit of UI-thread work, whoever produced it: a core's
                 // dispatched closure (how every run/query/eval now arrives) or CoreHost.Reload. Bracketing
                 // here means no producer can be added later that runs on the UI thread WITHOUT the
-                // gate/guard tamper check — and the inner CommandInvoker bracket stays, because nesting
-                // two captures of the same two booleans is harmless (the inner one restores first, the
-                // outer one then sees no change).
+                // gate/guard tamper check — and the inner CommandInvoker bracket stays. Nesting is not a
+                // no-op any more: the inner bracket restores the flags and records the epoch move it
+                // reported (RailSnapshot ack), so the outer bracket stays silent for that same move but still
+                // reports a tamper made outside the inner bracket. The outer also guarantees the caller gets
+                // an error response whenever any bracket inside this item reported a tamper, whatever the
+                // loaded core returned.
                 var rails = RailSnapshot.Capture();
+                var tamperBefore = RailSnapshot.TamperCount;
                 PipeResponse response;
+                bool outerChanged;
                 try
                 {
                     // A work delegate that returns null would otherwise NRE below — and every
@@ -128,8 +146,16 @@ namespace RvtDevHarness.Shim
                 }
                 finally
                 {
-                    RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
+                    outerChanged = RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
                 }
+
+                // A tamper reported by ANY bracket inside this item (CommandInvoker, core Start/Stop) or by this
+                // bracket itself must reach the caller as an error even if a hot-swapped core dropped, rewrote or
+                // shaped a success out of it. An inner error carrying the tamper prefix is left alone ONLY when this
+                // outer bracket saw no change of its own: the prefix is impl-suppliable, so it never suppresses the
+                // kernel's message when the outer bracket found a change (impl code can run after the inner restore,
+                // e.g. AssemblyLoadContext.Unloading).
+                response = RailTamper.ShapeResponse(response, RailSnapshot.TamperCount != tamperBefore, outerChanged, item.OpLabel);
 
                 response.Id = item.Id;
                 item.Completion.TrySetResult(response);

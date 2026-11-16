@@ -197,6 +197,87 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void CoreStatus_ReturnsOkCoreResultWithDescribeKeys()
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            var response = core.HandleRequest("core.status", "{}", null);
+
+            var result = response as CoreResultResponse;
+            Assert.That(result, Is.Not.Null, "got: " + response.Encode());
+            Assert.That(result!.Op, Is.EqualTo("core.status"));
+            Assert.That(result.Ok, Is.True);
+            var data = (System.Collections.Generic.Dictionary<string, object?>)JsonCodec.Parse(result.Data)!;
+            Assert.That(data.Keys, Is.EquivalentTo(new[]
+            {
+                "coreVersion", "startedUtc", "requestsHandled", "lastOp", "contractVersion",
+            }));
+            Assert.That(kernel.DispatchCalls, Is.Zero, "core.status is read-only and never reaches the UI thread");
+        }
+
+        [TestCase("core.nope")]
+        [TestCase("core.")]
+        [TestCase("core.Status")]
+        [TestCase("Core.status")]
+        [TestCase("CORE.STATUS")]
+        [TestCase("core.reload")]
+        [TestCase("core.status ")]
+        [TestCase("core.status/x")]
+        [TestCase("core..")]
+        public void Route_UnknownCoreNames_AreUnknownOp(string op)
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest(op, "{}", null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null, "'" + op + "' must not resolve to a handler");
+            Assert.That(error!.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(error.Message, Is.EqualTo("unknown op '" + op + "'"));
+            Assert.That(kernel.DispatchCalls, Is.Zero);
+        }
+
+        [Test]
+        public void CoreOpNames_AreExactlyStatus_AndSatisfyTheNameRule()
+        {
+            var router = new CoreRouter(new FakeHarnessKernel(), new CoreStatus());
+
+            Assert.That(router.CoreOpNames, Is.EquivalentTo(new[] { "status" }));
+
+            foreach (var name in router.CoreOpNames)
+            {
+                Assert.That(name.Length, Is.InRange(1, 64), name);
+                Assert.That(name[0], Is.Not.EqualTo('.'), name);
+                Assert.That(name, Does.Not.Contain(".."), name);
+                Assert.That(name, Is.Not.EqualTo("reload"));
+                foreach (var c in name)
+                {
+                    var ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+                    Assert.That(ok, Is.True, "char '" + c + "' in '" + name + "'");
+                }
+            }
+        }
+
+        [Test]
+        public void CoreStatus_CountsItself()
+        {
+            var core = StartedCore(new FakeHarnessKernel());
+
+            long Count()
+            {
+                var result = (CoreResultResponse)core.HandleRequest("core.status", "{}", null);
+                var data = (System.Collections.Generic.Dictionary<string, object?>)JsonCodec.Parse(result.Data)!;
+                return Convert.ToInt64(data["requestsHandled"]);
+            }
+
+            var first = Count();
+            var second = Count();
+
+            Assert.That(second, Is.EqualTo(first + 1));
+        }
+
+        [Test]
         public void Route_WhenTheKernelThrows_ReturnsAnErrorResponseInsteadOfThrowing()
         {
             var kernel = new FakeHarnessKernel

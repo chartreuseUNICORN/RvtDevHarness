@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Core
@@ -30,6 +31,18 @@ namespace RvtDevHarness.Core
         private volatile CoreRouter? _router;
         private volatile IHarnessKernel? _kernel;
 
+        // The app-event registration taken in Start and disposed in Stop. Written on the UI thread by
+        // Start/Stop only; Stop takes it with Interlocked.Exchange so a second Stop disposes nothing.
+        private IDisposable? _appEvents;
+
+        /// <summary>The sink subscribed in <see cref="Start"/> via
+        /// <see cref="IHarnessKernel.SubscribeAppEvents"/>; a no-op until a Phase 3 feature supplies a real
+        /// one. It runs on the Revit UI thread inside a kernel bracket, so it must never call the kernel's
+        /// Python bridge or its work-item dispatcher (both wait on the UI thread, which would freeze Revit),
+        /// must not enter a request scope, and must tolerate the harness's own events (preview rollback,
+        /// Python sandbox rollback and close, Accept replay) and a document that vanishes mid-callback.</summary>
+        internal IHarnessAppEventSink AppEventSink { get; } = new NoOpAppEventSink();
+
         /// <inheritdoc />
         public int ContractVersion => ProtocolConstants.ContractVersion;
 
@@ -50,18 +63,25 @@ namespace RvtDevHarness.Core
             _kernel = kernel;
             _router = new CoreRouter(kernel, _status);
 
+            // Honoured only because Start runs inside the kernel's start scope (WP-1.6a). The kernel
+            // contract says SubscribeAppEvents never throws; Start must still succeed if it does.
+            try { _appEvents = kernel.SubscribeAppEvents(AppEventSink); }
+            catch (Exception ex) { _appEvents = null; SafeLog(kernel, "ERROR", "app-event subscription failed: " + ex.Message); }
+
             SafeLog(kernel, "INFO", "core started (v" + CoreStatus.CoreVersion + ", contract v" +
                 ProtocolConstants.ContractVersion + ").");
         }
 
         /// <summary>
-        /// Drops the router and the kernel reference. Returns immediately: no blocking, no UI. There is
-        /// nothing subscribed to unsubscribe from yet - a later core that subscribes to Revit events must
-        /// unsubscribe HERE, since the kernel logs a Stop slower than ~1s at ERROR and swaps regardless.
+        /// Disposes the app-event registration (the kernel also revokes it after this returns, so a core
+        /// that forgets cannot pin its load context), drops the router and the kernel reference. Returns
+        /// immediately: no blocking, no UI.
         /// </summary>
         public void Stop()
         {
             var kernel = _kernel;
+            var events = Interlocked.Exchange(ref _appEvents, null);
+            try { events?.Dispose(); } catch (Exception) { }
             _router = null;
             _kernel = null;
 
@@ -101,6 +121,27 @@ namespace RvtDevHarness.Core
             catch (Exception)
             {
                 // Logging must never take a core entry point down.
+            }
+        }
+
+        private sealed class NoOpAppEventSink : IHarnessAppEventSink
+        {
+            public bool WantsIdle => false;
+
+            public void OnDocumentOpened(object document)
+            {
+            }
+
+            public void OnDocumentClosing(object document)
+            {
+            }
+
+            public void OnDocumentChanged(object document, object eventArgs)
+            {
+            }
+
+            public void OnIdle(int budgetMs)
+            {
             }
         }
     }

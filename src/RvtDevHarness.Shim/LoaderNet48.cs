@@ -209,11 +209,33 @@ namespace RvtDevHarness.Shim
             return leaf;
         }
 
-        /// <summary>True if <paramref name="fileNameOrSimpleName"/> starts with any exclusion prefix (case-insensitive).</summary>
+        /// <summary>
+        /// True if <paramref name="fileNameOrSimpleName"/> starts with any exclusion prefix (case-insensitive).
+        /// Accepts every form the resolvers pass: a bare simple name (<c>RvtDevHarness.Shim</c>), a file name
+        /// (<c>x.dll</c>/<c>x.exe</c>), a full path with either separator, or an assembly display name
+        /// (<c>x, Version=...</c>). It is reduced to the simple name by hand — never via
+        /// <see cref="Path.GetFileNameWithoutExtension"/>, which cuts a dotted simple name at its last dot.
+        /// </summary>
         public static bool IsExcluded(string fileNameOrSimpleName)
         {
             if (string.IsNullOrEmpty(fileNameOrSimpleName)) return false;
-            var name = Path.GetFileNameWithoutExtension(fileNameOrSimpleName);
+            var name = fileNameOrSimpleName;
+
+            // Directory first (a path may contain a comma), then the display-name tail.
+            var sep = name.LastIndexOfAny(new[] { '\\', '/' });
+            if (sep >= 0) name = name.Substring(sep + 1);
+
+            var comma = name.IndexOf(',');
+            if (comma >= 0) name = name.Substring(0, comma);
+
+            name = name.TrimEnd(' ', '.');
+            if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                name = name.Substring(0, name.Length - 4);
+            }
+            name = name.TrimEnd(' ', '.');
+
             foreach (var prefix in ExclusionPrefixes)
             {
                 if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))

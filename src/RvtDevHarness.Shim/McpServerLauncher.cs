@@ -59,6 +59,10 @@ namespace RvtDevHarness.Shim
     /// Starting it therefore grants no capability the CLI did not already have.</item>
     /// <item>The one attacker-interesting input is <see cref="McpLauncherConfig"/>'s <c>mcp.json</c>, which
     /// names the executable; it is validated there and still only ever acted on by a human click.</item>
+    /// <item>The session token reaches the child ONLY through its environment block
+    /// (<see cref="ApplyChildEnvironment"/>, variable <see cref="TokenEnvVar"/>); it is never on argv, in
+    /// any log line, in <c>mcp.json</c> or in the session stamp. Without a well-formed session secret
+    /// <see cref="Start"/> fails closed and spawns nothing (WP-1.3c-i).</item>
     /// </list>
     ///
     /// Headless-safe and Revit-free (link-compiled into the unit tests): no dialogs, no Revit types, every
@@ -83,16 +87,24 @@ namespace RvtDevHarness.Shim
         /// <summary>How long <see cref="Stop"/> waits for a killed child to actually go away.</summary>
         public const int StopWaitMs = 2000;
 
+        /// <summary>
+        /// The environment variable that carries the session token to the <c>serve</c> child. Mirrors
+        /// <c>ServeHost.TokenEnvVar</c> (Mcp, WP-1.3c-ii) and <c>SessionToken.EnvVarName</c> (Cli); the
+        /// literal is pinned by a unit test.
+        /// </summary>
+        public const string TokenEnvVar = "RVTHARNESS_TOKEN";
+
         private readonly object _gate = new object();
 
         private readonly McpLauncherConfig _config;
         private readonly int _revitPid;
         private readonly SessionStamp _stamp;
         private readonly Func<int, bool> _portIsFree;
-        private readonly Func<string, string, IChildProcess?> _startProcess;
+        private readonly Func<string, string, string, IChildProcess?> _startProcess;
         private readonly Func<int, bool> _healthOk;
         private readonly Func<string, bool> _fileExists;
         private readonly Action<string, Exception?> _log;
+        private readonly Func<string?> _tokenSource;
         private readonly Func<int, int, bool> _sleep;
 
         private IChildProcess? _child;
@@ -106,10 +118,19 @@ namespace RvtDevHarness.Shim
         /// <param name="revitPid">This Revit session's pid, passed to the child as <c>--pid</c>.</param>
         /// <param name="stamp">The session stamp whose <c>mcpPort</c> is published/cleared.</param>
         /// <param name="portIsFree">True when nothing is listening on that loopback port.</param>
-        /// <param name="startProcess">(exePath, arguments) =&gt; the started child, or null when it could not start.</param>
+        /// <param name="startProcess">
+        /// (exePath, arguments, token) =&gt; the started child, or null when it could not start. The token
+        /// is for the child's environment block ONLY (<see cref="ApplyChildEnvironment"/>); it is never
+        /// part of <c>arguments</c>.
+        /// </param>
         /// <param name="healthOk">True when <c>GET http://127.0.0.1:{port}/healthz</c> answered 200.</param>
         /// <param name="fileExists">Existence test for <see cref="McpLauncherConfig.ExePath"/>.</param>
         /// <param name="log">(message, exception?) sink; never allowed to throw out of here.</param>
+        /// <param name="tokenSource">
+        /// Returns the session token (64 lower-case hex), or null when the shim has no session secret.
+        /// Read lazily inside <see cref="Start"/> only; anything other than a well-formed token makes
+        /// <see cref="Start"/> fail closed. Required - there is no default that resolves a real secret.
+        /// </param>
         /// <param name="sleep">
         /// (delayMs, elapsedMs) =&gt; keep waiting? Used between health polls. Null wires
         /// <see cref="Thread.Sleep(int)"/>; a test returns false to cut the wait short, which the launcher
@@ -120,10 +141,11 @@ namespace RvtDevHarness.Shim
             int revitPid,
             SessionStamp stamp,
             Func<int, bool> portIsFree,
-            Func<string, string, IChildProcess?> startProcess,
+            Func<string, string, string, IChildProcess?> startProcess,
             Func<int, bool> healthOk,
             Func<string, bool> fileExists,
             Action<string, Exception?> log,
+            Func<string?> tokenSource,
             Func<int, int, bool>? sleep = null)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
@@ -134,6 +156,7 @@ namespace RvtDevHarness.Shim
             _healthOk = healthOk ?? throw new ArgumentNullException(nameof(healthOk));
             _fileExists = fileExists ?? throw new ArgumentNullException(nameof(fileExists));
             _log = log ?? throw new ArgumentNullException(nameof(log));
+            _tokenSource = tokenSource ?? throw new ArgumentNullException(nameof(tokenSource));
             _sleep = sleep ?? DefaultSleep;
         }
 
@@ -214,6 +237,15 @@ namespace RvtDevHarness.Shim
                         return true;
                     }
 
+                    // Fail closed before anything external happens: no port probed, nothing spawned, no
+                    // stamp written. The token stays in this local; it is never logged or put in argv.
+                    var token = ReadToken(out var tokenProblem);
+                    if (token == null)
+                    {
+                        Log("MCP server: no usable session secret (" + tokenProblem + "); not started - fail closed.", null);
+                        return false;
+                    }
+
                     var offset = 0;
                     for (var attempt = 1; attempt <= StartAttempts; attempt++)
                     {
@@ -232,7 +264,7 @@ namespace RvtDevHarness.Shim
                         IChildProcess? child;
                         try
                         {
-                            child = _startProcess(_config.ExePath, arguments);
+                            child = _startProcess(_config.ExePath, arguments, token);
                         }
                         catch (Exception ex)
                         {
@@ -326,24 +358,125 @@ namespace RvtDevHarness.Shim
         /// Wires the production implementations: the loopback port probe reuses
         /// <see cref="HttpPortProbe"/> (bind-and-release, so nothing is held when the child binds),
         /// the child is a redirected <see cref="Process"/>, health is an <c>HttpWebRequest</c> with a
-        /// one-second timeout, and logging goes to <see cref="ShimLog"/>.
+        /// one-second timeout, and logging goes to <see cref="ShimLog"/>. <paramref name="secret"/> is the
+        /// shim's session secret, null when it could not be published at startup (then every
+        /// <see cref="Start"/> fails closed); it is revealed lazily, only inside <see cref="Start"/>.
         /// </summary>
-        public static McpServerLauncher CreateDefault(McpLauncherConfig config, int revitPid, SessionStamp stamp) =>
+        public static McpServerLauncher CreateDefault(McpLauncherConfig config, int revitPid, SessionStamp stamp, SessionSecret? secret) =>
             new McpServerLauncher(
                 config,
                 revitPid,
                 stamp,
                 DefaultPortIsFree,
-                (exePath, arguments) => StartRealProcess(exePath, arguments, DefaultLog),
+                (exePath, arguments, token) => StartRealProcess(exePath, arguments, token, DefaultLog),
                 DefaultHealthOk,
                 File.Exists,
-                DefaultLog);
+                DefaultLog,
+                () => secret?.Reveal());
+
+        /// <summary>
+        /// Puts the session token into the child's environment block and nothing else: no other variable
+        /// is added or removed, and an inherited <see cref="TokenEnvVar"/> is overwritten. Refuses a
+        /// shell-executed start, for which the environment block would not apply. The exception text is
+        /// constant and never carries the token.
+        /// </summary>
+        internal static void ApplyChildEnvironment(ProcessStartInfo startInfo, string token)
+        {
+            if (startInfo == null)
+            {
+                throw new ArgumentNullException(nameof(startInfo));
+            }
+
+            if (startInfo.UseShellExecute)
+            {
+                throw new InvalidOperationException("The MCP child must start with UseShellExecute=false so its environment block applies.");
+            }
+
+            startInfo.EnvironmentVariables[TokenEnvVar] = token;
+        }
+
+        /// <summary>
+        /// The child's start info, built without spawning anything: no shell, no window, both streams
+        /// redirected, and the session token placed in the environment block by
+        /// <see cref="ApplyChildEnvironment"/> (never in <paramref name="arguments"/>). The only builder
+        /// <see cref="StartRealProcess"/> uses, so the environment wiring is unit-testable.
+        /// </summary>
+        internal static ProcessStartInfo CreateStartInfo(string exePath, string arguments, string token)
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            ApplyChildEnvironment(startInfo, token);
+            return startInfo;
+        }
 
         private enum StartOutcome
         {
             Healthy,
             ExitedEarly,
             TimedOut,
+        }
+
+        /// <summary>
+        /// The token from the injected source when it is well formed; null (fail closed) when the source
+        /// returns nothing, something malformed, or throws. It does not log: <paramref name="reason"/> is
+        /// a short constant-shaped text for the caller's ONE fail-closed log line ("none available",
+        /// "malformed", or "reading it threw " + the exception TYPE name), empty on success. It never
+        /// carries the token, the exception object or the exception message.
+        /// </summary>
+        private string? ReadToken(out string reason)
+        {
+            string? token;
+            try
+            {
+                token = _tokenSource();
+            }
+            catch (Exception ex)
+            {
+                reason = "reading it threw " + ex.GetType().Name;
+                return null;
+            }
+
+            if (token == null)
+            {
+                reason = "none available";
+                return null;
+            }
+
+            if (!IsWellFormedToken(token))
+            {
+                reason = "malformed";
+                return null;
+            }
+
+            reason = string.Empty;
+            return token;
+        }
+
+        /// <summary>Exactly 64 characters of <c>[0-9a-f]</c> (ordinal; no regex).</summary>
+        private static bool IsWellFormedToken(string? s)
+        {
+            if (s == null || s.Length != 64)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < s.Length; i++)
+            {
+                var c = s[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private bool Installed()
@@ -641,19 +774,12 @@ namespace RvtDevHarness.Shim
         /// <summary>
         /// Spawns the real child: no shell, no window, both streams redirected. stderr is forwarded to the
         /// log line by line as <c>mcp: &lt;line&gt;</c>; stdout is read and discarded, because a child
-        /// whose stdout pipe fills up blocks forever.
+        /// whose stdout pipe fills up blocks forever. The session token goes into the child's environment
+        /// block only (<see cref="ApplyChildEnvironment"/>).
         /// </summary>
-        private static IChildProcess? StartRealProcess(string exePath, string arguments, Action<string, Exception?> log)
+        private static IChildProcess? StartRealProcess(string exePath, string arguments, string token, Action<string, Exception?> log)
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
+            var startInfo = CreateStartInfo(exePath, arguments, token);
 
             try
             {

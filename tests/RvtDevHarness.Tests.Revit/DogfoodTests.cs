@@ -155,6 +155,12 @@ namespace RvtDevHarness.Tests.Revit
             if (stamp!.HttpPort == 0)
                 Assert.Ignore("shim has no HTTP port");
 
+            // The token is read from the owner-only file the shim wrote for THIS pid, so no other session's token is touched.
+            var tokenPath = SessionSecret.PathFor(SessionStamp.SessionDir, pid);
+            Assert.That(File.Exists(tokenPath), Is.True,
+                "the shim advertises an HTTP port but wrote no session token file at '" + tokenPath + "'");
+            var token = File.ReadAllText(tokenPath, Encoding.ASCII);
+
             var url = "http://127.0.0.1:" + stamp.HttpPort + "/ping";
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = "GET";
@@ -162,6 +168,7 @@ namespace RvtDevHarness.Tests.Revit
             request.ReadWriteTimeout = 5000;
             // Never send a loopback probe through a configured system proxy.
             request.Proxy = null;
+            request.Headers[SessionSecret.HeaderName] = token;
 
             string body;
             using (var response = (HttpWebResponse)request.GetResponse())

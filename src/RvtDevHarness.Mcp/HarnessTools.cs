@@ -24,7 +24,8 @@ namespace RvtDevHarness.Mcp
     /// Every tool returns the verb's stdout as text plus structured content carrying the CLI exit code,
     /// whose meanings are: 0 ok; 1 failure; 2 no Revit; 3 no shim pipe / no HTTP port; 4 shim stale
     /// (restart Revit); 5 busy or timeout; 6 stale impl load; 7 usage/config error or snippet refused by
-    /// preflight; 8 transaction gate closed; 9 core contract mismatch.
+    /// preflight; 8 transaction gate closed; 9 core contract mismatch; 10 unauthorized (session token missing
+    /// or rejected); 11 no Python host registered.
     /// </summary>
     [McpServerToolType]
     public sealed class HarnessTools
@@ -35,7 +36,10 @@ namespace RvtDevHarness.Mcp
         private const string ExitCodeTail =
             " Exit code in structuredContent: 0 ok; 2 no Revit; 3 no shim / no HTTP port; 5 busy or timed out " +
             "(a modal dialog may be blocking Revit's UI thread); 6 stale load; 7 usage/config error or preflight refusal; " +
-            "8 transaction gate closed - a human must click \"Open Gate\" on the RvtDevHarness ribbon; 9 core contract mismatch.";
+            "8 transaction gate closed - a human must click \"Open Gate\" on the RvtDevHarness ribbon; 9 core contract mismatch; " +
+            "10 unauthorized - the session token was missing or rejected, so the CLI and the installed shim are out of lockstep: " +
+            "ask the human to update both (rvtharness install-shim with Revit closed, then restart Revit) instead of retrying; " +
+            "11 no Python host registered.";
 
         private const string SnippetContract =
             "The snippet is C# - either a single expression or a block of statements. In scope: 'app' (UIApplication), " +

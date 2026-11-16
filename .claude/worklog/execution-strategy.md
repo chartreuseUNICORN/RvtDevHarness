@@ -5,7 +5,7 @@ operating manual for executing it with the orchestrator → project-manager → 
 independent auditor on every work package, and a researcher ahead of every external-API touch. Agents read
 this file; keep it current.
 
-Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Next: Phase 0 PR to `main`, then Phase 1 on `feat/kernel-v3` cut from `main`; the user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking).
+Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Phase 0 was merged to `main` on 2026-11-10 (PR #4, merge `d779eb9`) and `feat/kernel-v3` was cut from it; Phase 1 status is under "Phase 1 outcome" and "H1 progress" in §4. The user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking).
 
 ---
 
@@ -187,6 +187,39 @@ monotonically increasing `long` on `TransactionGate`.
 
 Phase-1 definition of done before H1: all of §3's commands green on the branch; `rvtharness install-shim`
 refused while Revit is open is still intact; `templates\` consumers still build.
+
+Phase 1 outcome (2026-11-10): **implemented, audited, and H1 passed (2026-11-16).** WPs were split during the phase (1.2 → a/b, 1.3 → a/b/c-i/c-ii, 1.4 → a-e, 1.5 → a/b/c, 1.6 → a/b, 1.8 → a/b) and follow-ups 1.9a-d were added from audit findings; reasons are in `docs\agent-loop-design.md` §6. Residual risks, open decisions and the H1 script are in the same doc (§5-§9). Every WP below has a code commit and a worklog commit (spec and audit) on `feat/kernel-v3`.
+
+H1 progress (2026-11-11): the H1 minimum pass was run live on 2026-11-10 on Revit 2024 (46 rows, all passed) and Revit 2025 (32 rows, 31 passed, one deviation: H1-E3). The fixture rows, Group F, the pyRevit rows, H1-A11, H1-A22, H1-B9, H1-A17 and the Claude Desktop half of H1-B6 were not run, and the human has not yet decided whether the minimum pass is accepted as H1. Three commits followed (nothing pushed): `40b337b` (H1 verification guide, session script and fixtures), `1007235` (H1 results for Revit 2024 and 2025) and `7c4ff3c` (H1 follow-ups). The H1-E3 finding (startup core load context stays alive on Revit 2025) is open and recorded in `docs\agent-loop-design.md` §7.3.
+
+H1 close-out (2026-11-15/16): the human agreed a scope on 2026-11-15 (the minimum pass A12, D10, D13, D14, plus the security and rail fixture rows A10, A20, A23, C3, C5, C7, C8, C18 and F1-F6) and the rows were run live on Revit 2024 (pid 34720) and Revit 2025 (pid 31736) at `cc24ac0` with the shim installed on 2026-11-10 (`src\` unchanged since `4bc9c32`). All in-scope rows passed except H1-A10 on Revit 2025 (deviation H1F-A10-1, minor: by-design net8 DACL, because the runtime builds the DACL for `CurrentUserOnly`; expected text corrected); C5 was recorded and A12 (run once, on 2024) was human-confirmed. The H1-E3 experiment identified the trigger: the startup-core pin on Revit 2025 appears when a Revit document event (open, create) arrives while a core is current, not at startup and not from requests or idle time; the prime suspect is the app-event delivery path to the core, and the Phase 3 direction is to release what that path keeps referencing on swap. The deferred rows and the binding before-Phase-3 items are in `docs\agent-loop-design.md` §11. Push and PR await the human.
+
+| WP | Commit | Worklog commit | Audit verdict |
+|---|---|---|---|
+| 1.1 | `f925270` | `a10e328` | PASS |
+| 1.2a | `88e1af9` | `eddffff` | PASS |
+| 1.2b | `a075edb` | `c0384ae` | PASS (re-audit; first audit FAIL, F1 pipe response loss, fixed) |
+| 1.3a | `83e1fe5` | `4bfcde3` | PASS (re-audit; first audit FAIL, F1 proxy header leak, fixed) |
+| 1.3b | `d95a7e4` | `5f66c8b` | PASS |
+| 1.3c-i | `30e4b7a` | `82ebf85` | PASS |
+| 1.3c-ii | `787b51c` | `3d7abd7` | PASS |
+| 1.4a | `fc3374a` | `f156235` | PASS |
+| 1.4b | `a68fd09` | `8f50ad1` | PASS |
+| 1.4c | `27d94da` | `bbc43db` | PASS |
+| 1.4d | `b503773` | `94241d3` | PASS |
+| 1.4e | `e1fe2cf` | `4120982` | PASS (re-audit; first audit FAIL, F1 public `SaveSyncGuard.Detach`, fixed) |
+| 1.5a | `97cf021` | `38cb763` | PASS |
+| 1.5b | `d7743f8` | `7a26849` | PASS (escalation E1 raised, not counted) |
+| 1.5c | `e94f1c7` | `93f3d12` | PASS |
+| 1.6a | `ff74c1d` | `60a1189` | PASS |
+| 1.6b | `e660f07` | `1d32ca7` | PASS |
+| 1.7 | `664a26c` | `aac8f12` | PASS |
+| 1.8a | `f8ef946` | `5f66c8b` | PASS |
+| 1.8b | `1391854` | `77b25f7` | PASS |
+| 1.9a | `1c69d68` | `ece3f92` | PASS (0 blockers, 1 minor F1, 7 notes F2-F8) |
+| 1.9b | `84fa770` | `1975efc` | PASS (re-audit; first audit FAIL, F1 host-slot check ran before the impl unload, fixed; re-audit 0 blockers, 1 minor R1, 6 notes R2-R6) |
+| 1.9c | `eea35e3` | `a4bc5ef` | PASS |
+| 1.9d | `16085a4` | `1243750` | PASS |
 
 **H1 checkpoint** (human): close Revit → agent runs `install-shim`, `install-mcp`, redeploys the CLI → human
 starts Revit, approves the security dialog. Live verification 1 (401/403/415 on `/core/...`, serve 401 without

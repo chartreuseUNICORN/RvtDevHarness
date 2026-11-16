@@ -88,6 +88,9 @@ open, and comes back as exit 8 otherwise.
 | **6** | stale impl load (freshness-canary mismatch) |
 | **7** | usage / config error, ambiguous session (pass `--pid`), or a snippet refused by preflight |
 | **8** | transaction gate closed — a human must click **Open Gate** on the RvtDevHarness ribbon |
+| **9** | core contract mismatch (reinstall the shim) |
+| **10** | unauthorized (session token missing or rejected; update CLI and shim together) |
+| **11** | no Python host registered |
 
 ---
 

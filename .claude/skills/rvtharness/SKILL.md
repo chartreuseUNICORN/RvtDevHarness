@@ -49,6 +49,13 @@ restart. Shim or Protocol changes still need the reinstall cycle below — only 
   `.stamp.json` and `.pdb` into `%LOCALAPPDATA%\RvtDevHarness\shim\<V>\`, prints
   `Core: <source> -> <deployed> (stamp <s>)`, and — if no core is found — warns on stderr and still
   exits 0.
+- When walking the human through ribbon steps (observed live, 2026-11-10): **Re-run last** goes through
+  the gate, so with the gate closed it is refused and Revit shows its own command-failed dialog — ask
+  for Open Gate first when the step should succeed. A pending preview goes stale on any outside model
+  change, including a view switch that makes Revit create the default 3D view, so ask for Accept or
+  Reject before anything else. `run` uses the configuration named in `hotreload.json`; against a
+  different Revit version it loads that configuration's build (the repo's own `run` loaded the `Debug R24` sample into
+  Revit 2025); see "hotreload.json + multi-version tokens" for per-version configurations.
 
 ## Developing the harness itself
 
@@ -105,7 +112,7 @@ what makes the session deterministic.
 ## The loop
 
 ```
-rvtharness status                      # always safe; sessions, HTTP port, gate + guard state, core state, config validity
+rvtharness status                      # always safe; sessions, HTTP port, gate + guard state, core state, pending change, config validity
 rvtharness query  "<C# expression>"    # read model state as JSON (never gated)          [HTTP]
 rvtharness eval   "<C# statements>"    # run code that may modify the model (gated)       [HTTP]
 rvtharness reload-run <name>           # build → hot-run a hotreload.json command → canary check
@@ -155,6 +162,13 @@ reflection (`GetMethod(`, `Invoke(`, `dynamic`) — if you need any of those, it
 returns `"ok"` unless you set `result`; otherwise manage transactions yourself. The CLI refuses
 `.Save(`, `.SaveAs(`, `SynchronizeWithCentral` outright (whitespace variants included). With the gate
 closed you get exit 8 and no code runs — ask the human to click **Open Gate**.
+
+**Do not `return` from a `--transaction` snippet** (`eval` or `preview`). The wrapper emits your body
+before `t.Commit()`, so a `return` inside the body leaves before the commit and Revit rolls the change
+back. The call still reports success (`eval` returns Succeeded with your returned text; `preview`
+returns `previewed-empty` with 0 added), so the loss is silent. To report a value, assign it to
+`result` and let the snippet finish, or read the value back with a separate `query`. Observed live on
+Revit 2025, 2026-11-10.
 
 Flags shared by both: `--pid N` / `--revit-version V` (route/select the session, as for `run`),
 `--timeout S` (default 30 s query, 120 s eval), `--json`, `--port P` (override the HTTP port).
@@ -288,16 +302,25 @@ Never ask to lift the save guard unless the human's stated goal is to persist th
 | 7 | usage/config/ambiguous session, or a snippet refused by preflight | fix the invocation: bad name, unresolved `{token}`, unsupported year, forbidden token in the snippet, or 2+ sessions needing `--pid`/`--revit-version` |
 | 8 | transaction gate closed | nothing ran. Ask the human to click **Open Gate**; rerun. Do not rewrite the code as a "query" to get around it |
 | 9 | core contract mismatch | the core was built against a different Protocol contract than the running shim expects — reinstall the shim (`rvtharness install-shim`) |
+| 10 | unauthorized: the session token was missing, unreadable or rejected | nothing ran. Almost always the CLI and the installed shim are different builds, or Revit was not restarted after `install-shim`. Tell the human to run `rvtharness install-shim` with Revit closed and restart Revit. Never look for, print, copy or pass the token yourself. A v1 CLI shows this as exit 1 with `Error [unauthorized]` (it predates exit 10) |
+| 11 | no Python host registered | not produced until the pyRevit bridge ships; treat as "feature unavailable" |
 
 ## HTTP transport (for tools other than the CLI)
 
-`rvtharness status` prints the session's HTTP port. Contract, all JSON, same shapes as the pipe:
-`GET /ping` → `{"type":"result","op":"ping",…,"gateOpen":bool,"saveGuardActive":bool,"httpPort":N}`;
-`POST /run|/query|/eval` with body `{"v":1,"op":"run","id":"…","assemblyPath":"…","fullClassName":"…","timeoutMs":N}`
+`rvtharness status` prints the session's HTTP port. Contract, all JSON, same shapes as the pipe.
+Every request except an unauthenticated `GET /ping` must carry header
+`X-RvtHarness-Token: <64 hex chars from sessions\<pid>.token next to the session stamp, readable only by the current Windows user>`;
+the CLI and MCP tools do this for you (file first, then env var `RVTHARNESS_TOKEN`). `GET /ping` without a
+valid token returns only `{"ok":true,"v":2}`; with it, the full body
+`{"type":"result","op":"ping",…,"gateOpen":bool,"saveGuardActive":bool,"httpPort":N}`. Request bodies use
+`"v":2` instead of `"v":1`; the pipe envelope carries the same value as `"token"`. Agents must not read or
+print the token file; the tools do.
+`POST /run|/query|/eval` with body `{"v":2,"op":"run","id":"…","assemblyPath":"…","fullClassName":"…","timeoutMs":N}`
 → `{"type":"result","op":"…","ok":…,"revitResult":"…","message":"…","stamp":"…","durationMs":N,…}` or
-`{"type":"error","code":"busy|denied|timeout|gate-closed|load-failed|type-not-found|not-a-command|exception|version","message":"…"}`.
-Errors come back as HTTP 200 with `type:"error"` (the JSON `type` is the contract); 400/404/413 only for
-malformed requests, unknown routes and oversized bodies. The URL path decides the op; the gate decides
+`{"type":"error","code":"busy|denied|timeout|gate-closed|load-failed|type-not-found|not-a-command|exception|version|unauthorized","message":"…"}`.
+Errors come back as `type:"error"` JSON; status codes: 200 normal protocol errors, 401 `unauthorized`
+(missing/wrong token), 400 bad Host (must be `127.0.0.1:<port>` or `localhost:<port>`) or a malformed body (not a JSON object, not a run/query/eval payload, or `"v"` above 2 with code `version`), 403 any `Origin`
+header, 404 unknown route, 413 oversized body, 415 non-JSON POST, 500 the shim failed to handle the request. The URL path decides the op; the gate decides
 from the loaded type. Loopback only, one request at a time (a second concurrent caller gets `busy`).
 The pipe still serves `run` and remains the transport for `run`/`reload-run`.
 

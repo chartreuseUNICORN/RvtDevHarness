@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 
 namespace RvtDevHarness.Shim
@@ -104,6 +105,50 @@ namespace RvtDevHarness.Shim
         /// </summary>
         public static LoadedImpl Load(string dllPath, Action<string, Exception?>? log)
         {
+            return LoadChecked(dllPath, log, coreEntry: false);
+        }
+
+        /// <summary>
+        /// Harness assembly simple names (exact, case-insensitive; NOT a prefix rule) that a hot-loaded
+        /// impl may not carry. Each is loaded in the Revit process or is the core identity.
+        /// </summary>
+        private static readonly string[] ImplReserved = { "RvtDevHarness.Shim", "RvtDevHarness.Protocol", "RvtDevHarness.Core" };
+
+        /// <summary>The Core entry may carry the Core name, but never the kernel or contract identity.</summary>
+        private static readonly string[] CoreEntryReserved = { "RvtDevHarness.Shim", "RvtDevHarness.Protocol" };
+
+        /// <summary>
+        /// Returns the canonical reserved name that <paramref name="simpleName"/> equals (ordinal,
+        /// case-insensitive, after trimming trailing dots/spaces), or null when it is not reserved.
+        /// <paramref name="coreEntry"/> selects the smaller Core-entry set.
+        /// </summary>
+        internal static string? ReservedNameViolation(string? simpleName, bool coreEntry)
+        {
+            if (string.IsNullOrEmpty(simpleName)) return null;
+            var n = simpleName!.TrimEnd(' ', '.');
+            foreach (var r in coreEntry ? CoreEntryReserved : ImplReserved)
+            {
+                if (string.Equals(n, r, StringComparison.OrdinalIgnoreCase))
+                {
+                    return r;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The Core load path: identical to <see cref="Load"/> except the metadata-name check allows
+        /// <c>RvtDevHarness.Core</c>. Chosen ONLY by which static method the kernel calls; the sole source
+        /// caller is <c>CoreHost</c>.
+        /// </summary>
+        internal static LoadedImpl LoadCore(string dllPath, Action<string, Exception?>? log)
+        {
+            return LoadChecked(dllPath, log, coreEntry: true);
+        }
+
+        private static LoadedImpl LoadChecked(string dllPath, Action<string, Exception?>? log, bool coreEntry)
+        {
+            CheckPath(dllPath, coreEntry, log);
 #if NET
             var alc = new LoaderAlc(dllPath, log);
             // No global resolve hook on this path (the collectible ALC resolves for itself), so detaching
@@ -131,6 +176,7 @@ namespace RvtDevHarness.Shim
         /// </summary>
         public static LoadedImpl LoadFromBytes(byte[] dllBytes, byte[]? pdbBytes, string originalDllPath, Action<string, Exception?>? log)
         {
+            CheckBytes(dllBytes, originalDllPath, log);
 #if NET
             var alc = new LoaderAlc(dllBytes, pdbBytes, originalDllPath, log);
             return new LoadedImpl(alc.LoadedAssembly, alc.ImplDir, alc, LoaderAlc.CountAliveUnloadedContexts, () => { }, alc.DllBytes, alc.PdbBytes);
@@ -138,6 +184,78 @@ namespace RvtDevHarness.Shim
             var net48 = new LoaderNet48(dllBytes, pdbBytes, originalDllPath, log);
             return new LoadedImpl(net48.LoadedAssembly, net48.TempDir, net48, () => 0, net48.DetachResolveHook, net48.DllBytes, net48.PdbBytes);
 #endif
+        }
+
+        /// <summary>
+        /// Pre-load refusal by METADATA simple name (never the file name). Runs before anything is copied
+        /// or loaded. Missing/empty paths fall through so the loaders raise their own exceptions.
+        /// </summary>
+        private static void CheckPath(string dllPath, bool coreEntry, Action<string, Exception?>? log)
+        {
+            if (string.IsNullOrEmpty(dllPath) || !File.Exists(dllPath))
+            {
+                return;
+            }
+
+            var name = AssemblyName.GetAssemblyName(dllPath).Name;
+            RefuseIfReserved(name, dllPath, coreEntry, log);
+        }
+
+        /// <summary>
+        /// Same refusal for the replay bytes. <see cref="AssemblyName.GetAssemblyName"/> takes a path only
+        /// (and System.Reflection.Metadata is unavailable on net48), so the very bytes about to be loaded
+        /// are written to a unique temp file, named, and the file deleted again.
+        /// </summary>
+        private static void CheckBytes(byte[] dllBytes, string originalDllPath, Action<string, Exception?>? log)
+        {
+            if (dllBytes == null || dllBytes.Length == 0)
+            {
+                return;
+            }
+
+            var tmp = Path.Combine(Path.GetTempPath(), "RvtDevHarness", "namecheck-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(tmp)!);
+            File.WriteAllBytes(tmp, dllBytes);
+
+            string? name;
+            try
+            {
+                name = AssemblyName.GetAssemblyName(tmp).Name;
+            }
+            finally
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+
+            RefuseIfReserved(name, "<bytes of " + (originalDllPath ?? "") + ">", coreEntry: false, log);
+        }
+
+        private static void RefuseIfReserved(string? name, string source, bool coreEntry, Action<string, Exception?>? log)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new BadImageFormatException("Refused to load '" + source + "': the assembly has no simple name.");
+            }
+
+            var reserved = ReservedNameViolation(name, coreEntry);
+            if (reserved != null)
+            {
+                var ex = new ReservedAssemblyNameException(reserved, name!, source);
+                log?.Invoke("SECURITY: refused to hot-load '" + source + "': metadata name '" + name + "' is harness-reserved (" + reserved + ").", ex);
+                throw ex;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Thrown before any load when a hot-loaded assembly's metadata simple name is harness-reserved.
+    /// Callers map it to <c>load-failed</c> like any other load exception.
+    /// </summary>
+    public sealed class ReservedAssemblyNameException : InvalidOperationException
+    {
+        public ReservedAssemblyNameException(string reservedName, string actualName, string source)
+            : base("Refused to load '" + source + "': its assembly simple name '" + actualName + "' is reserved by the harness (" + reservedName + ").")
+        {
         }
     }
 }

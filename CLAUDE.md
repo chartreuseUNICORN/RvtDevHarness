@@ -30,7 +30,15 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   `ShimApp.OnStartup`, because a modeless WPF click handler cannot call the Revit API directly and
   hot-loaded code cannot own an `ExternalEvent`). `ChangeSetCapture`/`PreviewHandler` (geometry/identity
   capture, op routing and shaping for `preview`/`preview-clear`) are Core, per the usual rule below. Full
-  placement reasoning: `docs\change-preview-design.md` §6/§11. Any
+  placement reasoning: `docs\change-preview-design.md` §6/§11. The Phase 1 hardening (design:
+  `docs\agent-loop-design.md`) added more kernel-owned components: `SessionSecret` (the per-session token,
+  generated and published at startup; startup-bound), `RailTamper` (the tamper message and response-shaping
+  helpers next to `RailSnapshot`; same trust-boundary reason), `RunScope` in `ShimLog` (the per-request run
+  tag; logging is startup-bound), `PythonBridge`/`PythonHostRegistry` (the one registration point for a
+  Python host, which outlives core reloads; trust boundary), `PySandbox`/`PySandboxDecision` (the
+  always-rolled-back sandbox and the keep decision for Python runs, next to `CommandInvoker`), and
+  `AppEventRelay`/`AppEventRevitSource` (session-long Revit event subscriptions, with owner-scoped,
+  rail-bracketed delivery to the core). Any
   change here needs a shim reinstall with Revit closed plus a human restart — and a **Protocol** change
   also needs a shim reinstall (the contract-version rule: shim and core must agree on
   `ProtocolConstants.ContractVersion`, checked at `reload-core` time, exit 9 on mismatch). It must stay
@@ -107,6 +115,22 @@ cycle, a core change needs `reload-core`.**
   `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection (`GetMethod(`,
   `Invoke(`, `dynamic`). Preflight is defense-in-depth; the shim-side rails are the real controls.
 - Loopback only: the shim's HTTP listener binds `http://127.0.0.1:<port>/` and nothing else.
+- **Session token** (`SessionSecret`, shim): a 64-hex per-session secret, published owner-only at
+  `sessions\<pid>.token` and never logged. The pipe requires it in the request envelope and HTTP requires it
+  as `X-RvtHarness-Token`; HTTP checks run in the order Host, Origin, token, route, Content-Type. The MCP
+  HTTP server requires it as a Bearer and refuses to start without it (the shim hands it to that child only
+  through its environment). An unauthenticated `GET /ping` returns only `{"ok":true,"v":2}`. Exit code 10
+  (`unauthorized`) means the token was missing or rejected.
+- **Python runs** (`PySandbox`/`PySandboxDecision`, `PythonBridge`/`PythonHostRegistry`, shim): a Python run
+  executes only through `PySandbox` on the UI thread, inside one kernel-owned rollback group per open
+  document. Its changes are kept only when the request asked to keep, the human-opened gate was open at the
+  start and at the end of the run, the gate epoch did not change, the rails were untouched and the host did
+  not fail; otherwise everything is rolled back. No protocol path opens the gate for Python. A hot-loaded run
+  cannot replace the registered Python host unnoticed: the kernel checks the host slot around hot-loaded
+  executions. The check covers run, query, eval, preview, Accept replay and ribbon Re-run, and also the
+  unload of the hot-loaded impl on each of those paths; a change is restored (or cleared when it cannot be
+  restored) and logged SECURITY. Residuals (deferred API work, the `PostCommand` question):
+  `docs\agent-loop-design.md`.
 - **Preview sandbox + replay permit** (`PreviewSandbox`, `PendingChangeStore`, `TransactionGate`'s
   one-shot permit): a `[RvtDevHarness.HarnessPreview]`-marked type is refused on `/run`, `/query` and
   `/eval` regardless of gate state (`ErrorCodes.PreviewOnly`) — only `/preview` (dry-run inside a
@@ -126,7 +150,10 @@ cycle, a core change needs `reload-core`.**
 ## Session ownership
 
 The human starts/stops Revit, approves the security dialog, opens the gate, and lifts the save guard.
-The agent never launches or kills Revit and never runs `install-shim` while any Revit is open. Stash
+The agent never launches or kills Revit and never runs `install-shim` while any Revit is open. The
+agent never attaches a dump, profiler or debugger tool to a Revit process (added 2026-11-11:
+`dotnet-dump collect` hung Revit 2025 and Windows closed it); if a dump is the only way forward, the
+human runs it on a session with nothing unsaved. Stash
 unrelated add-in manifests at session start and restore them at the end (skill: "Add-in manifest
 stash"; shared-assembly rule).
 
@@ -137,7 +164,9 @@ Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGat
 `CoreHostLogic`, `ProtocolBinder*`, `HarnessEventHandler`, `RequestDispatcher`, `ServeHost`,
 `BridgeCore`, `McpServerLauncher`, `ToggleMcpServerCommand`, `PreviewSandbox`, `PendingChangeStore`,
 `HarnessPreviewDetection`, `AcceptChangeCommand`, `PreviewDecisions`, `PreviewDecisionEvent`,
-`PreviewOptionsBar` or `PreviewStaleness` goes to `security-executor`. Mechanical
+`PreviewOptionsBar`, `PreviewStaleness`, `SessionSecret`, `RailTamper`, `PythonBridge`,
+`PythonHostRegistry`, `PySandbox`, `PySandboxDecision`, `AppEventRelay`, `AppEventRevitSource`,
+`HttpRouting`, `PipeServer` or `McpClientUpstream` goes to `security-executor`. Mechanical
 work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
 Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
 reference files, never from memory.
@@ -151,4 +180,4 @@ Rules:
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
 - After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
-- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
+- graphify-out/ is git-ignored and regenerable: never commit it. A fresh clone or worktree has no graph until `graphify update .` is run there. Do not suggest skipping the graph rebuild or its hooks.

@@ -28,6 +28,25 @@ namespace RvtDevHarness.Cli
     {
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
 
+        /// <summary>What replaces the token wherever server-supplied text would otherwise carry it (audit F4).</summary>
+        internal const string RedactedText = "<redacted>";
+
+        /// <summary>
+        /// The ONLY options the client pipe is opened with: <c>Asynchronous</c> for the deadline strategy below,
+        /// <c>CurrentUserOnly</c> so the token is never written to a pipe another user (or another elevation level)
+        /// created. Pinned by tests twice (audit F5/M4, WP-1.3a R3): the property value itself, and the options
+        /// <see cref="ExecuteRun"/> actually hands to <see cref="PipeFactory"/>.
+        /// </summary>
+        internal static PipeOptions ClientPipeOptions => PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
+        /// <summary>
+        /// Test seam (WP-1.3a R3): <see cref="ExecuteRun"/> creates its client pipe ONLY through this factory and
+        /// always passes <see cref="ClientPipeOptions"/>, so a test can capture the options really used. The default
+        /// opens the local pipe named by its parameter; it resolves to no user location. No production code sets it.
+        /// </summary>
+        internal static Func<string, PipeOptions, NamedPipeClientStream> PipeFactory { get; set; } =
+            (name, options) => new NamedPipeClientStream(".", name, PipeDirection.InOut, options);
+
         /// <summary>
         /// Connects to <c>\\.\pipe\&lt;pipeName&gt;</c>, sends <paramref name="request"/>, and reads
         /// responses until a terminal result/error arrives or <paramref name="clientTimeout"/> elapses.
@@ -41,13 +60,23 @@ namespace RvtDevHarness.Cli
         /// </summary>
         public static PipeClientResult ExecuteRun(string pipeName, RunRequest request, TimeSpan clientTimeout)
         {
-            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            // Token (WP-1.3a): a caller-supplied request.Token wins; otherwise the per-session file / env var.
+            // The caller's object is never left holding the token (restored in the finally below).
+            // WP-1.3a R1/F9: the same rule as HTTP. A caller token that is not 64 lower-case hex is neither sent nor
+            // used to redact (a short token would rewrite the reply); lookup.Problem then says it was dropped.
+            var priorToken = request.Token;
+            var lookup = priorToken != null ? HttpTransport.CallerLookup(priorToken) : SessionToken.ForPipe(pipeName);
+
+            // CurrentUserOnly on the client: only connect to a server created by the same user (and elevation
+            // level), so the token is never written to a pipe another user squatted. Exception type on an
+            // identity mismatch is UNVERIFIED, hence the widened connect catch below.
+            using var pipe = PipeFactory(pipeName, ClientPipeOptions);
 
             try
             {
                 pipe.Connect((int)ConnectTimeout.TotalMilliseconds);
             }
-            catch (Exception ex) when (ex is TimeoutException || ex is IOException || ex is UnauthorizedAccessException)
+            catch (Exception ex)
             {
                 return Transport(ExitCodes.NoShimPipe, $"Could not connect to pipe '{pipeName}': {ex.Message}");
             }
@@ -56,7 +85,20 @@ namespace RvtDevHarness.Cli
 
             try
             {
-                var requestBytes = new UTF8Encoding(false).GetBytes(request.Encode() + "\n");
+                byte[] requestBytes;
+                try
+                {
+                    // Unconditional: a dropped (non-well-formed) caller token is replaced by null, so the
+                    // envelope carries no token member at all.
+                    request.Token = lookup.Token;
+
+                    requestBytes = new UTF8Encoding(false).GetBytes(request.Encode() + "\n");
+                }
+                finally
+                {
+                    request.Token = priorToken;
+                }
+
                 pipe.Write(requestBytes, 0, requestBytes.Length);
                 pipe.Flush();
             }
@@ -104,6 +146,11 @@ namespace RvtDevHarness.Cli
                     continue;
                 }
 
+                // Audit F4: a peer that reflects the request line must not put the token into any output text.
+                // The literal scrub covers every field of every response shape; the per-type scrubs below also
+                // catch a JSON-escaped echo in the fields the CLI prints.
+                line = Redact(line, lookup.Token);
+
                 PipeResponse response;
                 try
                 {
@@ -111,7 +158,9 @@ namespace RvtDevHarness.Cli
                 }
                 catch (FormatException ex)
                 {
-                    return Transport(ExitCodes.BusyOrTimeout, $"Malformed response from the shim: {ex.Message}");
+                    // WP-1.3a R2(b): Parse echoes the DECODED type value, so a \u-escaped token that slipped past the
+                    // literal scrub of the raw line is literal again here.
+                    return Transport(ExitCodes.BusyOrTimeout, $"Malformed response from the shim: {Redact(ex.Message, lookup.Token)}");
                 }
 
                 switch (response)
@@ -122,7 +171,7 @@ namespace RvtDevHarness.Cli
                         return new PipeClientResult
                         {
                             ExitCode = runResult.Ok ? ExitCodes.Ok : ExitCodes.Failure,
-                            Result = runResult,
+                            Result = Redact(runResult, lookup.Token),
                         };
                     case PreviewResultResponse previewResult:
                         // A preview always "succeeded" as a request: the state field (awaiting-human /
@@ -130,9 +179,10 @@ namespace RvtDevHarness.Cli
                         return new PipeClientResult
                         {
                             ExitCode = ExitCodes.Ok,
-                            Preview = previewResult,
+                            Preview = Redact(previewResult, lookup.Token),
                         };
                     case ErrorResponse error:
+                        Annotate(error, lookup);
                         return new PipeClientResult
                         {
                             ExitCode = MapErrorExitCode(error.Code),
@@ -145,7 +195,176 @@ namespace RvtDevHarness.Cli
             }
         }
 
-        /// <summary>Maps a protocol error code onto a CLI exit code. Shared with <see cref="HttpTransport"/>.</summary>
+        /// <summary>
+        /// First scrubs the token that was sent out of every server-supplied text field, for EVERY code (audit F4:
+        /// a peer that reflects the request must not put the token into stdout, <c>--json</c> or an MCP result).
+        /// Then adds the actionable lockstep text to the two skew errors: <c>unauthorized</c> (token source + advice)
+        /// and <c>version</c> (protocol versions differ). Never writes the token. Shared with <see cref="HttpTransport"/>.
+        /// </summary>
+        internal static ErrorResponse Annotate(ErrorResponse e, TokenLookup l)
+        {
+            Redact(e, l.Token);
+
+            if (e.Code == ErrorCodes.Unauthorized)
+            {
+                e.Message = SessionToken.UnauthorizedMessage(l);
+            }
+            else if (e.Code == ErrorCodes.Version)
+            {
+                e.Message = e.Message + SessionToken.VersionHint;
+            }
+
+            return e;
+        }
+
+        /// <summary>
+        /// Replaces every occurrence of <paramref name="token"/> (the token that was SENT: resolved or caller-supplied)
+        /// in <paramref name="text"/> with <see cref="RedactedText"/>. Ordinal, case-insensitive, so an upper-cased echo
+        /// of the hex token is caught too. A null/empty token or text is returned unchanged.
+        /// </summary>
+        internal static string Redact(string text, string? token)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(token))
+            {
+                return text;
+            }
+
+            return text.Replace(token, RedactedText, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string? RedactNullable(string? text, string? token) => text == null ? null : Redact(text, token);
+
+        /// <summary>Scrubs every server-supplied text field of an error (audit F4). Mutates and returns <paramref name="e"/>.</summary>
+        internal static ErrorResponse Redact(ErrorResponse e, string? token)
+        {
+            e.Id = Redact(e.Id, token);
+            e.Code = Redact(e.Code, token);
+            e.Message = Redact(e.Message, token);
+            e.Stack = RedactNullable(e.Stack, token);
+            e.RunId = RedactNullable(e.RunId, token);
+            return e;
+        }
+
+        /// <summary>Scrubs every server-supplied text field of a run/query/eval result (audit F4).</summary>
+        internal static RunResultResponse Redact(RunResultResponse r, string? token)
+        {
+            r.Id = Redact(r.Id, token);
+            r.Op = Redact(r.Op, token);
+            r.RevitResult = Redact(r.RevitResult, token);
+            r.Message = Redact(r.Message, token);
+            r.Stamp = Redact(r.Stamp, token);
+            r.TempFolder = RedactNullable(r.TempFolder, token);
+            r.RunId = RedactNullable(r.RunId, token);
+            return r;
+        }
+
+        /// <summary>
+        /// Scrubs every server-supplied text field of a preview result (audit F4), including the failure list and the
+        /// string values of the flat per-element identity bags.
+        /// </summary>
+        internal static PreviewResultResponse Redact(PreviewResultResponse p, string? token)
+        {
+            if (string.IsNullOrEmpty(token))
+            {
+                return p;
+            }
+
+            p.Id = Redact(p.Id, token);
+            p.ChangeSetId = Redact(p.ChangeSetId, token);
+            p.State = Redact(p.State, token);
+            p.Label = Redact(p.Label, token);
+            p.Overlay = Redact(p.Overlay, token);
+            p.Message = Redact(p.Message, token);
+            p.Stamp = Redact(p.Stamp, token);
+            for (var i = 0; i < p.Failures.Count; i++)
+            {
+                p.Failures[i] = Redact(p.Failures[i], token);
+            }
+
+            foreach (var element in p.Elements)
+            {
+                foreach (var key in new System.Collections.Generic.List<string>(element.Keys))
+                {
+                    if (element[key] is string s)
+                    {
+                        element[key] = Redact(s, token);
+                    }
+                }
+            }
+
+            return p;
+        }
+
+        /// <summary>
+        /// Scrubs every server-supplied text field of a full ping result (WP-1.3a R2(a)): <c>status</c> prints them and
+        /// <c>reload-core</c> reads <see cref="PingResultResponse.CoreStamp"/>. The string values of the
+        /// <see cref="PingResultResponse.CoreStatus"/> and <see cref="PingResultResponse.PendingChange"/> bags are scrubbed
+        /// at any nesting depth. Keys and non-string values are left alone (the literal scrub of the raw body covers a
+        /// literal key echo). Mutates and returns <paramref name="p"/>.
+        /// </summary>
+        internal static PingResultResponse Redact(PingResultResponse p, string? token)
+        {
+            if (string.IsNullOrEmpty(token))
+            {
+                return p;
+            }
+
+            p.Id = Redact(p.Id, token);
+            p.RevitVersion = Redact(p.RevitVersion, token);
+            p.ShimVersion = Redact(p.ShimVersion, token);
+            p.ShimHash = Redact(p.ShimHash, token);
+            p.CoreStamp = Redact(p.CoreStamp, token);
+            p.CoreAssembly = Redact(p.CoreAssembly, token);
+            RedactBag(p.CoreStatus, token);
+            RedactBag(p.PendingChange, token);
+            return p;
+        }
+
+        /// <summary>
+        /// Replaces every string value in <paramref name="bag"/>, recursing into nested objects and arrays. Only the two
+        /// container types <see cref="JsonCodec.Parse"/> produces are walked (<c>Dictionary&lt;string, object?&gt;</c>,
+        /// <c>List&lt;object?&gt;</c>); its <see cref="JsonCodec.MaxDepth"/> bounds the recursion and a parsed value
+        /// has no cycles.
+        /// </summary>
+        private static void RedactBag(System.Collections.Generic.Dictionary<string, object?>? bag, string token)
+        {
+            if (bag == null)
+            {
+                return;
+            }
+
+            foreach (var key in new System.Collections.Generic.List<string>(bag.Keys))
+            {
+                bag[key] = RedactValue(bag[key], token);
+            }
+        }
+
+        private static object? RedactValue(object? value, string token)
+        {
+            switch (value)
+            {
+                case string s:
+                    return Redact(s, token);
+                case System.Collections.Generic.Dictionary<string, object?> nested:
+                    RedactBag(nested, token);
+                    return nested;
+                case System.Collections.Generic.List<object?> list:
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        list[i] = RedactValue(list[i], token);
+                    }
+
+                    return list;
+                default:
+                    return value;
+            }
+        }
+
+        /// <summary>
+        /// Maps a protocol error code onto a CLI exit code. Shared with <see cref="HttpTransport"/>.
+        /// <c>unauthorized</c> -> 10 and <c>py-host-unavailable</c> -> 11 (WP-1.3a); <c>denied</c> stays 5 because
+        /// the shim also uses it for "external event denied/timed out" and "run unavailable".
+        /// </summary>
         internal static int MapErrorExitCode(string code)
         {
             switch (code)
@@ -166,6 +385,10 @@ namespace RvtDevHarness.Cli
                     // No core is loaded: a plain failure the human/agent fixes with `rvtharness reload-core`
                     // (the hint is printed alongside the error by the run/query/eval output paths).
                     return ExitCodes.Failure;
+                case ErrorCodes.Unauthorized:
+                    return ExitCodes.Unauthorized;
+                case ErrorCodes.PyHostUnavailable:
+                    return ExitCodes.PyHostUnavailable;
                 default: // load-failed, type-not-found, not-a-command, exception
                     return ExitCodes.Failure;
             }

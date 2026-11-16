@@ -287,6 +287,9 @@ Anything that outlives `Execute` leaks (net48: for the session; .NET 8: pins the
 | **5** | busy / `ExternalEvent` timeout (Revit likely parked on a modal dialog) |
 | **6** | stale impl load (freshness-canary mismatch) |
 | **7** | usage / config error, or ambiguous session (multiple sessions → pass `--pid`) |
+| **8** | transaction gate closed (a human must click Open Gate) |
+| **9** | core contract mismatch (reinstall the shim) |
+| **10** | unauthorized: session token missing or rejected - update the CLI and shim together |
 
 ---
 
@@ -300,6 +303,7 @@ Anything that outlives `Execute` leaks (net48: for the session; .NET 8: pins the
 | exit **5** | The pipe was busy, or the request timed out — usually Revit is parked on a **modal dialog** (including the very security dialog on a fresh shim). | Ask the human to clear the modal, then re-run. The next request runs clean once the modal closes. |
 | exit **6** | The loaded assembly's stamp does not match the just-built sidecar — the hot-reload did **not** take. | Rebuild; check that `HotReload.targets` is imported by the impl csproj and that `assemblyPath` resolves to the DLL you actually build. |
 | exit **7** | Bad usage / invalid `hotreload.json`, or **multiple** Revit sessions matched with no way to choose. | `rvtharness config --validate`; for ambiguous sessions pass `--pid N` (or `--revit-version V` when versions differ). |
+| exit **10** | The shim rejected the session token: the CLI and the installed shim are different builds, or Revit was not restarted after `install-shim`. | Human: `rvtharness install-shim` with Revit closed, then restart Revit. Never print the token. |
 | Ambiguous session with 2024 **and** 2025 open | No-flag `run` refuses on purpose. | `rvtharness run hello --revit-version 2024` (or `--pid`) routes the same tokenized command to the chosen session. |
 | `alcLeaks` in the payload > 0 (net8) | The just-unloaded collectible ALC was still alive when counted. | **Watch for growth, not the absolute value.** A steady `alcLeaks: 1` across many runs is healthy (a Debug JIT artifact — the count is taken while the handler's own frame still pins the context). A *climbing* number means hot-loaded code pinned its context — audit against the §10 checklist. |
 | In-Revit tests can't find repo-relative fixtures | The ricaun console runs the test assembly from a **shadow-copy** location outside your repo, so "walk up from the assembly dir to find the repo root" fails in-Revit. | Resolve repo-relative fixtures from a `[CallerFilePath]`-baked source path (valid because the test DLL is always built locally); keep the assembly-dir walk-up only as a fallback. |

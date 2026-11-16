@@ -3,7 +3,7 @@ namespace RvtDevHarness.Mcp
     /// <summary>Pure helpers for the envelope CliToolRunner.ToCallToolResult builds. No I/O, no SDK types.</summary>
     public static class HarnessToolResult
     {
-        /// <summary>The ExitCodes constant name for a code, or "Unknown" for anything outside 0-9.</summary>
+        /// <summary>The ExitCodes constant name for a code, or "Unknown" for anything outside 0-11.</summary>
         public static string ExitNameFor(int exitCode) => exitCode switch
         {
             RvtDevHarness.Protocol.ExitCodes.Ok => nameof(RvtDevHarness.Protocol.ExitCodes.Ok),
@@ -16,6 +16,8 @@ namespace RvtDevHarness.Mcp
             RvtDevHarness.Protocol.ExitCodes.UsageOrConfig => nameof(RvtDevHarness.Protocol.ExitCodes.UsageOrConfig),
             RvtDevHarness.Protocol.ExitCodes.GateClosed => nameof(RvtDevHarness.Protocol.ExitCodes.GateClosed),
             RvtDevHarness.Protocol.ExitCodes.CoreContractMismatch => nameof(RvtDevHarness.Protocol.ExitCodes.CoreContractMismatch),
+            RvtDevHarness.Protocol.ExitCodes.Unauthorized => nameof(RvtDevHarness.Protocol.ExitCodes.Unauthorized),
+            RvtDevHarness.Protocol.ExitCodes.PyHostUnavailable => nameof(RvtDevHarness.Protocol.ExitCodes.PyHostUnavailable),
             _ => "Unknown",
         };
 

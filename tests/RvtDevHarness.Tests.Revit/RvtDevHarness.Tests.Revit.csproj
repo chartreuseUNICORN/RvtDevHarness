@@ -73,6 +73,7 @@
          tests\RvtDevHarness.Tests.Unit, where the tamper behaviour is asserted without Revit. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\QuerySandbox.cs" Link="Shim\QuerySandbox.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\RailSnapshot.cs" Link="Shim\RailSnapshot.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\SessionSecret.cs" Link="Shim\SessionSecret.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs" Link="Shim\SaveSyncGuardState.cs" />
     <!-- Change-preview kernel additions: CommandInvoker now also dry-runs [RvtDevHarness.HarnessPreview]
          types through PreviewSandbox (its result type is PreviewSandboxResult), gated by the same
@@ -83,6 +84,9 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessPreviewDetection.cs" Link="Shim\HarnessPreviewDetection.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs" Link="Shim\PreviewOverlayStore.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\PendingChangeStore.cs" Link="Shim\PendingChangeStore.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PythonBridge.cs" Link="Shim\PythonBridge.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PythonHostRegistry.cs" Link="Shim\PythonHostRegistry.cs" />
+    <Compile Include="..\..\src\RvtDevHarness.Shim\PySandboxDecision.cs" Link="Shim\PySandboxDecision.cs" />
   </ItemGroup>
 
 </Project>

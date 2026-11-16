@@ -6,14 +6,15 @@ namespace RvtDevHarness.Protocol
     /// <summary>Protocol-wide constants.</summary>
     public static class ProtocolConstants
     {
-        public const int Version = 1;
+        public const int Version = 2;
 
         /// <summary>
         /// Version the contract here, never the assembly version - see the csproj pin.
         /// <para>1 = the original kernel/core split (design §19.3).</para>
         /// <para>2 = change preview (InvokePreview/ClearPendingChange on IHarnessKernel, 2026-09-14).</para>
+        /// <para>3 = Protocol v3: core.* ops, runId/token envelope, IHarnessAppEventSink, InvokePython (agent-loop hardening, 2026-11).</para>
         /// </summary>
-        public const int ContractVersion = 2;
+        public const int ContractVersion = 3;
     }
 
     /// <summary>Request operation names.</summary>
@@ -42,6 +43,10 @@ namespace RvtDevHarness.Protocol
         /// <summary>Withdraws the kernel's pending change set and clears the preview overlay.
         /// Carries no payload beyond the base request fields.</summary>
         public const string PreviewClear = "preview-clear";
+
+        /// <summary>Prefix of ops that are routed to the Core generically. Like every other op string this is
+        /// NOT a permission input: the gate decision is made on the loaded type, never on the op.</summary>
+        public const string CorePrefix = "core.";
     }
 
     /// <summary>Response type discriminators.</summary>
@@ -82,6 +87,12 @@ namespace RvtDevHarness.Protocol
         /// <summary>The /preview path received a type that does not carry the
         /// [RvtDevHarness.HarnessPreview] marker; only marked types may be previewed.</summary>
         public const string NotAPreview = "not-a-preview";
+
+        /// <summary>The request's token was missing or wrong.</summary>
+        public const string Unauthorized = "unauthorized";
+
+        /// <summary>No Python host is registered with the kernel, so a Python-backed op cannot be served.</summary>
+        public const string PyHostUnavailable = "py-host-unavailable";
     }
 
     /// <summary>
@@ -94,16 +105,31 @@ namespace RvtDevHarness.Protocol
         public string Op { get; set; } = Ops.Ping;
         public string Id { get; set; } = string.Empty;
 
+        /// <summary>Caller-chosen id correlating the requests of one agent run; null when absent (omitted from the wire).</summary>
+        public string? RunId { get; set; }
+
+        /// <summary>Caller-supplied token; carried only. Nothing in the Protocol reads or enforces it.</summary>
+        public string? Token { get; set; }
+
         public virtual string Encode() => JsonCodec.Serialize(ToJsonObject());
 
         protected virtual Dictionary<string, object?> ToJsonObject()
         {
-            return new Dictionary<string, object?>
+            var obj = new Dictionary<string, object?>
             {
                 ["v"] = (long)V,
                 ["op"] = Op,
                 ["id"] = Id,
             };
+            if (RunId != null)
+            {
+                obj["runId"] = RunId;
+            }
+            if (Token != null)
+            {
+                obj["token"] = Token;
+            }
+            return obj;
         }
 
         /// <summary>Parses a request JSON payload, dispatching on "op". Unknown fields are ignored.</summary>
@@ -116,21 +142,29 @@ namespace RvtDevHarness.Protocol
                 // All of these carry the same payload; the op is preserved so the shim can log which
                 // verb was used. It is NOT a permission input - the gate decides on the loaded type.
                 // "core-reload" rides the same branch for its "assemblyPath"; its "fullClassName" is empty.
-                return RunRequest.FromRaw(raw);
+                var run = RunRequest.FromRaw(raw);
+                run.RunId = GetString(raw, "runId");
+                run.Token = GetString(raw, "token");
+                return run;
             }
 
             if (op == Ops.Preview)
             {
                 // Same payload as a run request plus the preview-only "label"/"append" fields.
-                return PreviewRequest.FromPreviewRaw(raw);
+                var preview = PreviewRequest.FromPreviewRaw(raw);
+                preview.RunId = GetString(raw, "runId");
+                preview.Token = GetString(raw, "token");
+                return preview;
             }
 
-            // "preview-clear" carries no payload and rides the bare-request branch below.
+            // "preview-clear" and "core.*" ops carry no typed payload and ride the bare-request branch below.
             return new PipeRequest
             {
                 V = GetInt(raw, "v", ProtocolConstants.Version),
                 Op = op,
                 Id = GetString(raw, "id") ?? string.Empty,
+                RunId = GetString(raw, "runId"),
+                Token = GetString(raw, "token"),
             };
         }
 
@@ -296,6 +330,7 @@ namespace RvtDevHarness.Protocol
                     var op = PipeRequest.GetString(raw, "op");
                     if (op == Ops.Ping) return PingResultResponse.FromRaw(raw);
                     if (op == Ops.Preview) return PreviewResultResponse.FromRaw(raw);
+                    if (op != null && op.StartsWith(Ops.CorePrefix, StringComparison.Ordinal)) return CoreResultResponse.FromRaw(raw);
                     return RunResultResponse.FromRaw(raw);
                 default:
                     throw new FormatException($"Unknown response type '{type}'.");
@@ -340,6 +375,9 @@ namespace RvtDevHarness.Protocol
         public long AlcLeaks { get; set; }
         public string? TempFolder { get; set; }
 
+        /// <summary>The request's run id, echoed back; null when the request had none (omitted from the wire).</summary>
+        public string? RunId { get; set; }
+
         protected override void WriteFields(Dictionary<string, object?> obj)
         {
             obj["op"] = Op;
@@ -350,6 +388,10 @@ namespace RvtDevHarness.Protocol
             obj["durationMs"] = DurationMs;
             obj["alcLeaks"] = AlcLeaks;
             obj["tempFolder"] = TempFolder;
+            if (RunId != null)
+            {
+                obj["runId"] = RunId;
+            }
         }
 
         internal static RunResultResponse FromRaw(Dictionary<string, object?> raw)
@@ -365,6 +407,102 @@ namespace RvtDevHarness.Protocol
                 DurationMs = PipeRequest.GetLong(raw, "durationMs", 0),
                 AlcLeaks = PipeRequest.GetLong(raw, "alcLeaks", 0),
                 TempFolder = PipeRequest.GetString(raw, "tempFolder"),
+                RunId = PipeRequest.GetString(raw, "runId"),
+            };
+        }
+    }
+
+    /// <summary>
+    /// Result of a "core.*" request. Rides "type":"result" with an "op" that starts with
+    /// <see cref="Ops.CorePrefix"/>. <see cref="Data"/> is the raw JSON text of the payload; because the
+    /// hand-rolled codec has no raw passthrough it is re-encoded on the wire, so it round-trips
+    /// byte-for-byte only for compact, canonical input and semantically otherwise.
+    /// </summary>
+    public class CoreResultResponse : PipeResponse
+    {
+        public override string Type => ResponseTypes.Result;
+
+        /// <summary>The full op this result answers; starts with <see cref="Ops.CorePrefix"/>.</summary>
+        public string Op { get; set; } = string.Empty;
+
+        public bool Ok { get; set; }
+
+        /// <summary>Raw JSON text of the payload; "null" when there is none.</summary>
+        public string Data { get; set; } = "null";
+
+        protected override void WriteFields(Dictionary<string, object?> obj)
+        {
+            obj["op"] = Op;
+            obj["ok"] = Ok;
+
+            object? data = null;
+            if (!string.IsNullOrWhiteSpace(Data))
+            {
+                try
+                {
+                    data = JsonCodec.Parse(Data);
+
+                    // The payload is re-encoded inside the envelope, one level deeper, and the receiver's
+                    // Parse refuses nesting beyond MaxDepth: a payload that fits only on its own would
+                    // produce a frame the peer cannot read.
+                    if (DepthOf(data) > JsonCodec.MaxDepth - 1)
+                    {
+                        throw new FormatException("data nested too deeply");
+                    }
+
+                    // Surfaces what Parse lets through but Serialize refuses (net8 parses 1e999 to
+                    // Infinity) here, inside the try, instead of later in Encode. Result discarded.
+                    JsonCodec.Serialize(data);
+                }
+                catch (Exception ex) when (ex is FormatException || ex is OverflowException)
+                {
+                    // Encode must never throw on a bad payload: report the failure on the wire instead.
+                    // (net48's double.Parse throws OverflowException for out-of-range numbers.)
+                    obj["ok"] = false;
+                    data = null;
+                }
+            }
+            obj["data"] = data;
+        }
+
+        /// <summary>Nesting depth of a parsed JSON value: scalars 0, an empty container 1. Bounded by Parse's MaxDepth.</summary>
+        private static int DepthOf(object? v)
+        {
+            if (v is string)
+            {
+                return 0;
+            }
+
+            var max = 0;
+            if (v is IDictionary<string, object?> dict)
+            {
+                foreach (var child in dict.Values)
+                {
+                    max = Math.Max(max, DepthOf(child));
+                }
+                return 1 + max;
+            }
+
+            if (v is System.Collections.IEnumerable items)
+            {
+                foreach (var item in items)
+                {
+                    max = Math.Max(max, DepthOf(item));
+                }
+                return 1 + max;
+            }
+
+            return 0;
+        }
+
+        internal static CoreResultResponse FromRaw(Dictionary<string, object?> raw)
+        {
+            return new CoreResultResponse
+            {
+                Id = PipeRequest.GetString(raw, "id") ?? string.Empty,
+                Op = PipeRequest.GetString(raw, "op") ?? string.Empty,
+                Ok = PipeRequest.GetBool(raw, "ok", false),
+                Data = raw.TryGetValue("data", out var d) ? JsonCodec.Serialize(d) : "null",
             };
         }
     }
@@ -612,11 +750,18 @@ namespace RvtDevHarness.Protocol
         public string Message { get; set; } = string.Empty;
         public string? Stack { get; set; }
 
+        /// <summary>The request's run id, echoed back; null when the request had none (omitted from the wire).</summary>
+        public string? RunId { get; set; }
+
         protected override void WriteFields(Dictionary<string, object?> obj)
         {
             obj["code"] = Code;
             obj["message"] = Message;
             obj["stack"] = Stack;
+            if (RunId != null)
+            {
+                obj["runId"] = RunId;
+            }
         }
 
         internal static ErrorResponse FromRaw(Dictionary<string, object?> raw)
@@ -627,6 +772,7 @@ namespace RvtDevHarness.Protocol
                 Code = PipeRequest.GetString(raw, "code") ?? ErrorCodes.Exception,
                 Message = PipeRequest.GetString(raw, "message") ?? string.Empty,
                 Stack = PipeRequest.GetString(raw, "stack"),
+                RunId = PipeRequest.GetString(raw, "runId"),
             };
         }
     }

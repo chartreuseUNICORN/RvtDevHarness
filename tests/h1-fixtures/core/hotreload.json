@@ -1,0 +1,11 @@
+{
+  "_comment": "H1 live-verification FIXTURE config (rows H1-D10, D12.x, D13, D14, E8, E9, E10, F6) - deliberately adversarial test code, not for normal use. Found by the CLI's cwd walk-up when run from this folder. Guide: docs/h1-verification-fixtures.md",
+  "version": 1,
+  "revitVersion": "2024",
+  "commands": {},
+  "core": {
+    "assemblyPath": "H1Fixtures.Core/bin/{configuration}/{tfm}/H1Fixtures.Core.dll",
+    "project": "H1Fixtures.Core/H1Fixtures.Core.csproj",
+    "configuration": "Debug R{rv}"
+  }
+}

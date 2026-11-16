@@ -31,15 +31,23 @@ namespace RvtDevHarness.Shim
         /// </summary>
         public static bool Active => SaveSyncGuardState.IsActive;
 
-        /// <summary>Lifts the guard for the rest of the session. Human-only (ribbon).</summary>
-        public static void Allow()
+        /// <summary>
+        /// Lifts the guard for the rest of the session. Human-only (ribbon). internal: hygiene, not a
+        /// boundary against reflection. RailSnapshot detects a guard left lifted (the flag compare); a lift,
+        /// Save and re-arm inside one run, or a direct write to the flag state, is a residual
+        /// (RailSnapshot.cs 'RESIDUAL RISK').
+        /// </summary>
+        internal static void Allow()
         {
             SaveSyncGuardState.Set(false);
             SafeLog("SaveSyncGuard DISARMED by the ribbon: Save/SaveAs/SynchronizeWithCentral are now allowed.", null);
         }
 
-        /// <summary>Re-arms the guard. Human-only (ribbon).</summary>
-        public static void Restore()
+        /// <summary>
+        /// Re-arms the guard. Human-only (ribbon). internal: hygiene, not a boundary against NonPublic
+        /// reflection.
+        /// </summary>
+        internal static void Restore()
         {
             SaveSyncGuardState.Set(true);
             SafeLog("SaveSyncGuard re-armed: Save/SaveAs/SynchronizeWithCentral are blocked again.", null);
@@ -48,9 +56,10 @@ namespace RvtDevHarness.Shim
         /// <summary>
         /// Subscribes the three pre-events on the session's ControlledApplication. Idempotent and
         /// never throws - a failure here is logged and leaves the shim running (but unguarded, which
-        /// the log records explicitly).
+        /// the log records explicitly). internal: hygiene, not a boundary against NonPublic reflection
+        /// (only <c>ShimApp.OnStartup</c> calls it).
         /// </summary>
-        public static void Attach(UIControlledApplication application)
+        internal static void Attach(UIControlledApplication application)
         {
             try
             {
@@ -89,8 +98,13 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        /// <summary>Unsubscribes the three pre-events. Never throws.</summary>
-        public static void Detach(UIControlledApplication application)
+        /// <summary>
+        /// Unsubscribes the three pre-events. Never throws. internal: hygiene, not a boundary against
+        /// NonPublic reflection (only <c>ShimApp.OnShutdown</c> calls it). Unhooking leaves
+        /// <see cref="SaveSyncGuardState.IsActive"/> unchanged, so <see cref="RailSnapshot"/> cannot see it:
+        /// it must never be reachable by public-only reflection from hot-loaded code.
+        /// </summary>
+        internal static void Detach(UIControlledApplication application)
         {
             try
             {

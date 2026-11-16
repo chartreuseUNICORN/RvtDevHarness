@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -20,11 +21,15 @@ namespace RvtDevHarness.Shim
     /// * Bound to <c>http://127.0.0.1:&lt;port&gt;/</c> only (see <see cref="HttpRouting.PrefixFor"/>).
     ///   Never a wildcard prefix, so the listener is unreachable from off-box; a non-loopback caller
     ///   is additionally refused in <see cref="Handle"/> as defence in depth.
-    /// * There is no authentication, by design and by the same reasoning as the named pipe: this is a
-    ///   developer harness whose trust boundary is "anything already running as this user". Any local
-    ///   process running as this user can already drive the pipe, hot-load a DLL, or attach a
-    ///   debugger to Revit. The controls that matter are the human-only transaction gate and
-    ///   save/sync guard, and neither is reachable over any transport.
+    /// * Every route except <c>GET /ping</c> requires the <c>X-RvtHarness-Token</c> header, compared in
+    ///   constant time against the per-session secret (<see cref="SessionSecret"/>). Loopback is
+    ///   reachable by EVERY local user and process, so the token is the only defence against OTHER
+    ///   local users/processes; the file that holds it is readable by the current user only. An
+    ///   unauthenticated <c>GET /ping</c> answers a minimal <c>{ok,v}</c> body. Host, Origin and
+    ///   Content-Type are checked (<see cref="HttpRouting.Evaluate"/>) before the body is read. The
+    ///   token is never accepted from the body, never logged, never echoed, and stripped from the body
+    ///   forwarded to the core. The human-only transaction gate and save/sync guard remain unreachable
+    ///   over any transport.
     /// * Request bodies are hard-capped at <see cref="HttpRouting.MaxBodyBytes"/>, enforced while
     ///   reading rather than from the Content-Length header alone (a chunked request reports -1).
     /// * The URL path — not the JSON body — decides the op.
@@ -32,12 +37,14 @@ namespace RvtDevHarness.Shim
     /// Response convention (identical to the pipe): a dispatch outcome always travels as HTTP 200
     /// with the protocol JSON in the body; <c>type:"error"</c> plus <c>code</c> is the contract, not
     /// the HTTP status. Non-200 statuses are reserved for requests that never reached the
-    /// dispatcher (413 too large, 400 malformed/version, 403 non-loopback, 404 unknown route).
+    /// dispatcher (413 too large, 400 malformed/version/Host, 401 missing token, 403 non-loopback/Origin,
+    /// 404 unknown route, 415 wrong Content-Type).
     /// </summary>
     public sealed class HttpServer
     {
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
+        private readonly SessionSecret _secret;
         private readonly Func<PingResultResponse> _pingFactory;
         private readonly Func<string, string, Action?, PipeResponse> _routeRequest;
 
@@ -52,9 +59,11 @@ namespace RvtDevHarness.Shim
         /// Both collaborators are injected factories owned by <see cref="ShimApp"/>, for the same reason:
         /// a transport that built its own ping payload — or decided for itself where a request goes —
         /// could drift from the other transport's answer. This class decides nothing but bytes.
+        /// The session secret is REQUIRED: there is no optional, default or "disabled" mode.
         /// </summary>
-        public HttpServer(Func<PingResultResponse> pingFactory, Func<string, string, Action?, PipeResponse> routeRequest)
+        public HttpServer(SessionSecret secret, Func<PingResultResponse> pingFactory, Func<string, string, Action?, PipeResponse> routeRequest)
         {
+            _secret = secret ?? throw new ArgumentNullException(nameof(secret));
             _pingFactory = pingFactory ?? throw new ArgumentNullException(nameof(pingFactory));
             _routeRequest = routeRequest ?? throw new ArgumentNullException(nameof(routeRequest));
         }
@@ -63,12 +72,19 @@ namespace RvtDevHarness.Shim
         /// Probes for a free loopback port and, on success, starts the accept loop. A failure to bind
         /// is NOT fatal: it is logged and the shim runs pipe-only with <see cref="BoundPort"/> 0.
         /// </summary>
-        public void Start()
+        public void Start() => Start(HttpRouting.BasePort, HttpRouting.PortAttempts);
+
+        /// <summary>
+        /// Test seam for the port range ONLY (so a unit test never probes the shim's real 51100 base,
+        /// which a live Revit session may own). The prefix is still built by
+        /// <see cref="HttpRouting.PrefixFor"/> (loopback only) and the secret is still required.
+        /// </summary>
+        internal void Start(int basePort, int attempts)
         {
             BoundPort = HttpPortProbe.TryBind(
                 () => new HttpListener(),
-                HttpRouting.BasePort,
-                HttpRouting.PortAttempts,
+                basePort,
+                attempts,
                 (message, ex) => ShimLog.Debug(message, ex),
                 out var listener);
 
@@ -76,8 +92,8 @@ namespace RvtDevHarness.Shim
             {
                 BoundPort = 0;
                 ShimLog.Error(
-                    "HTTP listener could not bind any port in " + HttpRouting.BasePort + "-" +
-                    (HttpRouting.BasePort + HttpRouting.PortAttempts - 1) +
+                    "HTTP listener could not bind any port in " + basePort + "-" +
+                    (basePort + attempts - 1) +
                     "; HTTP transport disabled (pipe still works).");
                 return;
             }
@@ -206,7 +222,12 @@ namespace RvtDevHarness.Shim
             {
                 var request = ctx.Request;
                 var method = request.HttpMethod ?? string.Empty;
-                var path = request.Url?.AbsolutePath ?? string.Empty;
+                // Routes are matched on the RAW request target, never on Url.AbsolutePath (which net48
+                // collapses and decodes and net8 does not): "" for anything malformed, which matches no
+                // route. The result carries no control character into the log lines below, and every
+                // request log line is built by HttpRouting.RequestLogText, which replaces the query string
+                // (if any) with a constant marker.
+                var path = HttpRouting.CanonicalPath(request.RawUrl);
 
                 // Defence in depth: the prefix already restricts this listener to loopback, so a
                 // non-loopback peer should be impossible. Refuse rather than serve if that ever changes.
@@ -222,27 +243,55 @@ namespace RvtDevHarness.Shim
                     return;
                 }
 
-                if (HttpRouting.IsPing(method, path))
-                {
-                    ShimLog.Debug("HttpServer request: " + method + " " + path);
-                    var ping = _pingFactory();
-                    Respond(ctx, 200, ping.Encode());
-                    return;
-                }
+                // Host, Origin, token, route and Content-Type are decided BEFORE any body is read (an
+                // unauthenticated caller, chunked or not, never gets a byte of its body consumed). Header
+                // values are passed through exactly as the listener delivers them and are never logged.
+                var headers = request.Headers;
+                var decision = HttpRouting.Evaluate(
+                    method,
+                    path,
+                    BoundPort,
+                    Values(headers, "Host"),
+                    Values(headers, "Origin"),
+                    Values(headers, SessionSecret.HeaderName),
+                    request.ContentType,
+                    _secret);
 
-                var op = string.Equals(method, "POST", StringComparison.Ordinal)
-                    ? HttpRouting.OpForPost(path)
-                    : null;
-
-                if (op == null)
+                string op;
+                switch (decision.Action)
                 {
-                    ShimLog.Debug("HttpServer request: " + method + " " + path + " (unknown route)");
-                    Respond(ctx, 404, new ErrorResponse
-                    {
-                        Code = ErrorCodes.Exception,
-                        Message = "unknown route; use GET /ping or POST /run|/query|/eval|/core/reload|/preview|/preview/clear",
-                    }.Encode());
-                    return;
+                    case HttpAction.Reject:
+                        ShimLog.Debug("HttpServer rejected " + HttpRouting.RequestLogText(method, path, ": " + decision.Status));
+                        Respond(ctx, decision.Status, new ErrorResponse
+                        {
+                            Code = decision.Code,
+                            Message = decision.Message,
+                        }.Encode());
+                        return;
+
+                    case HttpAction.PingMinimal:
+                        ShimLog.Debug("HttpServer request: " + HttpRouting.RequestLogText(method, path, " (unauthenticated ping)"));
+                        Respond(ctx, 200, HttpRouting.MinimalPingBody());
+                        return;
+
+                    case HttpAction.PingFull:
+                        ShimLog.Debug("HttpServer request: " + HttpRouting.RequestLogText(method, path, string.Empty));
+                        var ping = _pingFactory();
+                        Respond(ctx, 200, ping.Encode());
+                        return;
+
+                    case HttpAction.Dispatch:
+                        op = decision.Op ?? string.Empty;
+                        break;
+
+                    default:
+                        // An action this code does not know is never served.
+                        Respond(ctx, 500, new ErrorResponse
+                        {
+                            Code = ErrorCodes.Exception,
+                            Message = "the shim failed to handle the request",
+                        }.Encode());
+                        return;
                 }
 
                 if (request.ContentLength64 > HttpRouting.MaxBodyBytes)
@@ -266,7 +315,13 @@ namespace RvtDevHarness.Shim
                     return;
                 }
 
-                ShimLog.Debug("HttpServer request: " + method + " " + path + " " + body);
+                // The token travels only in the header; if a client also put one in the body it must not
+                // reach the log (or, below, the core).
+                ShimLog.Debug(
+                    "HttpServer request: " + HttpRouting.RequestLogText(
+                        method,
+                        path,
+                        " " + (SessionSecret.WithoutToken(body) ?? "<unparseable body, " + body.Length + " chars>")));
 
                 PipeRequest parsed;
                 try
@@ -285,7 +340,8 @@ namespace RvtDevHarness.Shim
 
                 // Shape check, not a permission check: every dispatch route but "preview-clear" carries
                 // a run-shaped payload. "preview-clear" deliberately carries none, so Parse hands back a
-                // bare PipeRequest for it and rejecting that here would make the route unreachable.
+                // bare PipeRequest for it and rejecting that here would make the route unreachable. A
+                // core.* op is exempt too: its payload is defined by the Core feature it names.
                 if (HttpRouting.RequiresRunPayload(op) && !(parsed is RunRequest))
                 {
                     Respond(ctx, 400, new ErrorResponse
@@ -301,6 +357,11 @@ namespace RvtDevHarness.Shim
                 // (Only logging depends on it — the gate decides on the loaded type, not the op.)
                 parsed.Op = op;
 
+                // Authenticated and parsed from here on: tag every log line this request produces on this
+                // thread (the router, the response Debug line) with its sanitised run/request ids. Log
+                // metadata only; disposed when this try block exits.
+                using var runScope = RunScope.Enter(parsed.RunId, parsed.Id);
+
                 if (parsed.V > ProtocolConstants.Version)
                 {
                     Respond(ctx, 400, new ErrorResponse
@@ -312,10 +373,41 @@ namespace RvtDevHarness.Shim
                     return;
                 }
 
-                // The raw body goes to the router verbatim (a core may read fields this shim never heard
-                // of); `op` — derived from the URL path above — is what decides where it goes, and the
-                // parsed request's Op was overwritten with it so logging reflects the authoritative op.
-                var response = _routeRequest(op, body, null);
+                // The body goes to the router verbatim apart from a body-level `token` member, which is
+                // stripped (a core may read fields this shim never heard of, but never the secret; the
+                // HTTP token carrier is ONLY the header). `op` — derived from the URL path above — is what
+                // decides where it goes, and the parsed request's Op was overwritten with it so logging
+                // reflects the authoritative op. For a core.* op the forwarded JSON's own `op` member is
+                // rewritten to that URL-derived op as well (never consulted), so a Core handler reading the
+                // body sees the same op the router was given.
+                var forward = SessionSecret.WithoutToken(body);
+                if (forward == null)
+                {
+                    Respond(ctx, 400, new ErrorResponse
+                    {
+                        Id = parsed.Id,
+                        Code = ErrorCodes.Exception,
+                        Message = "malformed request: expected a JSON object",
+                    }.Encode());
+                    return;
+                }
+
+                if (op.StartsWith(Ops.CorePrefix, StringComparison.Ordinal))
+                {
+                    forward = HttpRouting.WithOp(forward, op);
+                    if (forward == null)
+                    {
+                        Respond(ctx, 400, new ErrorResponse
+                        {
+                            Id = parsed.Id,
+                            Code = ErrorCodes.Exception,
+                            Message = "malformed request: expected a JSON object",
+                        }.Encode());
+                        return;
+                    }
+                }
+
+                var response = _routeRequest(op, forward, null);
                 response.Id = parsed.Id;
                 var responseLine = response.Encode();
                 ShimLog.Debug("HttpServer response: " + responseLine);
@@ -338,6 +430,16 @@ namespace RvtDevHarness.Shim
                     TryAbort(ctx);
                 }
             }
+        }
+
+        /// <summary>
+        /// The header's values exactly as the listener delivers them (empty when absent). No splitting,
+        /// no trimming: a duplicated header already arrives as ONE comma-joined value, which then fails
+        /// the exact-match checks in <see cref="HttpRouting.Evaluate"/>.
+        /// </summary>
+        private static IReadOnlyList<string> Values(System.Collections.Specialized.NameValueCollection headers, string name)
+        {
+            return headers.GetValues(name) ?? new string[0];
         }
 
         /// <summary>

@@ -25,6 +25,17 @@ namespace RvtDevHarness.Shim
     ///
     /// Every member is safe to call from a transport thread except <see cref="InvokeHotLoaded"/>, which
     /// must be called from inside a <see cref="Dispatch"/> work item; none of them throws out to the core.
+    /// <see cref="InvokePython"/> must also be called from a TRANSPORT thread, never from inside a
+    /// <see cref="Dispatch"/> work item (the single slot is then occupied and it answers <c>busy</c>); from the
+    /// Revit UI thread outside a work item it is REFUSED with <c>busy</c> (a blocking wait there would freeze
+    /// Revit for the whole timeout); <see cref="InvokePreview"/> and <see cref="ClearPendingChange"/> keep the
+    /// work-item rule.
+    ///
+    /// Python (WP-1.5c): the gate decision for a Python run is <see cref="PySandbox"/>'s, made from kernel
+    /// state it reads itself (never from the op, the request or anything the host returns), and this class
+    /// offers no way to open the gate or lift the guard for Python either. The host's identity is
+    /// SELF-ASSERTED by whoever registered it: <see cref="PythonHost"/> is evidence for status, a
+    /// "same identity" replacement line proves nothing, and neither is an authorisation input.
     /// </summary>
     public sealed class KernelServices : IHarnessKernel
     {
@@ -160,6 +171,11 @@ namespace RvtDevHarness.Shim
             }
             finally
             {
+                // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) after Invoke's own
+                // host-slot check, so the dispose sits inside a host-slot check of its own (WP-1.9b audit F1).
+                // The rails are deliberately NOT re-bracketed here: the work-item bracket (HarnessEventHandler)
+                // already covers this unload, and an inner rail bracket would ack a tamper before it.
+                var unloadHostSlot = PythonBridge.CaptureHostSlot();
                 try
                 {
                     impl.Dispose();
@@ -167,6 +183,10 @@ namespace RvtDevHarness.Shim
                 catch (Exception ex)
                 {
                     SafeError("KernelServices: disposing the hot-loaded impl failed.", ex);
+                }
+                finally
+                {
+                    PythonBridge.RestoreHostSlot(unloadHostSlot, "run/query/eval (unload)");
                 }
             }
 
@@ -285,6 +305,11 @@ namespace RvtDevHarness.Shim
                 }
                 finally
                 {
+                    // Same as InvokeHotLoaded: host-slot check around the unload (WP-1.9b audit F1), rails left
+                    // to the work-item bracket. That matters here: an inner rail bracket would restore and ack an
+                    // unload-time tamper BEFORE the option below is registered, and the outer bracket would then
+                    // stay silent and never discard it.
+                    var unloadHostSlot = PythonBridge.CaptureHostSlot();
                     try
                     {
                         impl.Dispose();
@@ -292,6 +317,10 @@ namespace RvtDevHarness.Shim
                     catch (Exception ex)
                     {
                         SafeError("KernelServices: disposing the previewed impl failed.", ex);
+                    }
+                    finally
+                    {
+                        PythonBridge.RestoreHostSlot(unloadHostSlot, "preview (unload)");
                     }
 
                     alcLeaks = impl.AlcLeaksAfterDispose;
@@ -537,6 +566,182 @@ namespace RvtDevHarness.Shim
             catch (Exception)
             {
                 // Logging must never throw back into the core.
+            }
+        }
+
+        /// <summary>
+        /// Registers <paramref name="sink"/> with the kernel's <see cref="AppEventRelay"/>. Honoured only while a
+        /// core's Start runs (<see cref="CoreHost"/> opens the scope); otherwise an inert registration. A null
+        /// <paramref name="sink"/> is accepted. Never throws.
+        /// </summary>
+        public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink)
+        {
+            try
+            {
+                return AppEventRelayState.Relay.Subscribe(sink);
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.SubscribeAppEvents failed.", ex);
+                return NoOpRegistration.Instance;
+            }
+        }
+
+        /// <summary>
+        /// Runs ONE request through the registered Python host (WP-1.5c): liveness → not the UI thread → the
+        /// host read ONCE → op shape check → the keep flag (all in <see cref="PythonBridge.PlanInvoke"/>) → the
+        /// ONE dispatcher / ExternalEvent → <see cref="PySandbox.Run"/> on the UI thread, inside the
+        /// <see cref="HarnessEventHandler"/> <see cref="RailSnapshot"/> bracket.
+        /// MUST be called from a transport thread: from inside a work item the single slot is occupied and
+        /// the answer is <c>busy</c>; from the Revit UI thread outside a work item it is REFUSED with
+        /// <c>busy</c> (a blocking wait there would freeze Revit for the whole timeout). A run that outlives <paramref name="timeoutMs"/> is NOT
+        /// cancelled; its answer is lost (dispatcher <c>Abandoned</c> semantics).
+        /// <para>
+        /// Returns a full <see cref="PipeResponse"/> envelope, ALWAYS: an <see cref="ErrorResponse"/>
+        /// (<c>"type":"error"</c>, carrying <paramref name="runId"/>) or, on success, a
+        /// <see cref="CoreResultResponse"/> (<c>"type":"result"</c>, <c>"op":"core.py"</c>) whose
+        /// <c>data</c> is the host's JSON object merged with the kernel's keys. The host's object is nested
+        /// under <c>data</c>, so nothing the host returns can sit at the envelope's top level: pick the
+        /// variant by the envelope's <c>type</c> (kernel-written, via <see cref="PipeResponse.Parse"/>), never by
+        /// keys inside <c>data</c> (WP-1.5b carry-forward C5).
+        /// </para>
+        /// Never throws. Never logs <paramref name="requestJson"/>, the host's answer or its stack; the op
+        /// reaches the log only as the dispatcher's label, and only after the shape check.
+        /// </summary>
+        public string InvokePython(string op, string requestJson, string? runId, long timeoutMs)
+        {
+            try
+            {
+                // 1-4. The Revit-free planner (PythonBridge.PlanInvoke, unit-tested): only the live kernel copy
+                // serves Python; never on the Revit UI thread (busy, no wait); the host read ONCE (a registration
+                // landing mid-call takes effect for the NEXT call, and PySandbox never reads the registry again);
+                // the op shape check (constant text, never echoed); the keep flag computed on EXACTLY the string
+                // forwarded below (null and garbage give false: roll back; it can only lower privilege).
+                var plan = PythonBridge.PlanInvoke(Environment.CurrentManagedThreadId, () => PythonBridge.Registry.Current, op, requestJson);
+                if (plan.IsError)
+                {
+                    return PyError(plan.ErrorCode!, plan.ErrorMessage!, runId);
+                }
+
+                var host = plan.Host!;
+
+                // 5. The ONE work-item slot and the ONE ExternalEvent. The WorkItem is built on this thread,
+                // so it inherits the caller's request scope for log tagging (WP-1.7); busy, timeout and the
+                // degraded-startup denial come back as ErrorResponses and are passed on unchanged in code.
+                var id = "py-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var response = _dispatcher.Dispatch("py:" + op, id, timeoutMs, app => PySandbox.Run(app, host, op, plan.Forwarded, runId, plan.Keep), null);
+
+                // 6.
+                return UnwrapPython(response, runId);
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.InvokePython failed.", ex);
+                return PyError(ErrorCodes.Exception, ex.Message, runId, ex.ToString());
+            }
+        }
+
+        /// <summary>
+        /// Identity of the registered Python host, or null. Always a NEW, re-sanitised
+        /// <see cref="PythonHostIdentity"/>: the registry's own record has public setters, so handing it out
+        /// would let a core (or anything that mutated it) rewrite what the next log line prints
+        /// (WP-1.5a carry-forward C1). SELF-ASSERTED by the registrant: evidence, never an authorisation
+        /// input. Never throws.
+        /// </summary>
+        public PythonHostIdentity? PythonHost
+        {
+            get
+            {
+                try
+                {
+                    var r = PythonBridge.Registry.Current;
+                    if (r == null)
+                    {
+                        return null;
+                    }
+
+                    var stored = r.Identity;
+                    return new PythonHostIdentity
+                    {
+                        ExtensionPath = PythonHostRegistry.Sanitize(stored.ExtensionPath, PythonHostRegistry.MaxExtensionPathLength),
+                        Engine = PythonHostRegistry.Sanitize(stored.Engine, PythonHostRegistry.MaxEngineLength),
+                        RegisteredAtUtc = stored.RegisteredAtUtc,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    SafeError("KernelServices.PythonHost failed.", ex);
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>An <see cref="ErrorResponse"/> envelope for the Python path; always carries <paramref name="runId"/>.</summary>
+        private static string PyError(string code, string message, string? runId, string? stack = null) =>
+            new ErrorResponse
+            {
+                Code = code,
+                Message = message,
+                Stack = stack,
+                RunId = runId,
+            }.Encode();
+
+        /// <summary>
+        /// Turns the dispatcher's answer into the string <see cref="InvokePython"/> returns, always a full
+        /// envelope (see there). An error keeps its code and text; the internal <c>py-</c> work-item id is
+        /// dropped (the caller stamps its own). A success is re-encoded as a <see cref="CoreResultResponse"/>
+        /// and read back once: if the frame cannot be read back as a successful core result (for example the
+        /// host's object is nested too deeply to ride one level down inside <c>data</c>), the caller gets an
+        /// explicit error rather than a silent <c>"ok":false,"data":null</c>. Runs on the transport thread.
+        /// </summary>
+        private static string UnwrapPython(PipeResponse? response, string? runId)
+        {
+            if (response is ErrorResponse e)
+            {
+                if (string.IsNullOrEmpty(e.RunId))
+                {
+                    e.RunId = runId;
+                }
+
+                e.Id = string.Empty;
+                return e.Encode();
+            }
+
+            if (response is CoreResultResponse r)
+            {
+                var envelope = new CoreResultResponse { Op = r.Op, Ok = r.Ok, Data = r.Data }.Encode();
+
+                bool framed;
+                try
+                {
+                    framed = PipeResponse.Parse(envelope) is CoreResultResponse back && back.Ok == r.Ok;
+                }
+                catch (Exception)
+                {
+                    framed = false;
+                }
+
+                if (framed)
+                {
+                    return envelope;
+                }
+
+                return PyError(
+                    ErrorCodes.Exception,
+                    "the Python run finished but its result could not be framed for the wire (nested too deeply or not re-encodable); " +
+                    "whether its changes were kept is in 'rvtharness logs' (the python sandbox line) - inspect the model",
+                    runId);
+            }
+
+            return PyError(ErrorCodes.Exception, "the Python run produced no usable response", runId);
+        }
+
+        private sealed class NoOpRegistration : IDisposable
+        {
+            public static readonly NoOpRegistration Instance = new NoOpRegistration();
+
+            public void Dispose()
+            {
             }
         }
 

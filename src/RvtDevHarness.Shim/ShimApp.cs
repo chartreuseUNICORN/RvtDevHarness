@@ -30,11 +30,18 @@ namespace RvtDevHarness.Shim
         private SessionStamp? _stamp;
         private int _pid;
 
+        // The per-session bearer secret (null when it could not be published: fail closed, no HTTP
+        // listener and no pipe). Never logged, never in the stamp; its token file is deleted at shutdown.
+        private SessionSecret? _secret;
+
         // Captured once at startup and read by BuildPing on pipe/HTTP worker threads. Immutable after
         // OnStartup; the mutable parts of a ping (gate, guard, port) are read live in BuildPing.
         private string _revitVersion = string.Empty;
         private string _shimHash = string.Empty;
         private bool _canConstructCommandData;
+
+        // 0 until PythonBridge.MarkLive has been called; process-wide, never reset (WP-1.5a carry-forward C4).
+        private static int _pythonBridgeMarked;
 
         public Result OnStartup(UIControlledApplication application)
         {
@@ -85,8 +92,10 @@ namespace RvtDevHarness.Shim
                 // Startup order matters: the ONE handler + ExternalEvent, then the SECOND, kernel-private
                 // ExternalEvent that carries a human's options-bar click into API context (it is not a
                 // request path — it reaches only the same PreviewDecisions bodies the ribbon buttons run),
-                // then the ONE dispatcher that owns the first pair, then the HTTP listener (so its bound
-                // port is known), then the session stamp that publishes that port, then the pipe, then the
+                // then the ONE dispatcher that owns the first pair, then the session secret (published
+                // before either transport can accept a request; without it HTTP is not started), then the
+                // HTTP listener (so its bound port is known), then the session stamp that publishes that port, then the pipe
+                // (current-user-ACL'd, token-gated, and like HTTP not started without the secret), then the
                 // change-preview stage (overlay server + staleness subscription, both ribbon-independent),
                 // then the ribbon — which is last because it labels itself from the state every earlier
                 // stage has settled. Each stage keeps its own try/catch so a failure degrades that stage
@@ -144,6 +153,34 @@ namespace RvtDevHarness.Shim
                 // owns the core's lifetime. Both are created BEFORE any transport starts, so a request can
                 // never arrive at a half-built host.
                 _kernel = new KernelServices(_dispatcher, revitVersion, _pid);
+
+                // The bridge accepts registrations only from this live kernel (a second copy of the shim
+                // assembly never reaches this line). After ShimLog.Init, the ONE handler/ExternalEvent, the
+                // dispatcher and the kernel, so a registration is never accepted before InvokePython can serve
+                // it; NOT on a degraded startup (no ExternalEvent: every Python request would be denied anyway);
+                // at most once per process (WP-1.5a carry-forward C4 / F4: no Stop -> Live toggling). Its own
+                // try/catch so a failure here costs Python only, never the transports.
+                try
+                {
+                    if (_eventHandler == null || _externalEvent == null)
+                    {
+                        ShimLog.Error("Python bridge NOT marked live: the shim started without its ExternalEvent (degraded); Python hosts cannot register.");
+                    }
+                    else if (System.Threading.Interlocked.Exchange(ref _pythonBridgeMarked, 1) == 0)
+                    {
+                        PythonBridge.MarkLive();
+                        ShimLog.Info("Python bridge live: a Python host may now register (last registration wins; every replacement is logged SECURITY).");
+                    }
+                    else
+                    {
+                        ShimLog.Error("SECURITY: Python bridge NOT marked live again: MarkLive runs at most once per process.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error("Failed to mark the Python bridge live; Python hosts cannot register.", ex);
+                }
+
                 var localAppData = SafeLocalAppData();
                 _coreHost = new CoreHost(_kernel, localAppData, revitVersion);
 
@@ -168,17 +205,37 @@ namespace RvtDevHarness.Shim
                 // coreLoaded:false during a startup race. Hash-verified; never throws.
                 _coreHost.AutoLoad(null, localAppData, revitVersion);
 
-                // Before the stamp: the stamp publishes BoundPort, and a failure here must leave
-                // HttpPort at 0 rather than advertise a port nothing is listening on.
+                // The per-session secret, BEFORE either transport can accept a request. Fail closed: if
+                // it cannot be created and written (owner-only ACL), there is no unauthenticated
+                // fallback - the HTTP listener below is simply not started. The pipe is not touched here.
                 try
                 {
-                    _httpServer = new HttpServer(BuildPing, RouteRequest);
-                    _httpServer.Start();
+                    _secret = SessionSecret.Publish(SessionStamp.SessionDir, _pid, SafeLauncherLog);
                 }
                 catch (Exception ex)
                 {
-                    _httpServer = null;
-                    ShimLog.Error("Failed to start the HTTP server; HTTP transport disabled (pipe still works).", ex);
+                    _secret = null;
+                    ShimLog.Error("SECURITY: session secret could not be created.", ex);
+                }
+
+                // Before the stamp: the stamp publishes BoundPort, and a failure here must leave
+                // HttpPort at 0 rather than advertise a port nothing is listening on.
+                if (_secret == null)
+                {
+                    ShimLog.Error("SECURITY: no session secret; HTTP transport NOT started (fail closed, no unauthenticated fallback).");
+                }
+                else
+                {
+                    try
+                    {
+                        _httpServer = new HttpServer(_secret, BuildPing, RouteRequest);
+                        _httpServer.Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        _httpServer = null;
+                        ShimLog.Error("Failed to start the HTTP server; HTTP transport disabled (pipe still works).", ex);
+                    }
                 }
 
                 var httpPort = _httpServer?.BoundPort ?? 0;
@@ -212,7 +269,7 @@ namespace RvtDevHarness.Shim
                 try
                 {
                     var mcpConfig = McpLauncherConfig.Load(localAppData, SafeLauncherLog);
-                    McpServerState.Launcher = McpServerLauncher.CreateDefault(mcpConfig, _pid, stamp);
+                    McpServerState.Launcher = McpServerLauncher.CreateDefault(mcpConfig, _pid, stamp, _secret);
                     ShimLog.Info(
                         $"MCP launcher ready (human-ribbon-only): exe={mcpConfig.ExePath}, basePort={mcpConfig.BasePort}, " +
                         $"config={mcpConfig.ConfigPath}, status={McpServerState.Launcher.Status}.");
@@ -223,14 +280,23 @@ namespace RvtDevHarness.Shim
                     ShimLog.Error("Failed to build the MCP launcher; the ribbon's MCP Server button will read N/A.", ex);
                 }
 
-                try
+                // The pipe is current-user-ACL'd and token-gated (PipeServer). Fail closed: with no session
+                // secret there is no unauthenticated fallback, so it is not started at all.
+                if (_secret == null)
                 {
-                    _pipeServer = new PipeServer(_pid, BuildPing, RouteRequest);
-                    _pipeServer.Start();
+                    ShimLog.Error("SECURITY: no session secret; pipe server NOT started (fail closed).");
                 }
-                catch (Exception ex)
+                else
                 {
-                    ShimLog.Error("Failed to start the pipe server.", ex);
+                    try
+                    {
+                        _pipeServer = new PipeServer(_pid, _secret, BuildPing, RouteRequest);
+                        _pipeServer.Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        ShimLog.Error("Failed to start the pipe server.", ex);
+                    }
                 }
 
                 // Change preview (design §7/§9), before the ribbon so the buttons label themselves from a
@@ -263,6 +329,13 @@ namespace RvtDevHarness.Shim
                         "Failed to attach the preview staleness subscription; a pending preview will NOT be marked stale by outside edits.",
                         ex);
                 }
+
+                // The app-event relay's Revit source (WP-1.6b). The core was autoloaded above and its sink is
+                // already registered in the relay; no event can fire before OnStartup returns, so attaching
+                // here loses nothing, and a failure costs only the relayed events (transports, gate and
+                // guard are unaffected).
+                try { AppEventRevitSource.Attach(application); }
+                catch (Exception ex) { ShimLog.Error("Failed to attach the app-event relay source; the harness core will receive NO Revit application events.", ex); }
 
                 TryBuildRibbon(application);
 
@@ -310,6 +383,10 @@ namespace RvtDevHarness.Shim
 
         public Result OnShutdown(UIControlledApplication application)
         {
+            // The Python bridge before anything else: stop accepting registrations and drop the delegate, so
+            // a registration cannot outlive its session and no Python host is reachable during teardown.
+            try { PythonBridge.MarkStopped(); } catch (Exception ex) { ShimLog.Error("Failed to stop the Python bridge.", ex); }
+
             // Change preview first, and before logging is torn down: the staleness subscription must stop
             // before documents start closing, and the retained bytes of an un-accepted proposal must not
             // outlive the session that a human was shown it in. Each step is guarded on its own.
@@ -333,6 +410,10 @@ namespace RvtDevHarness.Shim
             {
                 ShimLog.Error("Failed to detach the preview staleness subscription.", ex);
             }
+
+            // The app-event relay's Revit source, before the core is stopped (below), so no Revit event
+            // reaches a core that is being shut down.
+            try { AppEventRevitSource.Detach(); } catch (Exception ex) { ShimLog.Error("Failed to detach the app-event relay source.", ex); }
 
             try
             {
@@ -434,6 +515,22 @@ namespace RvtDevHarness.Shim
                 ShimLog.Error("Failed to dispose the external event.", ex);
             }
 
+            // The token file goes before the stamp: with no stamp a client has no pid to look for, and a
+            // crash that skips this leaves only a stale ACL'd file the next start with this pid deletes.
+            try
+            {
+                if (_secret != null)
+                {
+                    SessionSecret.Delete(SessionStamp.SessionDir, _pid, SafeLauncherLog);
+                }
+
+                _secret = null;
+            }
+            catch (Exception ex)
+            {
+                ShimLog.Error($"Failed to delete session token file for pid {_pid}.", ex);
+            }
+
             try
             {
                 SessionStamp.Delete(_pid);
@@ -530,6 +627,10 @@ namespace RvtDevHarness.Shim
         /// <item><c>core-reload</c> — kernel-handled, and dispatched onto the UI thread through the ONE
         /// work-item slot, so a swap cannot interleave with a run (and arrives rail-bracketed via
         /// <see cref="HarnessEventHandler.Execute"/>).</item>
+        /// <item><c>core.&lt;name&gt;</c> with a name that fails <see cref="HttpRouting"/>'s core-name rule — a
+        /// constant <c>unknown op</c> (never echoing the client's op), so the pipe, whose op is the
+        /// envelope field, gets the same name rule as HTTP (where <c>OpForPost</c> already enforced it).
+        /// A valid <c>core.*</c> op falls through to the core like any other op.</item>
         /// <item>everything else — the loaded core, which is the ONLY path to hot-loaded impl code. With
         /// no core (null) EVERY op, run/query/eval included, is an honest <c>no-core</c>: the kernel runs
         /// nothing hot-loaded of its own accord apart from the core swap above and the ribbon's "Re-run
@@ -552,6 +653,12 @@ namespace RvtDevHarness.Shim
                 if (string.Equals(opLabel, Ops.CoreReload, StringComparison.Ordinal))
                 {
                     return RouteCoreReload(requestJson, onQueued);
+                }
+
+                if (opLabel.StartsWith(Ops.CorePrefix, StringComparison.Ordinal) &&
+                    !HttpRouting.IsValidCoreName(opLabel.Substring(Ops.CorePrefix.Length)))
+                {
+                    return new ErrorResponse { Code = ErrorCodes.Exception, Message = "unknown op" };
                 }
 
                 var fromCore = _coreHost?.HandleRequest(opLabel, requestJson, onQueued);

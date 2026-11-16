@@ -286,5 +286,59 @@ namespace RvtDevHarness.Tests.Unit
         {
             LogCalls.Add(level + ":" + message);
         }
+
+        // --- Protocol v3 (contract v3) ------------------------------------------------------------
+
+        /// <summary>Every sink handed to <see cref="SubscribeAppEvents"/>, in order.</summary>
+        public List<IHarnessAppEventSink> Subscribed { get; } = new List<IHarnessAppEventSink>();
+
+        /// <summary>Every registration <see cref="SubscribeAppEvents"/> returned, in order.</summary>
+        public List<CountingRegistration> Registrations { get; } = new List<CountingRegistration>();
+
+        /// <summary>When set, <see cref="SubscribeAppEvents"/> throws it (defence-in-depth tests).</summary>
+        public Exception? SubscribeThrows { get; set; }
+
+        public IDisposable SubscribeAppEvents(IHarnessAppEventSink sink)
+        {
+            if (SubscribeThrows != null)
+            {
+                throw SubscribeThrows;
+            }
+
+            Subscribed.Add(sink);
+            var registration = new CountingRegistration();
+            Registrations.Add(registration);
+            return registration;
+        }
+
+        /// <summary>What <see cref="InvokePython"/> returns; default is the "no Python host" error JSON.</summary>
+        public string InvokePythonResult { get; set; } = new ErrorResponse
+        {
+            Code = ErrorCodes.PyHostUnavailable,
+            Message = "no Python host is registered",
+        }.Encode();
+
+        public string? LastPythonOp { get; private set; }
+        public string? LastPythonRunId { get; private set; }
+
+        public string InvokePython(string op, string requestJson, string? runId, long timeoutMs)
+        {
+            LastPythonOp = op;
+            LastPythonRunId = runId;
+            return InvokePythonResult;
+        }
+
+        public PythonHostIdentity? PythonHost { get; set; }
+
+        /// <summary>A registration that counts its Dispose calls.</summary>
+        public sealed class CountingRegistration : IDisposable
+        {
+            public int DisposeCalls { get; private set; }
+
+            public void Dispose()
+            {
+                DisposeCalls++;
+            }
+        }
     }
 }

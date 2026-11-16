@@ -27,9 +27,26 @@ namespace RvtDevHarness.Shim
         /// <summary>Whether model-modifying hot-loaded code is currently allowed to run. Starts false.</summary>
         public static bool IsOpen => _isOpen;
 
-        /// <summary>Opens the gate. Called only from the human-driven ribbon command.</summary>
-        public static void Open()
+        // Counts calls to the human-only opener. Monotonic: never decremented, reset or rewritten.
+        private static long _epoch;
+
+        /// <summary>
+        /// Monotonic count of <see cref="Open"/> calls this process has seen (including calls while already
+        /// open). Read-only; <see cref="RailSnapshot"/> captures it so an open-then-close or close-then-open
+        /// inside one hot-loaded run is detected even though the open/closed flag ends up equal.
+        /// Interlocked.Read because a 64-bit read is not atomic on net48 x86.
+        /// </summary>
+        public static long Epoch => Interlocked.Read(ref _epoch);
+
+        /// <summary>
+        /// Opens the gate. internal: reachable only from the human ribbon command and tests; this is hygiene,
+        /// not a boundary against reflection. RailSnapshot detects CALLS to this opener (the epoch) and any
+        /// open left behind (the flag). A reflecting impl that writes `_isOpen`/`_epoch` directly is the
+        /// residual described at RailSnapshot.cs ('RESIDUAL RISK').
+        /// </summary>
+        internal static void Open()
         {
+            Interlocked.Increment(ref _epoch);
             _isOpen = true;
             SafeLog("TransactionGate opened by the ribbon: model-modifying commands are now allowed.");
         }
@@ -38,12 +55,33 @@ namespace RvtDevHarness.Shim
         /// Closes the gate. Called only from the human-driven ribbon command. Also REVOKES any replay
         /// permit that has not been consumed: closing the gate is the human's "stop" button, and a permit
         /// left armed across it would be a second, invisible way in.
+        /// internal: hygiene, not a boundary against NonPublic reflection.
         /// </summary>
-        public static void Close()
+        internal static void Close()
         {
             _isOpen = false;
             RevokeReplayPermit("the gate was closed");
             SafeLog("TransactionGate closed: only [RvtDevHarness.HarnessQuery] types may run.");
+        }
+
+        /// <summary>
+        /// The tamper rail's ONLY way to put the gate back to the state a snapshot captured. Never changes
+        /// the epoch (the epoch is evidence of what happened and is never rewound). Restoring to closed goes
+        /// through <see cref="Close"/>, which also revokes any replay permit; restoring to open sets the flag
+        /// directly and deliberately does NOT call <see cref="Open"/>, so a restore is not counted as an open.
+        /// internal: not reachable from a protocol path.
+        /// </summary>
+        internal static void RestoreGateState(bool open)
+        {
+            if (open)
+            {
+                _isOpen = true;
+                SafeLog("TransactionGate: gate state RESTORED to open by the tamper rail.");
+            }
+            else
+            {
+                Close();
+            }
         }
 
         // ---------------------------------------------------------------------------------------------
@@ -76,7 +114,7 @@ namespace RvtDevHarness.Shim
         /// immediately before the replay it authorises. Issuing twice without a consume leaves exactly one
         /// permit (it is a flag, not a counter), so a double click can never buy two replays.
         /// </summary>
-        public static void IssueReplayPermit()
+        internal static void IssueReplayPermit()
         {
             Interlocked.Exchange(ref _replayPermit, PermitPending);
             SafeLog("TransactionGate: one-shot replay permit ISSUED by the ribbon (Accept); it authorises exactly one replay and is not the gate.");
@@ -86,7 +124,7 @@ namespace RvtDevHarness.Shim
         /// Atomically consumes the permit. Returns true for exactly ONE caller per
         /// <see cref="IssueReplayPermit"/>; every later call returns false until a human issues another.
         /// </summary>
-        public static bool TryConsumeReplayPermit()
+        internal static bool TryConsumeReplayPermit()
         {
             var consumed = Interlocked.Exchange(ref _replayPermit, PermitAbsent) == PermitPending;
             SafeLog(consumed
@@ -99,7 +137,7 @@ namespace RvtDevHarness.Shim
         /// Destroys an unconsumed permit. Used by <see cref="Close"/> and by the tamper rail; a no-op
         /// (and silent) when no permit was armed. Never grants anything.
         /// </summary>
-        public static void RevokeReplayPermit(string reason)
+        internal static void RevokeReplayPermit(string reason)
         {
             if (Interlocked.Exchange(ref _replayPermit, PermitAbsent) == PermitPending)
             {

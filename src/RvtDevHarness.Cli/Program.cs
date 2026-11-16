@@ -150,6 +150,8 @@ namespace RvtDevHarness.Cli
             env.Out.WriteLine("  8  transaction gate closed (a human must open the gate on the RvtDevHarness ribbon)");
             env.Out.WriteLine("     (never returned by 'preview': a preview is always rolled back, so it needs no gate)");
             env.Out.WriteLine("  9  core contract mismatch (core built against a different Protocol contract - reinstall the shim)");
+            env.Out.WriteLine("  10 unauthorized (the shim rejected the session token - update the CLI and the shim together: install-shim with Revit closed, restart Revit)");
+            env.Out.WriteLine("  11 no Python host registered with the shim");
         }
     }
 }
