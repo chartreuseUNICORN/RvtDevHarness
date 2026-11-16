@@ -245,6 +245,90 @@ namespace RvtDevHarness.Tests.Unit
             }));
         }
 
+        // ---- WP-1.10c (audit WP-1.10b F1/F2/F3) ----
+
+        // The exact Execute declaration of the two ribbon commands, and Accept's, so a pin can start AT method
+        // entry: nothing may sit between the opening brace and the guard that a posted invocation would run
+        // before the refusal (audit X3, X4, X5).
+        private const string ExecuteEntry =
+            @"public\s+Result\s+Execute\(\s*ExternalCommandData\s+commandData\s*,\s*ref\s+string\s+message\s*,\s*ElementSet\s+elements\s*\)\s*\{\s*";
+
+        private const string AcceptEntry =
+            @"internal\s+static\s+Result\s+Accept\(\s*UIApplication\?\s+uiApp\s*,\s*string\s+origin\s*,\s*out\s+string\s+message\s*\)\s*\{\s*";
+
+        [Test]
+        public void OpenGate_GuardIsTheFirstThingInTheMethod()
+        {
+            var code = Code("OpenTransactionGateCommand.cs");
+            var sequence = ExecuteEntry + @"try\s*\{\s*" + GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", "Open Gate refused: ")
+                + @"\s*TransactionGate\.Open\(\)\s*;";
+
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1), "Execute { try { guard -> Open: no statement runs before the guard");
+        }
+
+        [Test]
+        public void AllowSaveSync_GuardIsTheFirstThingInTheMethod_ExceptTheActiveTest()
+        {
+            var code = Code("AllowSaveAndSyncCommand.cs");
+            var sequence = ExecuteEntry + @"try\s*\{\s*if\s*\(\s*SaveSyncGuard\.Active\s*\)\s*\{\s*"
+                + GuardBlock("AllowSaveAndSync", @"commandData\s*!=\s*null", "Allow Save/Sync refused: ")
+                + @"\s*SaveSyncGuard\.Allow\(\)\s*;";
+
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1),
+                "Execute { try { if (Active) { guard -> Allow: nothing but the Active read precedes the guard");
+        }
+
+        [Test]
+        public void Accept_NothingButTheMessageResetAndTheRequestedLogPrecedesTheGuard()
+        {
+            var code = Code("PreviewDecisions.cs");
+            var sequence = AcceptEntry + @"message\s*=\s*string\.Empty;\s*"
+                + @"PreviewRibbon\.SafeInfo\(""PreviewDecisions\.Accept: requested from "" \+ Describe\(origin\) \+ ""\.""\);\s*try\s*\{\s*"
+                + GuardBlock("AcceptChange", @"uiApp\s*!=\s*null", "Accept refused: ");
+
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1),
+                "Accept { message reset; requested log; try { guard: the pending change is untouched before the guard");
+        }
+
+        [Test]
+        public void AcceptCommand_PassesTheRevitSuppliedApplicationStraightThrough()
+        {
+            var code = Code("AcceptChangeCommand.cs");
+
+            Assert.That(Regex.Matches(code, @"PreviewDecisions\.Accept\(\s*commandData\?\.Application\s*,").Count, Is.EqualTo(1),
+                "a null commandData must reach the guard as a null UIApplication (rule 1), never a substituted cached one");
+        }
+
+        // Every shim-wide caller of each raise primitive (comments blanked; each primitive's own declaration
+        // excluded). A new caller anywhere - including the epoch-free openers RestoreGateState and
+        // SaveSyncGuardState.Set - must be added here by a human-reviewed change.
+        [TestCase(@"TransactionGate\.Open\(", "OpenTransactionGateCommand.cs=1")]
+        [TestCase(@"SaveSyncGuard\.Allow\(", "AllowSaveAndSyncCommand.cs=1")]
+        [TestCase(@"(?<!void\s+)IssueReplayPermit\(", "PreviewDecisions.cs=1")]
+        [TestCase(@"(?<!void\s+)RestoreGateState\(", "RailSnapshot.cs=1")]
+        [TestCase(@"SaveSyncGuardState\.Set\(", "RailSnapshot.cs=1;SaveSyncGuard.cs=2")]
+        public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
+        {
+            var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                var count = Regex.Matches(Code(file), primitive).Count;
+                if (count > 0)
+                {
+                    callers[file] = count;
+                }
+            }
+
+            var want = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var pair in expected.Split(';'))
+            {
+                var parts = pair.Split('=');
+                want[parts[0]] = int.Parse(parts[1]);
+            }
+
+            Assert.That(callers, Is.EqualTo(want), primitive);
+        }
+
         // ---- helpers ----
 
         private static string Between(string code, string startPattern, string endPattern)
