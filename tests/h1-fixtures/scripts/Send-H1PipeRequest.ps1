@@ -80,7 +80,7 @@ function Resolve-H1ConfigEntry {
     $rel = ([string]$entry.assemblyPath).Replace('{configuration}', $configuration).Replace('{rv}', $rv).Replace('{revitVersion}', $RevitVersion).Replace('{tfm}', $tfm)
     $full = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $ConfigPath) $rel))
     if (-not (Test-Path -LiteralPath $full)) { throw "Built assembly not found: '$full'. Build it first (rvtharness build/reload-core from the config's folder)." }
-    [pscustomobject]@{ AssemblyPath = $full; FullClassName = [string]$entry.fullClassName }
+    [pscustomobject]@{ AssemblyPath = $full; FullClassName = $(if ($entry.PSObject.Properties['fullClassName']) { [string]$entry.fullClassName } else { '' }) }
 }
 
 $session = Resolve-H1Session -WantedPid $RevitPid

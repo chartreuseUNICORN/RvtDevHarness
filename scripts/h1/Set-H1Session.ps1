@@ -82,7 +82,7 @@ function Find-Log {
         [switch]$SinceMark,
         [int]$Last = 0
     )
-    $path = if ($Clef) { $clef } else { $log }
+    $path = if ($Clef) { Join-Path $logDir 'shim.clef' } else { $log }
     if (-not (Test-Path -LiteralPath $path)) {
         Write-Warning "No log file: $path"
         return
@@ -123,6 +123,7 @@ function Get-H1Journal {
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
 
+$requestedRevitPid = $RevitPid
 $revitPid = 0
 $revitVersion = ''
 $stampPath = ''
@@ -137,13 +138,15 @@ if ($NoSession) {
     return
 }
 
-if ($RevitPid -le 0) {
+if ($requestedRevitPid -le 0) {
     $procs = @(Get-Process -Name Revit -ErrorAction SilentlyContinue)
     if ($procs.Count -ne 1) {
         Write-Warning "Found $($procs.Count) Revit processes. Pass -RevitPid (ids: $($procs.Id -join ', '))."
         return
     }
     $RevitPid = $procs[0].Id
+} else {
+    $RevitPid = $requestedRevitPid
 }
 
 $revitPid = $RevitPid
