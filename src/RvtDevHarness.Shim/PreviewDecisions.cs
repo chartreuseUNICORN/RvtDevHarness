@@ -50,6 +50,15 @@ namespace RvtDevHarness.Shim
 
             try
             {
+                // A run can post the Accept command (design §8.1 E1). Asked before anything else, so a refused
+                // Accept neither reads nor consumes the human's pending change and issues no replay permit.
+                if (!HumanCommandContext.TryAllow("AcceptChange", uiApp != null,
+                        HarnessEventHandlerState.Handler?.IsBusy == true, out var refusal))
+                {
+                    message = "Accept refused: " + refusal;
+                    return Result.Cancelled;
+                }
+
                 var store = PendingChangeState.Store;
 
                 // (a) A request holding the single work-item slot may be mid-transaction on this document.
@@ -302,6 +311,9 @@ namespace RvtDevHarness.Shim
                 // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) AFTER the replay's
                 // own bracket restored the rails, so it runs inside a bracket of its own (WP-1.4e). Never throws.
                 unloadTampered = RailSnapshot.DisposeBracketed(impl, option.ClassName + " (unload)");
+
+                // On R25 the impl's Unloading handler runs inside that dispose, after Replay's own stamp.
+                HumanCommandContext.MarkHarnessActivity();
             }
 
             var result = outcome ?? InvokeOutcome.Error(ErrorCodes.Exception, "the replay produced no outcome");

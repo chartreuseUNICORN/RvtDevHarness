@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using RvtDevHarness.Shim;
 
@@ -348,12 +349,11 @@ namespace RvtDevHarness.Tests.Unit
             Assert.DoesNotThrow(() => clock = HumanCommandContext.InputClockSource());
 
             Assert.That(clock.HasValue, Is.True, "GetTickCount cannot fail");
-            if (input.HasValue)
-            {
-                // Read in this order, so the input tick cannot be after the clock (wrap-safe compare).
-                Assert.That(unchecked((int)(clock!.Value - input.Value)), Is.GreaterThanOrEqualTo(0),
-                    "dwTime is on the GetTickCount base and not in the future");
-            }
+
+            // No `dwTime <= GetTickCount` assertion (WP-1.10a audit N5): SendInput can supply its own tick count
+            // for an input event, so dwTime may legitimately be ahead of the clock read. `input` is only
+            // required not to throw (null or any value is fine).
+            TestContext.WriteLine("LastInputTick=" + (input.HasValue ? input.Value.ToString() : "null"));
 
             // GetTickCount and Environment.TickCount share one base on this runtime (RS-15 Q3); loose bound.
             var envTick = unchecked((uint)Environment.TickCount);
@@ -406,6 +406,66 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(
                 RepoSource.Count(text, @"RailSnapshot\.RestoreIfChanged\(rails, fullClassName\);\s*HumanCommandContext\.MarkHarnessActivity\(\);"),
                 Is.EqualTo(3), "each stamp sits directly after its rail restore");
+        }
+
+        [Test]
+        public void Source_HarnessEventHandler_StampIsInsideTheFinally_WithTheRelease()
+        {
+            // WP-1.10a audit F2 (mutant B1): an abandoned or throwing item must still stamp and still release.
+            var code = ShimCode.Read("HarnessEventHandler.cs");
+
+            Assert.That(RepoSource.Count(code, @"finally\s*\{\s*HumanCommandContext\.MarkHarnessActivity\(\);\s*Release\(item\);\s*\}"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Source_UnloadAfterReRunAndAccept_IsStampedDirectlyAfterDisposeBracketed()
+        {
+            // WP-1.10a audit F1: on R25 an impl's AssemblyLoadContext.Unloading handler runs synchronously
+            // during DisposeBracketed, after the earlier stamps, so the unload gets a stamp of its own.
+            var reRun = ShimCode.Read("ReRunLastCommand.cs");
+            Assert.That(RepoSource.Count(reRun, @"RailSnapshot\.DisposeBracketed\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(reRun, @"HumanCommandContext\.MarkHarnessActivity\(\)"), Is.EqualTo(1));
+            Assert.That(
+                RepoSource.Count(reRun, @"finally\s*\{\s*unloadTampered\s*=\s*RailSnapshot\.DisposeBracketed\(loaded, fullClassName \+ "" \(unload\)""\);\s*HumanCommandContext\.MarkHarnessActivity\(\);\s*\}"),
+                Is.EqualTo(1), "stamp directly after the unload, inside the same finally");
+
+            var accept = ShimCode.Read("PreviewDecisions.cs");
+            Assert.That(RepoSource.Count(accept, @"RailSnapshot\.DisposeBracketed\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(accept, @"HumanCommandContext\.MarkHarnessActivity\(\)"), Is.EqualTo(1));
+            Assert.That(
+                RepoSource.Count(accept, @"unloadTampered\s*=\s*RailSnapshot\.DisposeBracketed\(impl, option\.ClassName \+ "" \(unload\)""\);\s*HumanCommandContext\.MarkHarnessActivity\(\);\s*\}"),
+                Is.EqualTo(1), "stamp directly after the unload, still inside the replay's finally");
+        }
+
+        [Test]
+        public void Source_MarkHarnessActivity_HasExactlySixCallSites_ShimWide()
+        {
+            // WP-1.10a audit F2 (mutant B2): a stamp in an Idling path would hold the window open for the whole
+            // session and lock the human out of Open Gate, Allow Save/Sync and Accept. Handler 1 + CommandInvoker 3
+            // + ReRun unload 1 + Accept unload 1.
+            var perFile = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                if (file == "HumanCommandContext.cs")
+                {
+                    continue;
+                }
+
+                var count = RepoSource.Count(ShimCode.Read(file), @"MarkHarnessActivity\(");
+                if (count > 0)
+                {
+                    perFile[file] = count;
+                }
+            }
+
+            Assert.That(perFile.Values.Sum(), Is.EqualTo(6));
+            Assert.That(perFile, Is.EqualTo(new SortedDictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["CommandInvoker.cs"] = 3,
+                ["HarnessEventHandler.cs"] = 1,
+                ["PreviewDecisions.cs"] = 1,
+                ["ReRunLastCommand.cs"] = 1,
+            }));
         }
 
         [Test]

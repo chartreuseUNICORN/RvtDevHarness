@@ -70,6 +70,9 @@ namespace RvtDevHarness.Shim
                 finally
                 {
                     unloadTampered = RailSnapshot.DisposeBracketed(loaded, fullClassName + " (unload)");
+
+                    // On R25 the impl's Unloading handler runs inside that dispose, after Invoke's own stamp.
+                    HumanCommandContext.MarkHarnessActivity();
                 }
 
                 if (unloadTampered)
