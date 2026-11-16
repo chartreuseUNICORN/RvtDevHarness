@@ -320,8 +320,8 @@ namespace RvtDevHarness.Shim
         /// The log line for "unloaded CORE load contexts are still alive after a core swap"; <c>null</c> when
         /// <paramref name="aliveCoreContexts"/> is zero or negative. Requests route only to the current core,
         /// so a pinned old core is retained memory, not stale code; the text says so and points at the open
-        /// H1-E3 item without claiming more than live E3-X1 proved (a reload-core core can pin too; E3-X3
-        /// is pending). Pure: no I/O, no throw, ASCII only.
+        /// H1-E3 item without claiming more than live E3-X1 proved (it ruled out the core's app-event
+        /// subscription, not the harness as a whole; a reload-core core can pin too; E3-X3 is pending). Pure: no I/O, no throw, ASCII only.
         /// </summary>
         public static string? CorePinnedMessage(int aliveCoreContexts)
         {
@@ -336,7 +336,7 @@ namespace RvtDevHarness.Shim
                 "Snippet and impl contexts are not counted here. " +
                 "Known open item H1-E3 (docs\\agent-loop-design.md): Revit itself, or another add-in, " +
                 "can hold a core that was current during a document event; " +
-                "E3-X1 found no harness-side holder (E3-X3 pending).";
+                "E3-X1 ruled out the core's app-event subscription (E3-X3 pending).";
         }
 
         /// <summary>

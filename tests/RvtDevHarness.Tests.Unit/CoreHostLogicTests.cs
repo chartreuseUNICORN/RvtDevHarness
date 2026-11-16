@@ -306,7 +306,9 @@ namespace RvtDevHarness.Tests.Unit
             // E3-X3 is still pending, so the message must not tell the operator the harness is cleared.
             Assert.That(message, Does.Not.Contain("no reference to release"));
             Assert.That(message, Does.Contain("a core that was current during a document event"));
-            Assert.That(message, Does.Contain("E3-X1 found no harness-side holder (E3-X3 pending)"));
+            // E3-X1 ruled out one candidate (the core's app-event subscription); it did not clear the harness.
+            Assert.That(message, Does.Contain("E3-X1 ruled out the core's app-event subscription (E3-X3 pending)"));
+            Assert.That(message, Does.Not.Contain("found no harness-side holder"));
         }
 
         [Test]
@@ -344,6 +346,17 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RepoSource.Count(text, @"_alcLeaks = alcLeaks;"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(text, @"\[""alcLeaks""\] = \(long\)alcLeaks,"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(text, @"AlcLeaks = alcLeaks,"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void CoreHost_StatusConsumer_ReadsTheStoredCount()
+        {
+            // The fifth consumer: status/ping.coreAlcLeaks reads CoreHost.AlcLeaks, which returns the stored count.
+            var coreHost = RepoSource.ReadShim("CoreHost.cs");
+            var shimApp = RepoSource.ReadShim("ShimApp.cs");
+
+            Assert.That(RepoSource.Count(coreHost, @"get \{ lock \(_gate\) \{ return _alcLeaks; \} \}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(shimApp, @"CoreAlcLeaks = _coreHost\?\.AlcLeaks \?\? 0,"), Is.EqualTo(1));
         }
 
         [Test]
