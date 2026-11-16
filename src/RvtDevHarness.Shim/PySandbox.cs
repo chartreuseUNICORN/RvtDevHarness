@@ -175,7 +175,7 @@ namespace RvtDevHarness.Shim
             var added = NewSets(n);
             var modified = NewSets(n);
             var deleted = NewSets(n);
-            var txNames = new List<string>();
+            var txNames = new PyTxNameSet();
             var txCount = 0;
             var capturing = false;
             var opened = new List<Document>();
@@ -207,10 +207,7 @@ namespace RvtDevHarness.Shim
                     {
                         foreach (var name in names)
                         {
-                            if (!string.IsNullOrEmpty(name) && !txNames.Contains(name))
-                            {
-                                txNames.Add(name);
-                            }
+                            txNames.Add(name);
                         }
                     }
 
@@ -402,7 +399,7 @@ namespace RvtDevHarness.Shim
                 deltas.Add(new PyDocDelta(titles[i], Sorted(added[i]), Sorted(modified[i]), Sorted(deleted[i])));
             }
 
-            var kept = verdict == PyVerdict.Keep && finalized.KeepFailed == null && finalized.Unconfirmed == null;
+            var kept = PySandboxDecision.IsKept(verdict, finalized.KeepFailed != null, finalized.Unconfirmed != null);
             sw.Stop();
 
             // ---- 10. One line. Never the request, the host's response, its exception text or its identity. ---
@@ -421,30 +418,24 @@ namespace RvtDevHarness.Shim
                      " (closed " + closedCount + ") in " + sw.ElapsedMilliseconds + " ms.");
 
             // ---- 9. The answer -------------------------------------------------------------------------------
-            if (finalized.Unconfirmed != null)
+            switch (PySandboxDecision.SelectAnswer(finalized.Unconfirmed != null, finalized.KeepFailed != null, railsTampered, hostFailed, hostEx != null))
             {
-                return Error(ErrorCodes.Exception, UnconfirmedMessage(finalized.Unconfirmed), runId);
-            }
+                case PyAnswer.Unconfirmed:
+                    return Error(ErrorCodes.Exception, UnconfirmedMessage(finalized.Unconfirmed!), runId);
 
-            if (finalized.KeepFailed != null)
-            {
-                return Error(ErrorCodes.Exception,
-                             "python sandbox: keep was approved but assimilating '" + finalized.KeepFailed +
-                             "' did not complete; other documents were finalized as logged - inspect the model",
-                             runId);
-            }
+                case PyAnswer.KeepFailed:
+                    return Error(ErrorCodes.Exception,
+                                 "python sandbox: keep was approved but assimilating '" + finalized.KeepFailed +
+                                 "' did not complete; other documents were finalized as logged - inspect the model",
+                                 runId);
 
-            if (railsTampered)
-            {
-                return Error(RailTamper.ErrorCode,
-                             RailTamper.Message(label, null) +
-                             " For this Python run the document transaction groups were rolled back; files, saves and static state are outside that rollback.",
-                             runId);
-            }
+                case PyAnswer.RailTamper:
+                    return Error(RailTamper.ErrorCode,
+                                 RailTamper.Message(label, null) +
+                                 " For this Python run the document transaction groups were rolled back; files, saves and static state are outside that rollback.",
+                                 runId);
 
-            if (hostFailed)
-            {
-                if (hostEx != null)
+                case PyAnswer.HostThrew when hostEx != null:
                 {
                     var typeName = RunScope.Sanitize(SafeTypeName(hostEx)) ?? "Exception";
                     SafeError("python sandbox: the Python host threw " + typeName + " during '" + label + "'; the run was rolled back.");
@@ -453,20 +444,27 @@ namespace RvtDevHarness.Shim
                         Code = ErrorCodes.PyHostUnavailable,
                         Message = "the Python host failed (" + typeName + ": " + RailTamper.SanitizeQuoted(SafeMessage(hostEx)) +
                                   "); the run was rolled back. If pyRevit was just reloaded, retry once it finished.",
-                        Stack = SafeToString(hostEx),
+                        Stack = PySandboxDecision.SanitizeStack(SafeToString(hostEx)),
                         RunId = runId,
                     };
                 }
 
-                return Error(ErrorCodes.Exception,
-                             "the Python host returned a response that is not a JSON object; the run was rolled back",
-                             runId);
+                case PyAnswer.HostNotObject:
+                    return Error(ErrorCodes.Exception,
+                                 "the Python host returned a response that is not a JSON object; the run was rolled back",
+                                 runId);
+
+                case PyAnswer.Success:
+                    break;
+
+                default:
+                    return Error(ErrorCodes.Exception, "python sandbox: unexpected answer state", runId);
             }
 
             string data;
             try
             {
-                data = PySandboxDecision.Merge(hostObj!, txCount, txNames, deltas, openedDocs, kept);
+                data = PySandboxDecision.Merge(hostObj!, txCount, txNames.Names, deltas, openedDocs, kept, txNames.Truncated);
             }
             catch (Exception ex)
             {
@@ -505,31 +503,12 @@ namespace RvtDevHarness.Shim
         {
             string? unconfirmed = null;
             string? keepFailed = null;
-            var keep = verdict == PyVerdict.Keep;
-
-            if (keep)
+            var plan = PySandboxDecision.PlanFinalize(verdict, groups.Count, i => GroupStillStarted(groups[i], titles[i]));
+            var keep = plan.Keep;
+            if (plan.KeepFailedIndex >= 0)
             {
-                for (var i = 0; i < groups.Count; i++)
-                {
-                    bool stillStarted;
-                    try
-                    {
-                        stillStarted = groups[i].HasStarted() && groups[i].GetStatus() == TransactionStatus.Started;
-                    }
-                    catch (Exception ex)
-                    {
-                        SafeError("python sandbox: could not read the status of the group on '" + titles[i] + "'.", ex);
-                        stillStarted = false;
-                    }
-
-                    if (!stillStarted)
-                    {
-                        SafeError("python sandbox: the group on '" + titles[i] + "' is no longer Started; keep is withdrawn and every group is rolled back.");
-                        keepFailed = titles[i];
-                        keep = false;
-                        break;
-                    }
-                }
+                SafeError("python sandbox: the group on '" + titles[plan.KeepFailedIndex] + "' is no longer Started; keep is withdrawn and every group is rolled back.");
+                keepFailed = titles[plan.KeepFailedIndex];
             }
 
             for (var i = groups.Count - 1; i >= 0; i--)
@@ -570,6 +549,20 @@ namespace RvtDevHarness.Shim
             }
 
             return new Finalized(unconfirmed, keepFailed);
+        }
+
+        /// <summary>True only when the group is still Started. A failure to read the status is logged and answers false (fail closed).</summary>
+        private static bool GroupStillStarted(TransactionGroup group, string title)
+        {
+            try
+            {
+                return group.HasStarted() && group.GetStatus() == TransactionStatus.Started;
+            }
+            catch (Exception ex)
+            {
+                SafeError("python sandbox: could not read the status of the group on '" + title + "'.", ex);
+                return false;
+            }
         }
 
         /// <summary>

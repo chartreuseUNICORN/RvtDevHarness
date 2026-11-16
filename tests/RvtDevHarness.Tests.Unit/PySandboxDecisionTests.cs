@@ -366,5 +366,439 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That((List<object?>)merged["openedDocs"]!, Is.Empty);
             Assert.That(merged["kept"], Is.EqualTo(false));
         }
+
+        // ---- WP-1.11a: Merge, case-insensitive kernel keys, txNames cap ---------------------------------
+
+        [TestCase("Kept", "kept", true)]
+        [TestCase("KEPT", "kept", true)]
+        [TestCase("Tx_Count", "tx_count", true)]
+        [TestCase("TXNAMES", "txNames", true)]
+        [TestCase("txnames", "txNames", true)]
+        [TestCase("Delta", "delta", true)]
+        [TestCase("OPENEDDOCS", "openedDocs", true)]
+        [TestCase("deltaTruncated", "deltaTruncated", false)]
+        [TestCase("DELTATRUNCATED", "deltaTruncated", false)]
+        [TestCase("DeltaTruncated", "deltaTruncated", false)]
+        [TestCase("TxNamesTruncated", "txNamesTruncated", false)]
+        [TestCase("txnamestruncated", "txNamesTruncated", false)]
+        public void Merge_CaseVariantsOfEveryKernelKey_AreRemoved(string variant, string kernel, bool alwaysWritten)
+        {
+            var host = Host("{\"" + variant + "\":true,\"a\":1}");
+
+            var merged = ParseObject(PySandboxDecision.Merge(host, 0, new string[0], new PyDocDelta[0],
+                                                             new PyOpenedDoc[0], kept: false));
+
+            var matches = merged.Keys.Where(k => string.Equals(k, kernel, StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.That(matches, Has.Count.EqualTo(alwaysWritten ? 1 : 0), string.Join(",", matches));
+            Assert.That(matches, Is.All.EqualTo(kernel), "only the kernel spelling may remain");
+            Assert.That(merged["kept"], Is.EqualTo(false));
+            Assert.That(merged["a"], Is.EqualTo(1L));
+        }
+
+        [Test]
+        public void Merge_AuditProbe_KeptAndKeptVariantTogether_NeverForgesKept()
+        {
+            var host = Host("{\"kept\":false,\"Kept\":true,\"KEPT\":true}");
+
+            var merged = ParseObject(PySandboxDecision.Merge(host, 0, new string[0], new PyDocDelta[0],
+                                                             new PyOpenedDoc[0], kept: false));
+
+            Assert.That(merged.Keys.Where(k => string.Equals(k, "kept", StringComparison.OrdinalIgnoreCase)),
+                        Is.EqualTo(new[] { "kept" }));
+            Assert.That(merged["kept"], Is.EqualTo(false));
+        }
+
+        [Test]
+        public void Merge_NonKernelHostKeys_Survive()
+        {
+            var host = Host("{\"a\":1,\"type\":\"t\",\"code\":\"c\",\"Message\":\"m\"}");
+
+            var merged = ParseObject(PySandboxDecision.Merge(host, 0, new string[0], new PyDocDelta[0],
+                                                             new PyOpenedDoc[0], kept: false));
+
+            Assert.That(merged["a"], Is.EqualTo(1L));
+            Assert.That(merged["type"], Is.EqualTo("t"));
+            Assert.That(merged["code"], Is.EqualTo("c"));
+            Assert.That(merged["Message"], Is.EqualTo("m"));
+        }
+
+        [Test]
+        public void Merge_TxNames_DedupedAndCapped_SetsTxNamesTruncated()
+        {
+            var names = new List<string>();
+            for (var i = 0; i < 1500; i++)
+            {
+                names.Add("name-" + i);
+                names.Add("name-0"); // duplicate noise
+            }
+
+            var merged = ParseObject(PySandboxDecision.Merge(Host("{}"), 0, names, new PyDocDelta[0],
+                                                             new PyOpenedDoc[0], kept: false));
+
+            var list = (List<object?>)merged["txNames"]!;
+            Assert.That(list, Has.Count.EqualTo(PySandboxDecision.MaxTxNames));
+            Assert.That(PySandboxDecision.MaxTxNames, Is.EqualTo(1000));
+            Assert.That(list[0], Is.EqualTo("name-0"));
+            Assert.That(list[999], Is.EqualTo("name-999"));
+            Assert.That(merged["txNamesTruncated"], Is.EqualTo(true));
+        }
+
+        [Test]
+        public void Merge_TxNames_ExactlyCapDistinct_OrDuplicatesAlone_LeaveKeyAbsent()
+        {
+            var exactly = Enumerable.Range(0, PySandboxDecision.MaxTxNames).Select(i => "n" + i).ToList();
+            var withDuplicates = exactly.Concat(exactly).ToList();
+
+            var a = ParseObject(PySandboxDecision.Merge(Host("{}"), 0, exactly, new PyDocDelta[0], new PyOpenedDoc[0], kept: false));
+            var b = ParseObject(PySandboxDecision.Merge(Host("{}"), 0, withDuplicates, new PyDocDelta[0], new PyOpenedDoc[0], kept: false));
+            var c = ParseObject(PySandboxDecision.Merge(Host("{}"), 0, new[] { "x", "x", "x" }, new PyDocDelta[0], new PyOpenedDoc[0], kept: false));
+
+            Assert.That(((List<object?>)a["txNames"]!), Has.Count.EqualTo(PySandboxDecision.MaxTxNames));
+            Assert.That(a.ContainsKey("txNamesTruncated"), Is.False);
+            Assert.That(((List<object?>)b["txNames"]!), Has.Count.EqualTo(PySandboxDecision.MaxTxNames));
+            Assert.That(b.ContainsKey("txNamesTruncated"), Is.False);
+            Assert.That(((List<object?>)c["txNames"]!), Is.EqualTo(new object?[] { "x" }));
+            Assert.That(c.ContainsKey("txNamesTruncated"), Is.False);
+        }
+
+        [Test]
+        public void Merge_TxNamesTruncatedParameter_SetsKey()
+        {
+            var set = ParseObject(PySandboxDecision.Merge(Host("{}"), 3, new[] { "a", "b", "c" }, new PyDocDelta[0],
+                                                          new PyOpenedDoc[0], kept: false, txNamesTruncated: true));
+            Assert.That(set["txNamesTruncated"], Is.EqualTo(true));
+
+            var forged = ParseObject(PySandboxDecision.Merge(Host("{\"txNamesTruncated\":true}"), 3, new[] { "a", "b", "c" },
+                                                             new PyDocDelta[0], new PyOpenedDoc[0], kept: false,
+                                                             txNamesTruncated: false));
+            Assert.That(forged.ContainsKey("txNamesTruncated"), Is.False);
+        }
+
+        // ---- WP-1.11a: PyTxNameSet ----------------------------------------------------------------------
+
+        [Test]
+        public void Add_DuplicateIsIgnored_AndNullEmptyIgnored()
+        {
+            var set = new PyTxNameSet();
+
+            Assert.That(set.Add("Create wall"), Is.True);
+            Assert.That(set.Add("Create wall"), Is.False);
+            Assert.That(set.Add("create wall"), Is.True, "dedupe is ordinal");
+            Assert.That(set.Add(null), Is.False);
+            Assert.That(set.Add(string.Empty), Is.False);
+
+            Assert.That(set.Names, Is.EqualTo(new[] { "Create wall", "create wall" }));
+            Assert.That(set.Truncated, Is.False);
+        }
+
+        [Test]
+        public void Add_StopsAtMaxTxNames_SetsTruncatedOnlyOnTheNewName()
+        {
+            var set = new PyTxNameSet();
+            for (var i = 0; i < PySandboxDecision.MaxTxNames; i++)
+            {
+                Assert.That(set.Add("n" + i), Is.True);
+            }
+
+            Assert.That(set.Truncated, Is.False);
+            Assert.That(set.Add("n0"), Is.False, "a duplicate at the cap is not a truncation");
+            Assert.That(set.Truncated, Is.False);
+
+            Assert.That(set.Add("one-too-many"), Is.False);
+            Assert.That(set.Truncated, Is.True);
+            Assert.That(set.Names, Has.Count.EqualTo(PySandboxDecision.MaxTxNames));
+            Assert.That(set.Names, Does.Not.Contain("one-too-many"));
+        }
+
+        [Test]
+        public void Add_TwentyThousandUniqueNames_FinishesQuickly()
+        {
+            var set = new PyTxNameSet();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (var i = 0; i < 20000; i++)
+            {
+                set.Add("transaction name " + i);
+            }
+
+            sw.Stop();
+
+            Assert.That(set.Names, Has.Count.EqualTo(PySandboxDecision.MaxTxNames));
+            Assert.That(set.Truncated, Is.True);
+            Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000));
+        }
+
+        // ---- WP-1.11a: PlanFinalize (M-A at the logic level) --------------------------------------------
+
+        [Test]
+        public void PlanFinalize_Rollback_NeverCallsPredicate_KeepFalse()
+        {
+            var calls = 0;
+
+            var plan = PySandboxDecision.PlanFinalize(PyVerdict.Rollback, 3, i => { calls++; return true; });
+
+            Assert.That(plan.Keep, Is.False);
+            Assert.That(plan.KeepFailedIndex, Is.EqualTo(-1));
+            Assert.That(calls, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PlanFinalize_Keep_AllStarted_KeepsEveryGroup()
+        {
+            var seen = new List<int>();
+
+            var plan = PySandboxDecision.PlanFinalize(PyVerdict.Keep, 3, i => { seen.Add(i); return true; });
+
+            Assert.That(plan.Keep, Is.True);
+            Assert.That(plan.KeepFailedIndex, Is.EqualTo(-1));
+            Assert.That(seen, Is.EqualTo(new[] { 0, 1, 2 }));
+        }
+
+        [Test]
+        public void PlanFinalize_Keep_ZeroGroups_Keeps()
+        {
+            var plan = PySandboxDecision.PlanFinalize(PyVerdict.Keep, 0, i => false);
+
+            Assert.That(plan.Keep, Is.True);
+            Assert.That(plan.KeepFailedIndex, Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void PlanFinalize_Keep_FirstNotStarted_WithdrawsAndStops()
+        {
+            var calls = 0;
+
+            var plan = PySandboxDecision.PlanFinalize(PyVerdict.Keep, 3, i => { calls++; return i != 1; });
+
+            Assert.That(plan.Keep, Is.False);
+            Assert.That(plan.KeepFailedIndex, Is.EqualTo(1));
+            Assert.That(calls, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void PlanFinalize_Keep_PredicateThrows_FailsClosed()
+        {
+            var plan = PySandboxDecision.PlanFinalize(PyVerdict.Keep, 3,
+                                                      i => i == 0 ? true : throw new InvalidOperationException("boom"));
+
+            Assert.That(plan.Keep, Is.False);
+            Assert.That(plan.KeepFailedIndex, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PlanFinalize_Keep_NullPredicate_FailsClosed()
+        {
+            var plan = PySandboxDecision.PlanFinalize(PyVerdict.Keep, 2, null!);
+
+            Assert.That(plan.Keep, Is.False);
+            Assert.That(plan.KeepFailedIndex, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PlanFinalize_DefaultVerdict_IsRollback()
+        {
+            Assert.That(PySandboxDecision.PlanFinalize(default(PyVerdict), 2, _ => true).Keep, Is.False);
+            Assert.That(default(PyFinalizePlan).Keep, Is.False);
+        }
+
+        // ---- WP-1.11a: SelectAnswer (M-B at the logic level) --------------------------------------------
+
+        private static PyAnswer ReferenceAnswer(bool unconfirmed, bool keepFailed, bool tampered, bool hostFailed, bool hostThrew)
+        {
+            if (unconfirmed) return PyAnswer.Unconfirmed;
+            if (keepFailed) return PyAnswer.KeepFailed;
+            if (tampered) return PyAnswer.RailTamper;
+            if (hostFailed)
+            {
+                return hostThrew ? PyAnswer.HostThrew : PyAnswer.HostNotObject;
+            }
+
+            return PyAnswer.Success;
+        }
+
+        [Test]
+        public void SelectAnswer_Precedence_FullTruthTable()
+        {
+            for (var mask = 0; mask < 32; mask++)
+            {
+                bool unconfirmed = (mask & 1) != 0, keepFailed = (mask & 2) != 0, tampered = (mask & 4) != 0,
+                     hostFailed = (mask & 8) != 0, hostThrew = (mask & 16) != 0;
+
+                Assert.That(PySandboxDecision.SelectAnswer(unconfirmed, keepFailed, tampered, hostFailed, hostThrew),
+                            Is.EqualTo(ReferenceAnswer(unconfirmed, keepFailed, tampered, hostFailed, hostThrew)),
+                            "mask " + mask);
+            }
+        }
+
+        [Test]
+        public void SelectAnswer_Unconfirmed_BeatsRailTamper()
+        {
+            Assert.That(PySandboxDecision.SelectAnswer(true, false, true, false, false), Is.EqualTo(PyAnswer.Unconfirmed));
+            Assert.That(PySandboxDecision.SelectAnswer(true, true, true, true, true), Is.EqualTo(PyAnswer.Unconfirmed));
+        }
+
+        [Test]
+        public void SelectAnswer_KeepFailed_BeatsRailTamper()
+        {
+            Assert.That(PySandboxDecision.SelectAnswer(false, true, true, false, false), Is.EqualTo(PyAnswer.KeepFailed));
+        }
+
+        [Test]
+        public void SelectAnswer_RailTamper_BeatsHostThrew()
+        {
+            Assert.That(PySandboxDecision.SelectAnswer(false, false, true, true, true), Is.EqualTo(PyAnswer.RailTamper));
+        }
+
+        [Test]
+        public void SelectAnswer_HostThrew_OnlyWhenHostFailed()
+        {
+            Assert.That(PySandboxDecision.SelectAnswer(false, false, false, true, true), Is.EqualTo(PyAnswer.HostThrew));
+            Assert.That(PySandboxDecision.SelectAnswer(false, false, false, false, true), Is.EqualTo(PyAnswer.Success));
+        }
+
+        [Test]
+        public void SelectAnswer_HostFailedNoThrow_IsHostNotObject()
+        {
+            Assert.That(PySandboxDecision.SelectAnswer(false, false, false, true, false), Is.EqualTo(PyAnswer.HostNotObject));
+        }
+
+        [Test]
+        public void SelectAnswer_AllFalse_IsSuccess()
+        {
+            Assert.That(PySandboxDecision.SelectAnswer(false, false, false, false, false), Is.EqualTo(PyAnswer.Success));
+            Assert.That(default(PyAnswer), Is.EqualTo(PyAnswer.Success));
+        }
+
+        // ---- WP-1.11a: IsKept ---------------------------------------------------------------------------
+
+        [Test]
+        public void IsKept_TruthTable()
+        {
+            foreach (var verdict in new[] { PyVerdict.Keep, PyVerdict.Rollback })
+            {
+                foreach (var keepFailed in new[] { false, true })
+                {
+                    foreach (var unconfirmed in new[] { false, true })
+                    {
+                        var expected = verdict == PyVerdict.Keep && !keepFailed && !unconfirmed;
+                        Assert.That(PySandboxDecision.IsKept(verdict, keepFailed, unconfirmed), Is.EqualTo(expected),
+                                    verdict + "/" + keepFailed + "/" + unconfirmed);
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void IsKept_RollbackNeverKept()
+        {
+            Assert.That(PySandboxDecision.IsKept(PyVerdict.Rollback, false, false), Is.False);
+            Assert.That(PySandboxDecision.IsKept(default(PyVerdict), false, false), Is.False);
+            Assert.That(PySandboxDecision.IsKept(PyVerdict.Keep, false, false), Is.True);
+        }
+
+        // ---- WP-1.11a: SanitizeStack --------------------------------------------------------------------
+
+        [Test]
+        public void SanitizeStack_NullEmpty_Unchanged()
+        {
+            Assert.That(PySandboxDecision.SanitizeStack(null), Is.Null);
+            Assert.That(PySandboxDecision.SanitizeStack(string.Empty), Is.EqualTo(string.Empty));
+        }
+
+        [Test]
+        public void SanitizeStack_KeepsTabLfCr_MapsOtherControls()
+        {
+            var result = PySandboxDecision.SanitizeStack("a\tb\r\nc\u001bd\u0085e\u2028f\u007fg");
+
+            Assert.That(result, Is.EqualTo("a\tb\r\nc d e f g"));
+            Assert.That(PySandboxDecision.SanitizeStack("x\u2029y\u0000z\u009fw"), Is.EqualTo("x y z w"));
+        }
+
+        [Test]
+        public void SanitizeStack_CutsAtMaxStackLength_AppendsEllipsis()
+        {
+            var result = PySandboxDecision.SanitizeStack(new string('s', PySandboxDecision.MaxStackLength + 3))!;
+
+            Assert.That(PySandboxDecision.MaxStackLength, Is.EqualTo(8192));
+            Assert.That(result.Length, Is.EqualTo(PySandboxDecision.MaxStackLength + 3));
+            Assert.That(result, Does.EndWith("..."));
+            Assert.That(result.Substring(0, PySandboxDecision.MaxStackLength), Is.EqualTo(new string('s', PySandboxDecision.MaxStackLength)));
+        }
+
+        [Test]
+        public void SanitizeStack_ExactlyCap_Unchanged()
+        {
+            var text = new string('s', PySandboxDecision.MaxStackLength);
+
+            Assert.That(PySandboxDecision.SanitizeStack(text), Is.EqualTo(text));
+        }
+
+        [Test]
+        public void SanitizeStack_NeverSplitsSurrogatePair()
+        {
+            var text = new string('a', PySandboxDecision.MaxStackLength - 1) + "\U0001F600" + "tail";
+
+            var result = PySandboxDecision.SanitizeStack(text)!;
+
+            Assert.That(result, Does.EndWith("..."));
+            var beforeEllipsis = result.Substring(0, result.Length - 3);
+            Assert.That(char.IsHighSurrogate(beforeEllipsis[beforeEllipsis.Length - 1]), Is.False);
+            Assert.That(beforeEllipsis, Is.EqualTo(new string('a', PySandboxDecision.MaxStackLength - 1)));
+        }
+
+        // ---- WP-1.11a: source pins on PySandbox.cs (M-A / M-B at the call site) --------------------------
+
+        [Test]
+        public void PySandbox_FinalizeWiring_IsPinned()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            Assert.That(RepoSource.Count(src, @"FinalizeGroups\(groups, groupTitles, verdict\)"), Is.EqualTo(1), "verdict-driven finalize");
+            Assert.That(RepoSource.Count(src, @"FinalizeGroups\(groups, groupTitles, PyVerdict\.Rollback\)"), Is.EqualTo(1), "start-failure rollback");
+            Assert.That(RepoSource.Count(src, @"FinalizeGroups\("), Is.EqualTo(3), "two calls and the definition");
+            Assert.That(RepoSource.Count(src, @"PyVerdict\.Keep"), Is.EqualTo(1), "only the log expression names Keep");
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.PlanFinalize\(verdict, groups\.Count,"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.IsKept\(verdict, finalized\.KeepFailed != null, finalized\.Unconfirmed != null\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.SelectAnswer\(finalized\.Unconfirmed != null, finalized\.KeepFailed != null, railsTampered, hostFailed, hostEx != null\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"PySandboxDecision\.SanitizeStack\(SafeToString\(hostEx\)\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"\.Assimilate\(\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"\.Commit\(\)"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(src, @"txNames\.Contains"), Is.EqualTo(0));
+        }
+
+        // WP-1.11a amendment A1 (audit F1, F2): the plan's RESULT is consumed, and each case label is bound to its body.
+
+        [Test]
+        public void PySandbox_KeepResultAndAnswerCases_AreBoundToTheirBodies()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+
+            // F1: `keep` is the plan's result, written exactly once, and the rollback branch reads it.
+            Assert.That(RepoSource.Count(src, @"var keep = plan\.Keep;"), Is.EqualTo(1), "keep is the plan result");
+            Assert.That(RepoSource.Count(src, @"\bkeep\s*=(?!=)"), Is.EqualTo(1), "only the declaration assigns keep (any spacing)");
+            Assert.That(RepoSource.Count(src, @"\bkeep\s*[|&^]="), Is.EqualTo(0), "no compound assignment to keep");
+            Assert.That(RepoSource.Count(src, @"if \(!keep\)"), Is.EqualTo(1), "the rollback branch reads keep");
+
+            // Every code use of the identifier: string literals and // comments (which say "keep" in prose) are
+            // blanked first, so the count is the declaration plus `if (!keep)` and nothing else (no ref/out/lambda use).
+            var code = System.Text.RegularExpressions.Regex.Replace(src, @"""(?:[^""\\\r\n]|\\.)*""", @"""""");
+            code = System.Text.RegularExpressions.Regex.Replace(code, @"//[^\r\n]*", string.Empty);
+            Assert.That(RepoSource.Count(code, @"\bkeep\b"), Is.EqualTo(2), "declaration plus `if (!keep)` only");
+
+            // F2: each case label is followed by its own body (not a bare break or a different return).
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.Unconfirmed:\s*return Error\(ErrorCodes\.Exception, UnconfirmedMessage\(finalized\.Unconfirmed!\), runId\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.KeepFailed:\s*return Error\(ErrorCodes\.Exception,\s*""python sandbox: keep was approved but assimilating '"""), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.RailTamper:\s*return Error\(RailTamper\.ErrorCode,\s*RailTamper\.Message\(label, null\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.HostThrew when hostEx != null:\s*\{\s*var typeName = RunScope\.Sanitize\(SafeTypeName\(hostEx\)\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.HostNotObject:\s*return Error\(ErrorCodes\.Exception,\s*""the Python host returned a response that is not a JSON object"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"case PyAnswer\.Success:\s*break;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"default:\s*return Error\(ErrorCodes\.Exception, ""python sandbox: unexpected answer state"""), Is.EqualTo(1), "an unknown answer state is an error, never a fall-through");
+
+            // The switch has exactly one `break;` (Success), so no other case can fall out of the switch.
+            var start = src.IndexOf("switch (PySandboxDecision.SelectAnswer(", StringComparison.Ordinal);
+            var end = src.IndexOf("default:", start, StringComparison.Ordinal);
+            Assert.That(start, Is.GreaterThanOrEqualTo(0));
+            Assert.That(end, Is.GreaterThan(start));
+            Assert.That(RepoSource.Count(src.Substring(start, end - start), @"break;"), Is.EqualTo(1), "only Success breaks");
+        }
     }
 }
