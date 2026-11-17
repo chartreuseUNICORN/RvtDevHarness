@@ -5,7 +5,7 @@ operating manual for executing it with the orchestrator → project-manager → 
 independent auditor on every work package, and a researcher ahead of every external-API touch. Agents read
 this file; keep it current.
 
-Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Phase 0 was merged to `main` on 2026-11-10 (PR #4, merge `d779eb9`) and `feat/kernel-v3` was cut from it; Phase 1 status is under "Phase 1 outcome" and "H1 progress" in §4. The user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking). Update 2026-11-16: PR #5 (Phase 1) merged to `main` (`0a674c8`). Phase 1.5 (binding-before-Phase-3 hardening, branch `feat/kernel-hardening-1.5`) and Phase 2 (branch `feat/pyrevit-bridge`, worktree `..\RvtDevHarness-pyrevit`) are planned; the deferred H1 rows run first. Plan: `~\.claude\plans\pull-main-and-generate-purrfect-puzzle.md`.
+Status (2026-11-09): Phase 0 complete on branch `feat/mcp-hardening` (off `main` at `a934530`). WP-0.1, 0.2a, 0.2b, 0.3, 0.4 and 0.5 are implemented, audited PASS and committed (`68679f9` carries 0.3+0.4; `03de69e` carries 0.5; earlier commits carry 0.1/0.2a/0.2b). Unit suite 1041/1041. The H0 human checkpoint passed on Revit 2024 on 2026-11-09 (rows H0.0–H0.7 in `docs\agent-loop-design.md` §3, three findings in its §4). Phase 0 was merged to `main` on 2026-11-10 (PR #4, merge `d779eb9`) and `feat/kernel-v3` was cut from it; Phase 1 status is under "Phase 1 outcome" and "H1 progress" in §4. The user has given a standing OK to commit each Phase 1 WP locally once its audit passes (no push/PR without asking). Update 2026-11-16: PR #5 (Phase 1) merged to `main` (`0a674c8`). Phase 1.5 (binding-before-Phase-3 hardening, branch `feat/kernel-hardening-1.5`) and Phase 2 (branch `feat/pyrevit-bridge`, worktree `..\RvtDevHarness-pyrevit`) are planned; the deferred H1 rows run first. Plan: `~\.claude\plans\pull-main-and-generate-purrfect-puzzle.md`. Update 2026-11-16 (WP-1.16): Phase 1.5 WPs 1.10a-d, 1.11a, 1.11b, 1.13, 1.14, 1.15, 1.15b and 1.15c are committed; 1.12 is in audit; outcome, residuals and the Phase 2/3 spec invariants are in `docs\agent-loop-design.md` §12; the H1.5 human checklist is `.claude\worklog\h1.5-session.md`.
 
 ---
 
@@ -242,6 +242,8 @@ all go through the blocking-audit `[sec]` path unless tagged otherwise.
 | 1.15 | sec | H1-E3 (R25 core pinned after a document event) | first a `debugger` root-cause on a unit repro of the app-event path (`AppEventRelay`, `CoreHost`); then a WP that releases the held reference on swap. Files fixed by the debugger report | after 1.14 | solo |
 | 1.16 | mech | §4.F4(a,b,d) residual text; record 1.7 F7, 1.5c N5 and 1.9b N2 as **Phase 3 / Phase 2 spec invariants** (they are rules for code that does not exist yet, not shim work) | `docs\agent-loop-design.md`, `execution-strategy.md` | after all of the above | — |
 
+**Phase 1.5 WP status (2026-11-16):** 1.12 DONE (`888232c`, with amendment A1; live rows S1-S8 pending at H1.5). 1.16 DONE (`a46bd19`). Candidate follow-up WP **ShimCode hardening** (unicode escapes, `#if`, recursive `AllShimFiles`, interpolation holes, declared-types map; closes 1.10d F1/F3/N1 and 1.12 A1-F1/A1-N2): PENDING, to be scheduled before Phase 3.
+
 The Phase 1.5 definition of done is the CLAUDE.md DoD: both shim TFMs, both Core TFMs, Mcp, CLI,
 `scripts\run-unit-tests.ps1` green, and `Tests.Revit` builds.
 
@@ -406,3 +408,28 @@ a file under `wp\`, `audits\` or `research\`.
 2. PM specs for WP-0.1 and WP-0.2 (group A, disjoint files) once RS-02 lands; WP-0.2 can start before RS-01.
 3. Engineers for 0.1 and 0.2 in parallel; auditor on each; then 0.3 → 0.4, with 0.5 beside 0.3.
 4. H0 with the human; design-doc location confirmed; then rename the branch and commit on request.
+
+---
+
+## 10. Phase 2 / Phase 3 spec invariants carried from Phase 1.5 audits (WP-1.16, 2026-11-16)
+
+These are rules for code that does not exist yet, not shim work. Restate each one verbatim in the brief of the WP that touches the named area. Full text and sources: `docs\agent-loop-design.md` §12.2.
+
+**Phase 2 briefs (pyRevit bridge):**
+- **1.9b N2.** `Tests.Revit` link-compiles its own public `PythonBridge` (never live; silent refusal). Phase 2 discovery must resolve the bridge from the assembly named `RvtDevHarness.Shim`, require `IsLive`, else try the next match, and log the failure on the Python side. Never bind by type name alone over `AppDomain.GetAssemblies()`.
+- **1.9b F6.** `pyhost.register()` registers on the Revit UI thread only (restore-by-CAS can otherwise resurrect an older registration that points into a torn-down engine).
+- **1.13 N5.** Decide whether `Sanitize` maps all of Unicode category Cf (U+061C and others); today it does not.
+
+**Phase 3 briefs (run ledger, streaming, `py_*` tools):**
+- **1.7 F7.** `--run-id` / `rvtharness watch <runId>`: validate against the `Sanitize` alphabet (`[A-Za-z0-9._:-]`) and 64-character cap, or match against `Sanitize(runId)`; document that `HarnessRun` is attribution, not authentication.
+- **1.5c N5.** `PyRouter` picks the response variant by `type` through `PipeResponse.Parse` and treats `ok:false` and `data:null` from `core.py` as errors (`UnwrapPython` does not today).
+- **1.14 F1 and N3.** A core or sink never calls `kernel.Dispatch` from `Stop()` (the UI-thread refusal is off after `MarkStopped`) and never retries `Dispatch` in a loop on the UI thread (`busy` is the answer, a retry loop is a freeze). Candidate kernel fix: `RequestDispatcher` captures its own UI-thread id in its constructor and `MarkStopped` does not reset it.
+- **1.6b N5.** Sinks never start transactions; edits go through `CommandInvoker`/`PySandbox`.
+- **H1-E3.** Find what the Revit-side document-event path keeps referencing after a core has received an event (E3-X1 ruled out the core's app-event subscription; E3-X3, only the harness add-in, is pending at H1.5).
+
+## 11. Process rules added by the Phase 1.5 audits
+
+- **Per-run trx paths (1.13 N8).** `scripts\run-unit-tests.ps1` writes one fixed `logs\dev\testresults\unit-latest.trx`. Engineers and auditors that run concurrently each pass their own `--results-directory` and trx name to `dotnet test` (for example `--logger "trx;LogFileName=<wp>-<role>.trx" --results-directory <scratch>`), so a skip or failure can be attributed after the fact.
+- **Build exit code first (1.14 N5).** A mutant or red run checks the build exit code before trusting the test result: a sibling's `testhost` lock (MSB3027/MSB3021) makes `dotnet test` run a stale binary. Retry the build once, then report.
+- **Final pin round (1.10c decision).** Source-text pins on a surface get a bounded number of rounds; what survives the last round is recorded as a residual (`docs\agent-loop-design.md` §12.3) with its compensating control (a deliberate kernel edit, a human `install-shim` and restart, and branch-end verifier plus PR review of the shim diff).
+
