@@ -238,6 +238,82 @@ namespace RvtDevHarness.Shim
         }
     }
 
+    /// <summary>Why <c>SaveSyncGuard</c> refuses (or does not refuse) one save-type event (WP-1.12); <see cref="Unknown"/> is the zero value on purpose: an unset reason refuses.</summary>
+    internal enum SaveRefusalReason
+    {
+        /// <summary>No reason was decided. Refuses.</summary>
+        Unknown = 0,
+
+        /// <summary>Neither the guard is armed nor a Python run in flight: the save proceeds.</summary>
+        None = 1,
+
+        /// <summary>The guard is armed (the default; only the human lifts it).</summary>
+        GuardArmed = 2,
+
+        /// <summary>A Python run is in flight; refused whatever the lift state.</summary>
+        PythonRunInFlight = 3,
+    }
+
+    /// <summary>
+    /// Counts the Python runs in flight (WP-1.12), read by <c>SaveSyncGuard</c> to refuse every save while one runs.
+    /// A COUNTER, not a bool, so a nested or re-entrant run's end cannot clear the outer run's window. Thread-safe;
+    /// <see cref="EndRun"/> never takes the count below zero and <see cref="BeginRun"/> stops counting just below
+    /// <see cref="int.MaxValue"/> (no overflow). There is deliberately no member that clears it in one step. Never throws.
+    /// </summary>
+    internal sealed class PyRunFlag
+    {
+        private readonly object _sync = new object();
+        private int _depth;
+
+        /// <summary>A run begins: one more in flight.</summary>
+        internal void BeginRun()
+        {
+            lock (_sync)
+            {
+                if (_depth < int.MaxValue - 1)
+                {
+                    _depth++;
+                }
+            }
+        }
+
+        /// <summary>A run ended: one fewer in flight, never below zero.</summary>
+        internal void EndRun()
+        {
+            lock (_sync)
+            {
+                if (_depth > 0)
+                {
+                    _depth--;
+                }
+            }
+        }
+
+        /// <summary>True while at least one run is in flight.</summary>
+        internal bool InFlight
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _depth > 0;
+                }
+            }
+        }
+
+        /// <summary>How many runs are in flight (tests and logs only; never a decision input on its own).</summary>
+        internal int Depth
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _depth;
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// How <c>PySandbox.FinalizeGroups</c> must end the groups (WP-1.11a). A default instance rolls back.
     /// </summary>
@@ -671,8 +747,10 @@ namespace RvtDevHarness.Shim
         /// True when <paramref name="isMatch"/> answers true for any non-null item of <paramref name="items"/>
         /// (amendment A2, F4: the open-at-start guard of <c>PySandbox.CloseCreated</c>, which matches with
         /// <c>Equals</c> only). Every item is asked, first to last, until one matches. A null or empty list is
-        /// false. A throwing <paramref name="isMatch"/> is NOT swallowed: the caller's per-document catch then
-        /// reports the document as left open, which is the fail-closed outcome.
+        /// false. A throwing <paramref name="isMatch"/> propagates out of this method (it is not swallowed here).
+        /// The production predicate, <c>PySandbox.OpenAtStartMatch</c>, answers TRUE on a throw (the document is
+        /// left open, with a SECURITY line from the guard), whereas <c>SameDocumentByEquals</c> answers false and is
+        /// used only for the opened-document dedupe.
         /// </summary>
         internal static bool AnyMatches<T>(IList<T>? items, Func<T, bool> isMatch) where T : class
         {
@@ -696,6 +774,69 @@ namespace RvtDevHarness.Shim
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Why <c>SaveSyncGuard</c> must refuse one save-type event, or <see cref="SaveRefusalReason.None"/>
+        /// (WP-1.12). The guard and a Python run in flight are independent causes: an armed guard wins the label
+        /// (so its log line stays as it was), otherwise a run in flight refuses even when the human lifted the
+        /// guard. <see cref="SaveRefusalReason.None"/> only when neither holds. Pure.
+        /// </summary>
+        internal static SaveRefusalReason DecideSave(bool guardActive, bool pythonRunInFlight)
+        {
+            if (guardActive)
+            {
+                return SaveRefusalReason.GuardArmed;
+            }
+
+            if (pythonRunInFlight)
+            {
+                return SaveRefusalReason.PythonRunInFlight;
+            }
+
+            return SaveRefusalReason.None;
+        }
+
+        /// <summary>True for every reason except <see cref="SaveRefusalReason.None"/>: an unknown or undefined value cancels. Pure.</summary>
+        internal static bool ShouldCancel(SaveRefusalReason reason)
+        {
+            return reason != SaveRefusalReason.None;
+        }
+
+        /// <summary>
+        /// The log suffix for a refusal: empty for <see cref="SaveRefusalReason.GuardArmed"/> (its line is unchanged),
+        /// <c>"a Python run is in flight"</c> for <see cref="SaveRefusalReason.PythonRunInFlight"/>, else
+        /// <c>"the harness could not tell why; refused"</c>. Pure.
+        /// </summary>
+        internal static string SaveRefusalText(SaveRefusalReason reason)
+        {
+            switch (reason)
+            {
+                case SaveRefusalReason.GuardArmed:
+                    return string.Empty;
+
+                case SaveRefusalReason.PythonRunInFlight:
+                    return "a Python run is in flight";
+
+                default:
+                    return "the harness could not tell why; refused";
+            }
+        }
+
+        /// <summary>
+        /// The SECURITY line for a run-in-flight depth that changed across one Python run (WP-1.12 A1, audit N1),
+        /// or null when it did not. <c>PySandbox.Run</c> reads the depth before its Begin and after its End; any
+        /// difference means something other than that pair moved the counter during the run (for example a
+        /// reflective Begin leaving it stuck, which refuses every human save until restart). Detection only:
+        /// nothing restores the counter. Pure.
+        /// </summary>
+        internal static string? DepthChangedMessage(int before, int after)
+        {
+            return before == after
+                ? null
+                : "SECURITY: python sandbox: run-in-flight depth changed across the run (before=" +
+                  before.ToString(CultureInfo.InvariantCulture) + ", after=" +
+                  after.ToString(CultureInfo.InvariantCulture) + ")";
         }
 
         /// <summary>Every key the kernel writes (or removes) in <see cref="Merge"/>; a host key matching any of them in any case is dropped.</summary>

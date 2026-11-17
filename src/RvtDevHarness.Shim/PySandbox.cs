@@ -39,11 +39,17 @@ namespace RvtDevHarness.Shim
         /// Runs <paramref name="host"/>'s dispatch delegate for <paramref name="op"/> inside the kernel's groups
         /// and returns either an <see cref="ErrorResponse"/> (every one carries <paramref name="runId"/>) or a
         /// <see cref="CoreResultResponse"/> whose <c>Data</c> is the host's JSON object merged with the kernel's
-        /// <c>tx_count/txNames/delta/openedDocs/kept</c>. Never throws.
+        /// <c>tx_count/txNames/delta/openedDocs/kept</c>. Never throws. WP-1.12: for exactly as long as this call runs,
+        /// the save guard refuses every save-type event (whatever its lift state); the flag is ended in a finally,
+        /// so every path out of this method, a caught exception included, clears it. WP-1.12 A1 (audit N1): the
+        /// run-in-flight depth is read before the Begin and after the End; a difference is logged SECURITY and
+        /// nothing is restored (detection only). This body is straight-line on purpose (no branch of any kind).
         /// </summary>
         internal static PipeResponse Run(UIApplication uiApp, PythonHostRegistry.Registration host,
                                          string op, string requestJson, string? runId, bool keepRequested)
         {
+            var depthBefore = SaveSyncGuard.PythonRunDepth;
+            SaveSyncGuard.BeginPythonRun();
             try
             {
                 return RunCore(uiApp, host, op, requestJson, runId, keepRequested);
@@ -56,6 +62,11 @@ namespace RvtDevHarness.Shim
                 return Error(ErrorCodes.Exception,
                              "python sandbox failed unexpectedly; any document groups it had started were ended as logged - inspect the model and 'rvtharness logs'",
                              runId);
+            }
+            finally
+            {
+                SaveSyncGuard.EndPythonRun();
+                SafeErrorWhenSet(PySandboxDecision.DepthChangedMessage(depthBefore, SaveSyncGuard.PythonRunDepth));
             }
         }
 
@@ -751,7 +762,7 @@ namespace RvtDevHarness.Shim
                     // Amendments A1 (N1) and A2 (F4, N-R1): the human's own document is never closed by the harness. It
                     // is matched by Equals only (P14-6), never by title or path, and the skip is logged as SECURITY;
                     // it is not reported in the answer because it is not the run's document.
-                    if (PySandboxDecision.AnyMatches(openAtStart, s => SameDocumentByEquals(s, d)))
+                    if (PySandboxDecision.AnyMatches(openAtStart, s => OpenAtStartMatch(s, d)))
                     {
                         SafeError("SECURITY: python sandbox: '" + title + "' raised DocumentCreated during the run but was open before it; the harness left it open and did not report it.");
                         continue;
@@ -864,6 +875,24 @@ namespace RvtDevHarness.Shim
             catch
             {
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// The open-at-start guard's comparison for a created document (WP-1.12, N-A2-1): true when
+        /// <paramref name="known"/> is non-null and Equal to <paramref name="candidate"/>. An unreadable comparison
+        /// (it threw) answers true: the document is then left open, never closed. Unlike the dedupe helper above,
+        /// which answers false on a failure (only a second, harmless close of the run's own document is at stake there).
+        /// </summary>
+        private static bool OpenAtStartMatch(Document? known, Document? candidate)
+        {
+            try
+            {
+                return known != null && known.Equals(candidate);
+            }
+            catch
+            {
+                return true;
             }
         }
 
@@ -1032,6 +1061,15 @@ namespace RvtDevHarness.Shim
             catch
             {
                 // The sandbox must never depend on logging succeeding.
+            }
+        }
+
+        /// <summary>Logs <paramref name="message"/> as an error when there is one (WP-1.12 A1: keeps the branch out of <c>Run</c>). Never throws.</summary>
+        private static void SafeErrorWhenSet(string? message)
+        {
+            if (message != null)
+            {
+                SafeError(message);
             }
         }
     }

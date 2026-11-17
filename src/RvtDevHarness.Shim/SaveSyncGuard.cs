@@ -25,6 +25,14 @@ namespace RvtDevHarness.Shim
         private static ControlledApplicationHolder? _attachedTo;
 
         /// <summary>
+        /// How many Python runs are in flight (WP-1.12). While any is, every save-type event is cancelled even
+        /// when the human lifted the guard; the guard state and this counter are independent causes and neither
+        /// touches the other. In memory only, one instance, never reassigned; no protocol path, request field or
+        /// ribbon command clears it. internal members only: hygiene, not a boundary against NonPublic reflection.
+        /// </summary>
+        private static readonly PyRunFlag PythonRun = new PyRunFlag();
+
+        /// <summary>
         /// Whether Save / SaveAs / Sync-to-Central are currently blocked. Starts true (armed). The flag
         /// itself lives in the Revit-free <see cref="SaveSyncGuardState"/> so <see cref="RailSnapshot"/>
         /// can read/restore it without dragging Revit into the unit tests.
@@ -52,6 +60,24 @@ namespace RvtDevHarness.Shim
             SaveSyncGuardState.Set(true);
             SafeLog("SaveSyncGuard re-armed: Save/SaveAs/SynchronizeWithCentral are blocked again.", null);
         }
+
+        /// <summary>A Python run begins (called only by <c>PySandbox.Run</c>, before the run). Never throws, never logs.</summary>
+        internal static void BeginPythonRun()
+        {
+            PythonRun.BeginRun();
+        }
+
+        /// <summary>A Python run ended (called only from the <c>finally</c> of <c>PySandbox.Run</c>). Never throws, never logs.</summary>
+        internal static void EndPythonRun()
+        {
+            PythonRun.EndRun();
+        }
+
+        /// <summary>
+        /// How many Python runs are in flight (WP-1.12 A1): read only by <c>PySandbox.Run</c>, before its Begin and
+        /// after its End, to detect a depth that changed across the run. Read-only: nothing sets the counter to a value.
+        /// </summary>
+        internal static int PythonRunDepth => PythonRun.Depth;
 
         /// <summary>
         /// Subscribes the three pre-events on the session's ControlledApplication. Idempotent and
@@ -156,17 +182,25 @@ namespace RvtDevHarness.Shim
         {
             try
             {
-                if (!SaveSyncGuardState.IsActive || args == null)
+                var guardActive = SaveSyncGuardState.IsActive;
+                var reason = PySandboxDecision.DecideSave(guardActive, PythonRun.InFlight);
+                if (args == null || !PySandboxDecision.ShouldCancel(reason))
                 {
                     return;
                 }
 
                 var title = string.IsNullOrEmpty(documentTitle) ? "(unknown document)" : documentTitle;
+                var why = PySandboxDecision.SaveRefusalText(reason);
 
                 if (args.Cancellable)
                 {
                     args.Cancel();
-                    SafeLog($"SaveSyncGuard blocked {operation} of '{title}'", null);
+                    SafeLog(
+                        why.Length == 0
+                            ? $"SaveSyncGuard blocked {operation} of '{title}'"
+                            : $"SECURITY: SaveSyncGuard blocked {operation} of '{title}': {why}",
+                        null,
+                        isError: why.Length != 0);
                 }
                 else
                 {
@@ -178,6 +212,19 @@ namespace RvtDevHarness.Shim
             }
             catch (Exception ex)
             {
+                // Fail closed (WP-1.12 A1, audit N3): a decision that could not be made still cancels a cancellable event.
+                try
+                {
+                    if (args != null && args.Cancellable)
+                    {
+                        args.Cancel();
+                    }
+                }
+                catch
+                {
+                    // Nothing may escape into Revit's save pipeline.
+                }
+
                 SafeLog($"SaveSyncGuard handler for {operation} failed.", ex, isError: true);
             }
         }

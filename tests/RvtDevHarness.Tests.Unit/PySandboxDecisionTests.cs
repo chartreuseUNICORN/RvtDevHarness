@@ -1665,15 +1665,18 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(RepoSource.Count(src, @"private static List<PyCreatedDoc> CloseCreated\(UIApplication\? uiApp, PyCreatedDocSet<Document> created,\s*List<Document> openAtStart, bool kept\)"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(body,
-                @"if \(PySandboxDecision\.AnyMatches\(openAtStart, s => SameDocumentByEquals\(s, d\)\)\)\s*\{\s*" +
+                @"if \(PySandboxDecision\.AnyMatches\(openAtStart, s => OpenAtStartMatch\(s, d\)\)\)\s*\{\s*" +
                 @"SafeError\(""SECURITY: python sandbox: '"" \+ title \+ ""' raised DocumentCreated during the run but was open before it; the harness left it open and did not report it\.""\);\s*" +
                 @"continue;\s*\}"), Is.EqualTo(1));
             Assert.That(RepoSource.Count(code, @"\bopenAtStart\b"), Is.EqualTo(2), "the parameter and the guard");
             Assert.That(RepoSource.Count(code, @"IndexOf\("), Is.EqualTo(0), "never IndexOf/IsSameDocument (title/path over-match)");
             Assert.That(RepoSource.Count(code, @"IsSameDocument"), Is.EqualTo(0));
             Assert.That(RepoSource.Count(code, @"AnyMatches\("), Is.EqualTo(1));
-            Assert.That(RepoSource.Count(code, @"SameDocumentByEquals\("), Is.EqualTo(1));
-            Assert.That(RepoSource.Count(src, @"SameDocumentByEquals\("), Is.EqualTo(3), "definition, OnOpened dedupe, CloseCreated guard");
+            // WP-1.12 (N-A2-1): the guard now asks OpenAtStartMatch (an unreadable comparison answers true), so
+            // CloseCreated no longer names SameDocumentByEquals; the helper stays for the OnOpened dedupe.
+            Assert.That(RepoSource.Count(code, @"SameDocumentByEquals\("), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(code, @"OpenAtStartMatch\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"SameDocumentByEquals\("), Is.EqualTo(2), "definition, OnOpened dedupe");
             Assert.That(RepoSource.Count(src, @"IndexOf\(d, openAtStart\) >= 0"), Is.EqualTo(1), "CloseOpened only");
             Assert.That(RepoSource.Count(body, @"SafeError\(""SECURITY: "), Is.EqualTo(3), "the guard skip, a left-open document, an unexpected failure");
             Assert.That(RepoSource.Count(body, @"WARNING"), Is.EqualTo(0));
@@ -1744,6 +1747,722 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(RepoSource.Count(src, @"\bIsSameDocument\("), Is.EqualTo(2), "the definition and IndexOf");
             Assert.That(RepoSource.Count(src, @"(?<!\.)\bIndexOf\("), Is.EqualTo(3), "the definition, OnChanged and CloseOpened");
+        }
+
+        // ================================================================================================
+        // WP-1.12: SaveSyncGuard refuses every save while a Python run is in flight, whatever the lift state
+        // (scope A: in flight only; after the run only the normal guard rules apply).
+        // ================================================================================================
+
+        // ---- WP-1.12: DecideSave / ShouldCancel / SaveRefusalText ----------------------------------------
+
+        // The expected values are written out per row (not computed), so a mutated ladder cannot agree with itself.
+        // (SaveRefusalReason is internal, so a public test method takes its member name and parses it.)
+        [TestCase(false, false, "None")]
+        [TestCase(true, false, "GuardArmed")]
+        [TestCase(false, true, "PythonRunInFlight")]
+        [TestCase(true, true, "GuardArmed")]
+        public void DecideSave_FullTruthTable(bool guardActive, bool inFlight, string expectedName)
+        {
+            var expected = (SaveRefusalReason)Enum.Parse(typeof(SaveRefusalReason), expectedName);
+
+            Assert.That(PySandboxDecision.DecideSave(guardActive, inFlight), Is.EqualTo(expected));
+            Assert.That(Enum.GetName(typeof(SaveRefusalReason), PySandboxDecision.DecideSave(guardActive, inFlight)), Is.EqualTo(expectedName));
+        }
+
+        [Test]
+        public void DecideSave_LiftedGuard_StillRefusesInFlight()
+        {
+            // The human lifted the guard (guardActive false); a run in flight still refuses, for its own reason.
+            Assert.That(PySandboxDecision.DecideSave(false, true), Is.EqualTo(SaveRefusalReason.PythonRunInFlight));
+        }
+
+        [Test]
+        public void DecideSave_GuardArmedBeatsInFlight()
+        {
+            Assert.That(PySandboxDecision.DecideSave(true, true), Is.EqualTo(SaveRefusalReason.GuardArmed));
+        }
+
+        [Test]
+        public void DecideSave_NothingArmedAndNoRun_IsNone()
+        {
+            Assert.That(PySandboxDecision.DecideSave(false, false), Is.EqualTo(SaveRefusalReason.None));
+        }
+
+        [Test]
+        public void DecideSave_ArgumentOrder_IsGuardThenRun()
+        {
+            // Swapping the two booleans would turn "guard armed, no run" into "no guard, run in flight".
+            Assert.That(PySandboxDecision.DecideSave(true, false), Is.Not.EqualTo(PySandboxDecision.DecideSave(false, true)));
+        }
+
+        [Test]
+        public void SaveRefusalReason_ZeroIsUnknown_ValuesAreDistinct_DefaultRefuses()
+        {
+            Assert.That(default(SaveRefusalReason), Is.EqualTo(SaveRefusalReason.Unknown));
+            Assert.That((int)SaveRefusalReason.Unknown, Is.EqualTo(0));
+            Assert.That(new[]
+            {
+                SaveRefusalReason.Unknown, SaveRefusalReason.None, SaveRefusalReason.GuardArmed, SaveRefusalReason.PythonRunInFlight,
+            }.Distinct().Count(), Is.EqualTo(4));
+            Assert.That(PySandboxDecision.ShouldCancel(default(SaveRefusalReason)), Is.True);
+        }
+
+        [Test]
+        public void ShouldCancel_OnlyNoneProceeds()
+        {
+            Assert.That(PySandboxDecision.ShouldCancel(SaveRefusalReason.None), Is.False);
+
+            Assert.That(PySandboxDecision.ShouldCancel(SaveRefusalReason.GuardArmed), Is.True);
+            Assert.That(PySandboxDecision.ShouldCancel(SaveRefusalReason.PythonRunInFlight), Is.True);
+            Assert.That(PySandboxDecision.ShouldCancel(SaveRefusalReason.Unknown), Is.True);
+            Assert.That(PySandboxDecision.ShouldCancel((SaveRefusalReason)99), Is.True);
+            Assert.That(PySandboxDecision.ShouldCancel((SaveRefusalReason)(-1)), Is.True);
+        }
+
+        [Test]
+        public void SaveRefusalText_PerReason()
+        {
+            // The guard-armed line stays byte-identical to the pre-WP-1.12 text (H1-C18 greps it): no suffix at all.
+            Assert.That(PySandboxDecision.SaveRefusalText(SaveRefusalReason.GuardArmed), Is.EqualTo(string.Empty));
+            Assert.That(PySandboxDecision.SaveRefusalText(SaveRefusalReason.PythonRunInFlight), Is.EqualTo("a Python run is in flight"));
+
+            const string Fallback = "the harness could not tell why; refused";
+            Assert.That(PySandboxDecision.SaveRefusalText(SaveRefusalReason.Unknown), Is.EqualTo(Fallback));
+            Assert.That(PySandboxDecision.SaveRefusalText(SaveRefusalReason.None), Is.EqualTo(Fallback));
+            Assert.That(PySandboxDecision.SaveRefusalText((SaveRefusalReason)99), Is.EqualTo(Fallback));
+        }
+
+        // ---- WP-1.12: PyRunFlag ----------------------------------------------------------------------------
+
+        [Test]
+        public void PyRunFlag_New_IsNotInFlight_DepthZero()
+        {
+            var flag = new PyRunFlag();
+
+            Assert.That(flag.InFlight, Is.False);
+            Assert.That(flag.Depth, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PyRunFlag_BeginEnd_NotInFlight()
+        {
+            var flag = new PyRunFlag();
+
+            flag.BeginRun();
+            Assert.That(flag.InFlight, Is.True, "inside the run");
+            Assert.That(flag.Depth, Is.EqualTo(1));
+
+            flag.EndRun();
+            Assert.That(flag.InFlight, Is.False, "after the run");
+            Assert.That(flag.Depth, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PyRunFlag_Nested_BeginBeginEnd_StillInFlight()
+        {
+            var flag = new PyRunFlag();
+
+            flag.BeginRun();
+            flag.BeginRun();
+            Assert.That(flag.Depth, Is.EqualTo(2), "a second Begin counts; it neither no-ops nor sets 1");
+
+            flag.EndRun();
+            Assert.That(flag.InFlight, Is.True, "the inner End must not clear the outer run's window");
+            Assert.That(flag.Depth, Is.EqualTo(1), "the inner End takes exactly one off; it never sets zero");
+        }
+
+        [Test]
+        public void PyRunFlag_Nested_BeginBeginEndEnd_NotInFlight()
+        {
+            var flag = new PyRunFlag();
+
+            flag.BeginRun();
+            flag.BeginRun();
+            flag.EndRun();
+            flag.EndRun();
+
+            Assert.That(flag.InFlight, Is.False);
+            Assert.That(flag.Depth, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PyRunFlag_EndWithoutBegin_StaysZero_ThenBeginIsInFlight()
+        {
+            var flag = new PyRunFlag();
+
+            flag.EndRun();
+            Assert.That(flag.Depth, Is.EqualTo(0));
+            Assert.That(flag.InFlight, Is.False);
+
+            flag.BeginRun();
+            Assert.That(flag.InFlight, Is.True, "an early End must not leave a negative balance that hides the next run");
+            Assert.That(flag.Depth, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PyRunFlag_ExtraEnds_DoNotGoNegative()
+        {
+            var flag = new PyRunFlag();
+
+            flag.EndRun();
+            flag.EndRun();
+            flag.EndRun();
+            Assert.That(flag.Depth, Is.EqualTo(0));
+
+            flag.BeginRun();
+            Assert.That(flag.InFlight, Is.True);
+            Assert.That(flag.Depth, Is.EqualTo(1));
+
+            // And after a balanced run, extra Ends still stop at zero.
+            flag.EndRun();
+            flag.EndRun();
+            Assert.That(flag.Depth, Is.EqualTo(0));
+            Assert.That(flag.InFlight, Is.False);
+        }
+
+        [Test]
+        public void PyRunFlag_Saturates_NoOverflow()
+        {
+            // 2 billion Begin calls are too slow, so the saturation bound itself is pinned in the source test below;
+            // here the counter is shown to count every Begin exactly and unwind exactly.
+            var flag = new PyRunFlag();
+
+            for (var i = 0; i < 100; i++)
+            {
+                flag.BeginRun();
+            }
+
+            Assert.That(flag.Depth, Is.EqualTo(100));
+            Assert.That(flag.InFlight, Is.True);
+
+            for (var i = 0; i < 99; i++)
+            {
+                flag.EndRun();
+            }
+
+            Assert.That(flag.Depth, Is.EqualTo(1));
+            Assert.That(flag.InFlight, Is.True);
+
+            flag.EndRun();
+            Assert.That(flag.InFlight, Is.False);
+        }
+
+        [Test]
+        public void PyRunFlag_ConcurrentBeginsAndEnds_BalanceExactly()
+        {
+            var flag = new PyRunFlag();
+            const int Threads = 8;
+            const int PerThread = 2000;
+
+            void Hammer(Action op)
+            {
+                var workers = new System.Threading.Thread[Threads];
+                for (var t = 0; t < Threads; t++)
+                {
+                    workers[t] = new System.Threading.Thread(() =>
+                    {
+                        for (var i = 0; i < PerThread; i++)
+                        {
+                            op();
+                        }
+                    });
+                    workers[t].Start();
+                }
+
+                foreach (var w in workers)
+                {
+                    w.Join();
+                }
+            }
+
+            Hammer(flag.BeginRun);
+            Assert.That(flag.Depth, Is.EqualTo(Threads * PerThread), "no lost increment");
+
+            Hammer(flag.EndRun);
+            Assert.That(flag.Depth, Is.EqualTo(0), "no lost decrement, never negative");
+            Assert.That(flag.InFlight, Is.False);
+        }
+
+        // ---- WP-1.12: source pins (Revit-bound wiring) ------------------------------------------------------
+
+        private static string SliceBetween(string src, string startMarker, string endMarker)
+        {
+            var start = src.IndexOf(startMarker, StringComparison.Ordinal);
+            Assert.That(start, Is.GreaterThanOrEqualTo(0), "start marker: " + startMarker);
+            var end = src.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
+            Assert.That(end, Is.GreaterThan(start), "end marker: " + endMarker);
+            return src.Substring(start, end - start);
+        }
+
+        private static string BlockSlice(string guardSource) =>
+            SliceBetween(guardSource, "private static void Block(", "private static");
+
+        private static string RunSlice(string sandboxSource) =>
+            SliceBetween(sandboxSource, "internal static PipeResponse Run(", "private static PipeResponse RunCore");
+
+        [Test]
+        public void SaveSyncGuard_Block_DecisionFlowIsPinned()
+        {
+            var src = RepoSource.ReadShim("SaveSyncGuard.cs");
+            var slice = BlockSlice(src);
+            var code = StripLiteralsAndComments(slice);
+            const string Assign = @"\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)";
+
+            // The guard flag is read ONCE and the reason is its decision's result, each assigned only at its declaration.
+            Assert.That(RepoSource.Count(code, @"var guardActive = SaveSyncGuardState\.IsActive;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"SaveSyncGuardState\.IsActive"), Is.EqualTo(1), "the guard state is read once");
+            Assert.That(RepoSource.Count(code, @"var reason = PySandboxDecision\.DecideSave\(guardActive, PythonRun\.InFlight\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bPythonRun\."), Is.EqualTo(1), "the in-flight flag is read once, in the decision");
+            Assert.That(RepoSource.Count(code, @"\b(?:guardActive|reason)\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(2), "each assigned once, at its declaration");
+            Assert.That(RepoSource.Count(code, @"\bguardActive\b"), Is.EqualTo(2), "declaration and the DecideSave argument");
+            Assert.That(RepoSource.Count(code, @"\breason\b"), Is.EqualTo(3), "declaration, ShouldCancel, SaveRefusalText");
+            Assert.That(RepoSource.Count(code, @"\b(?:out|ref|in)\s+\w+"), Is.EqualTo(0), "no local is handed out by out/ref/in");
+
+            // The return guard: a null event argument, or a decision that says proceed, returns before anything is cancelled.
+            Assert.That(RepoSource.Count(code, @"if \(args == null \|\| !PySandboxDecision\.ShouldCancel\(reason\)\)\s*\{\s*return;\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\breturn\b"), Is.EqualTo(1), "the one early return");
+
+            // The title and the text of the reason: declared once, used where the log line reads them.
+            Assert.That(RepoSource.Count(code, @"var title = string\.IsNullOrEmpty\(documentTitle\) \? """" : documentTitle;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"var why = PySandboxDecision\.SaveRefusalText\(reason\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\b(?:title|why)" + Assign), Is.EqualTo(2), "each assigned once, at its declaration");
+            Assert.That(RepoSource.Count(code, @"\bwhy\b"), Is.EqualTo(3), "declaration and the two reads in the log call");
+            Assert.That(RepoSource.Count(code, @"why\.Length == 0\s*\?"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"isError: why\.Length != 0\)"), Is.EqualTo(1));
+
+            // Two cancel calls, each only after its own Cancellable test (WP-1.12 A1, audit N3): the decision path,
+            // and the fail-closed catch path, which also checks args for null and sits in its own swallowing try.
+            Assert.That(RepoSource.Count(code, @"if \(args\.Cancellable\)\s*\{\s*args\.Cancel\(\);"), Is.EqualTo(1), "the decision path");
+            Assert.That(RepoSource.Count(code,
+                @"catch \(Exception ex\)\s*\{\s*try\s*\{\s*if \(args != null && args\.Cancellable\)\s*\{\s*args\.Cancel\(\);\s*\}\s*\}\s*catch\s*\{\s*\}\s*" +
+                @"SafeLog\(\$"""", ex, isError: true\);\s*\}"), Is.EqualTo(1), "the catch path: guarded cancel first, then the unchanged log line");
+            Assert.That(RepoSource.Count(code, @"\bargs\.Cancel\(\)"), Is.EqualTo(2), "decision path and catch path");
+            Assert.That(RepoSource.Count(code, @"\bargs\.Cancellable\b"), Is.EqualTo(2), "each cancel has its own Cancellable test");
+            Assert.That(RepoSource.Count(code, @"\bif\b"), Is.EqualTo(3), "the return guard, the Cancellable test and the catch path's test; no other branch");
+            Assert.That(RepoSource.Count(code, @"\bcatch\b"), Is.EqualTo(2), "the handler catch and the catch path's own swallowing catch");
+
+            // Order: the decision path's cancel comes before the handler catch; the catch path's cancel is inside it.
+            var decisionCancel = code.IndexOf("args.Cancel()", StringComparison.Ordinal);
+            var handlerCatch = code.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+            var catchCancel = code.LastIndexOf("args.Cancel()", StringComparison.Ordinal);
+            Assert.That(decisionCancel, Is.GreaterThan(0));
+            Assert.That(handlerCatch, Is.GreaterThan(decisionCancel), "the decision path's cancel is inside the try");
+            Assert.That(catchCancel, Is.GreaterThan(handlerCatch), "the catch path's cancel is inside the handler catch");
+
+            // The log lines. The guard-armed line is byte-identical to the one H1-C18 greps; the reason line adds SECURITY and the text.
+            Assert.That(RepoSource.Count(slice, @"\$""SaveSyncGuard blocked \{operation\} of '\{title\}'"""), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(slice, @"\$""SECURITY: SaveSyncGuard blocked \{operation\} of '\{title\}': \{why\}"""), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(slice, @"\$""SaveSyncGuard could NOT block \{operation\} of '\{title\}': the event is not cancellable, so the operation proceeds\."""), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bSafeLog\("), Is.EqualTo(3), "log call (reason or armed), could-not-block, handler failure");
+        }
+
+        [Test]
+        public void SaveSyncGuard_Block_WholeBodyIsPinned()
+        {
+            var slice = BlockSlice(RepoSource.ReadShim("SaveSyncGuard.cs"));
+
+            Assert.That(RepoSource.Count(slice,
+                @"\Aprivate static void Block\(RevitAPIPreEventArgs\? args, string operation, string\? documentTitle\)\s*\{\s*try\s*\{\s*" +
+                @"var guardActive = SaveSyncGuardState\.IsActive;\s*" +
+                @"var reason = PySandboxDecision\.DecideSave\(guardActive, PythonRun\.InFlight\);\s*" +
+                @"if \(args == null \|\| !PySandboxDecision\.ShouldCancel\(reason\)\)\s*\{\s*return;\s*\}\s*" +
+                @"var title = string\.IsNullOrEmpty\(documentTitle\) \? ""\(unknown document\)"" : documentTitle;\s*" +
+                @"var why = PySandboxDecision\.SaveRefusalText\(reason\);\s*" +
+                @"if \(args\.Cancellable\)\s*\{\s*args\.Cancel\(\);\s*" +
+                @"SafeLog\(\s*why\.Length == 0\s*\?\s*\$""SaveSyncGuard blocked \{operation\} of '\{title\}'""\s*" +
+                @":\s*\$""SECURITY: SaveSyncGuard blocked \{operation\} of '\{title\}': \{why\}"",\s*null,\s*isError: why\.Length != 0\);\s*\}\s*" +
+                @"else\s*\{\s*SafeLog\(\s*\$""SaveSyncGuard could NOT block \{operation\} of '\{title\}': the event is not cancellable, so the operation proceeds\."",\s*null,\s*isError: true\);\s*\}\s*\}\s*" +
+                @"catch \(Exception ex\)\s*\{\s*" +
+                @"// Fail closed \(WP-1\.12 A1, audit N3\): a decision that could not be made still cancels a cancellable event\.\s*" +
+                @"try\s*\{\s*if \(args != null && args\.Cancellable\)\s*\{\s*args\.Cancel\(\);\s*\}\s*\}\s*" +
+                @"catch\s*\{\s*// Nothing may escape into Revit's save pipeline\.\s*\}\s*" +
+                @"SafeLog\(\$""SaveSyncGuard handler for \{operation\} failed\."", ex, isError: true\);\s*\}\s*\}\s*\z"),
+                Is.EqualTo(1));
+        }
+
+        [Test]
+        public void SaveSyncGuard_FlagWiring_IsPinned()
+        {
+            var src = RepoSource.ReadShim("SaveSyncGuard.cs");
+            var code = StripLiteralsAndComments(src);
+
+            // One in-memory flag, never reassigned; only its three members are used.
+            Assert.That(RepoSource.Count(code, @"private static readonly PyRunFlag PythonRun = new PyRunFlag\(\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"new PyRunFlag\(\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bPythonRun\s*=(?!=)"), Is.EqualTo(1), "readonly, one instance, never reassigned");
+            Assert.That(RepoSource.Count(code, @"\bPythonRun\b"), Is.EqualTo(5), "declaration, BeginPythonRun, EndPythonRun, PythonRunDepth, the Block read; Allow/Restore never touch it");
+
+            var members = System.Text.RegularExpressions.Regex.Matches(code, @"\bPythonRun\.(\w+)")
+                .Cast<System.Text.RegularExpressions.Match>().Select(m => m.Groups[1].Value).OrderBy(s => s, StringComparer.Ordinal).ToList();
+            Assert.That(members, Is.EqualTo(new[] { "BeginRun", "Depth", "EndRun", "InFlight" }), "no Clear, no other member; Depth is read-only (WP-1.12 A1)");
+
+            Assert.That(RepoSource.Count(code, @"internal static void BeginPythonRun\(\)\s*\{\s*PythonRun\.BeginRun\(\);\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"internal static void EndPythonRun\(\)\s*\{\s*PythonRun\.EndRun\(\);\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bBeginPythonRun\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bEndPythonRun\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"public static .*(?:BeginPythonRun|EndPythonRun|PythonRunDepth)"), Is.EqualTo(0), "internal only");
+
+            // WP-1.12 A1 (audit N1): the depth is exposed read-only, as an expression-bodied getter on the one flag;
+            // no setter, no set-to-value member, no other reader in this file.
+            Assert.That(RepoSource.Count(code, @"internal static int PythonRunDepth => PythonRun\.Depth;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bPythonRunDepth\b"), Is.EqualTo(1), "the declaration only");
+            Assert.That(RepoSource.Count(code, @"\bset\b"), Is.EqualTo(0), "no property setter in this file");
+
+            // Two cancel calls (decision path and fail-closed catch path, WP-1.12 A1 audit N3), each behind its own
+            // Cancellable test; the handlers still pass the document title.
+            Assert.That(RepoSource.Count(src, @"\.Cancel\(\)"), Is.EqualTo(2), "the decision path and the catch path");
+            Assert.That(RepoSource.Count(code, @"\bCancellable\b"), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(src, @"Block\(e, ""Save"", e\?\.Document\?\.Title\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"Block\(e, ""SaveAs"", e\?\.Document\?\.Title\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"Block\(e, ""SynchronizeWithCentral"", e\?\.Document\?\.Title\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bBlock\("), Is.EqualTo(4), "the definition and the three handlers");
+
+            // The guard's own lift and re-arm are unchanged, and no new caller of the state setter exists.
+            Assert.That(RepoSource.Count(code, @"SaveSyncGuardState\s*\.\s*Set\b"), Is.EqualTo(2), "Allow and Restore only");
+            Assert.That(RepoSource.Count(code, @"\bAllow\b"), Is.EqualTo(1), "the declaration only");
+            Assert.That(RepoSource.Count(code, @"SaveSyncGuardState\.IsActive"), Is.EqualTo(2), "the Active property and Block");
+            Assert.That(RepoSource.Count(src, @"TaskDialog|MessageBox"), Is.EqualTo(0), "no dialogs in shim code");
+            Assert.That(RepoSource.Count(src, @"PackageReference"), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PyRunFlag_SourceBodies_ArePinned()
+        {
+            var src = RepoSource.ReadShim("PySandboxDecision.cs");
+            var slice = SliceBetween(src, "internal sealed class PyRunFlag", "internal readonly struct PyFinalizePlan");
+            var code = StripLiteralsAndComments(slice);
+
+            Assert.That(RepoSource.Count(code, @"private readonly object _sync = new object\(\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"private int _depth;"), Is.EqualTo(1));
+
+            // The saturation bound cannot be reached by a test, so it is pinned here: Begin counts only below
+            // int.MaxValue - 1; End takes one off only above zero; nothing else writes the counter.
+            Assert.That(RepoSource.Count(code, @"internal void BeginRun\(\)\s*\{\s*lock \(_sync\)\s*\{\s*if \(_depth < int\.MaxValue - 1\)\s*\{\s*_depth\+\+;\s*\}\s*\}\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"internal void EndRun\(\)\s*\{\s*lock \(_sync\)\s*\{\s*if \(_depth > 0\)\s*\{\s*_depth--;\s*\}\s*\}\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"internal bool InFlight\s*\{\s*get\s*\{\s*lock \(_sync\)\s*\{\s*return _depth > 0;\s*\}\s*\}\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"internal int Depth\s*\{\s*get\s*\{\s*lock \(_sync\)\s*\{\s*return _depth;\s*\}\s*\}\s*\}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\b_depth\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)"), Is.EqualTo(2), "only the increment and the decrement write the counter");
+            Assert.That(RepoSource.Count(code, @"\b_depth\b"), Is.EqualTo(7), "declaration, Begin bound and increment, End bound and decrement, InFlight, Depth");
+            Assert.That(RepoSource.Count(code, @"\block\s*\("), Is.EqualTo(4), "every member reads or writes under the lock");
+            Assert.That(RepoSource.Count(code, @"\b(?:out|ref|in)\s+\w+"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(code, @"\bpublic\b"), Is.EqualTo(0), "internal only");
+            Assert.That(RepoSource.Count(code, @"\bthrow\b"), Is.EqualTo(0), "never throws");
+        }
+
+        [Test]
+        public void PySandboxDecision_StaysRevitFree_AndAnyMatchesCommentNamesTheProductionPredicate()
+        {
+            var src = RepoSource.ReadShim("PySandboxDecision.cs");
+
+            Assert.That(RepoSource.Count(src, @"Autodesk\.Revit"), Is.EqualTo(0), "link-compiled into the unit tests and Tests.Revit (net48)");
+            Assert.That(RepoSource.Count(src, @"\bTaskDialog\b|\bMessageBox\b"), Is.EqualTo(0));
+
+            // The corrected AnyMatches comment: a throwing predicate propagates; the production predicate answers
+            // TRUE on a throw (document left open), while the dedupe helper answers false.
+            var doc = SliceBetween(src, "/// True when <paramref name=\"isMatch\"/> answers true", "internal static bool AnyMatches<T>");
+            Assert.That(RepoSource.Count(doc, @"PySandbox\.OpenAtStartMatch"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(doc, @"answers TRUE on a throw"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(doc, @"SameDocumentByEquals"), Is.EqualTo(1), "named as the false-on-throw dedupe helper");
+            Assert.That(RepoSource.Count(doc, @"propagat"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PySandbox_Run_FlagBracketsRunCore_OnEveryPath()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+            var code = StripLiteralsAndComments(src);
+            var run = StripLiteralsAndComments(RunSlice(src));
+            var runCore = StripLiteralsAndComments(SliceBetween(src, "private static PipeResponse RunCore(", "private readonly struct Finalized"));
+
+            // Begin directly before the try that holds RunCore; End first in a finally after the catch, so an exception
+            // (caught) and every early return of RunCore still end it.
+            Assert.That(RepoSource.Count(code, @"SaveSyncGuard\.BeginPythonRun\(\);\s*try\s*\{\s*return RunCore\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"finally\s*\{\s*SaveSyncGuard\.EndPythonRun\(\);\s*SafeErrorWhenSet\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code,
+                @"SaveSyncGuard\.BeginPythonRun\(\);\s*try\s*\{\s*return RunCore\(uiApp, host, op, requestJson, runId, keepRequested\);\s*\}\s*" +
+                @"catch \(Exception ex\)\s*\{[^{}]*\}\s*finally\s*\{\s*SaveSyncGuard\.EndPythonRun\(\);\s*" +
+                @"SafeErrorWhenSet\(PySandboxDecision\.DepthChangedMessage\(depthBefore, SaveSyncGuard\.PythonRunDepth\)\);\s*\}\s*\}"), Is.EqualTo(1),
+                "Begin, try { return RunCore }, catch, finally { End; depth check }, then the end of Run");
+            Assert.That(RepoSource.Count(code, @"\bBeginPythonRun\b"), Is.EqualTo(1), "paired exactly once");
+            Assert.That(RepoSource.Count(code, @"\bEndPythonRun\b"), Is.EqualTo(1), "paired exactly once");
+            Assert.That(RepoSource.Count(code, @"\bSaveSyncGuard\b"), Is.EqualTo(4), "the two flag calls and the two depth reads; Run never reads or changes the guard itself");
+
+            // Order, on the stripped text.
+            var begin = code.IndexOf("SaveSyncGuard.BeginPythonRun()", StringComparison.Ordinal);
+            var call = code.IndexOf("return RunCore(", StringComparison.Ordinal);
+            var end = code.IndexOf("SaveSyncGuard.EndPythonRun()", StringComparison.Ordinal);
+            var runCoreAt = code.IndexOf("private static PipeResponse RunCore", StringComparison.Ordinal);
+            var catchAt = code.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+            Assert.That(begin, Is.GreaterThanOrEqualTo(0));
+            Assert.That(call, Is.GreaterThan(begin), "Begin before RunCore");
+            Assert.That(catchAt, Is.GreaterThan(call));
+            Assert.That(end, Is.GreaterThan(catchAt), "End in the finally, after the catch");
+            Assert.That(end, Is.LessThan(runCoreAt), "End is inside Run");
+
+            // The Run slice: one Begin, one End, the try's return and the catch's return only.
+            Assert.That(RepoSource.Count(run, @"\bBeginPythonRun\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bEndPythonRun\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\breturn\b"), Is.EqualTo(2), "the try return and the catch return");
+            Assert.That(RepoSource.Count(run, @"\btry\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bcatch\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bfinally\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bRunCore\("), Is.EqualTo(1));
+
+            // RunCore itself never touches the flag: no second Begin (a nested count) and no early End.
+            Assert.That(RepoSource.Count(runCore, @"BeginPythonRun|EndPythonRun|SaveSyncGuard"), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PySandbox_OpenAtStartMatch_IsPinnedWhole_AndOnlyTheCreatedGuardUsesIt()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+            var code = StripLiteralsAndComments(src);
+
+            // N-A2-1: an unreadable comparison answers TRUE (the document is left open, never closed).
+            Assert.That(RepoSource.Count(src,
+                @"private static bool OpenAtStartMatch\(Document\? known, Document\? candidate\)\s*\{\s*try\s*\{\s*return known != null && known\.Equals\(candidate\);\s*\}\s*catch\s*\{\s*return true;\s*\}\s*\}"),
+                Is.EqualTo(1));
+            Assert.That(RepoSource.Count(src, @"OpenAtStartMatch\("), Is.EqualTo(2), "the definition and the CloseCreated guard");
+            Assert.That(RepoSource.Count(code, @"known\.Equals\(candidate\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"return true;"), Is.GreaterThanOrEqualTo(1));
+
+            // The guard calls it with (open at start, created) in that order and with nothing around it.
+            Assert.That(RepoSource.Count(code, @"AnyMatches\(openAtStart, s => OpenAtStartMatch\(s, d\)\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bAnyMatches\("), Is.EqualTo(1), "one guard");
+
+            // The OnOpened dedupe keeps its own helper; OnOpened and OnCreated carry neither the guard helper nor the flag.
+            var onOpened = SliceBetween(src, "void OnOpened(", "void OnCreated(");
+            var onCreated = SliceBetween(src, "void OnCreated(", "var changedHandler");
+            foreach (var handler in new[] { onOpened, onCreated })
+            {
+                Assert.That(RepoSource.Count(handler, @"SaveSyncGuard|OpenAtStartMatch"), Is.EqualTo(0));
+            }
+
+            Assert.That(RepoSource.Count(onOpened, @"if \(SameDocumentByEquals\(known, d\)\)"), Is.EqualTo(1));
+
+            // Nothing in the edit adds a close, a commit, a save, a sync or a reference comparison.
+            Assert.That(RepoSource.Count(src, @"\.Close\("), Is.EqualTo(2));
+            Assert.That(RepoSource.Count(src, @"\.Commit\(\)"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(src, @"ReferenceEquals"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\.Save(?:As)?\(|SynchronizeWithCentral"), Is.EqualTo(0));
+        }
+
+        // ================================================================================================
+        // WP-1.12 amendment A1 (audit WP-1.12: F1 whole Run body, F2 shim-wide caller map, N1 depth detection,
+        // N3 fail-closed catch, N5 subscriptions).
+        // ================================================================================================
+
+        private const string AssignOp = @"\s*(?:[-+*/%|&^?]{0,2}=(?!=)|\+\+|--)";
+
+        /// <summary>Comments blanked (block comments too, literal-aware), then literals blanked: what the compiler sees as code.</summary>
+        private static string CodeOnly(string text) => StripLiteralsAndComments(ShimCode.Strip(text));
+
+        /// <summary>The Run slice with comments blanked (literals kept) and every whitespace run collapsed to one space.</summary>
+        private static string RunBodyCollapsed(string sandboxSource) =>
+            System.Text.RegularExpressions.Regex.Replace(ShimCode.Strip(RunSlice(sandboxSource)), @"\s+", " ").Trim();
+
+        // ---- F1: the whole Run body ----------------------------------------------------------------------
+
+        [Test]
+        public void PySandbox_Run_WholeBodyIsPinned()
+        {
+            // Token for token, from the signature to the closing brace (the slice ends where RunCore begins, so
+            // nothing can follow it). Begin cannot be made conditional, moved, doubled or dropped, and the depth
+            // check cannot be dropped, swapped or re-routed, without this text changing (audit X6, X6b, X6c).
+            const string Expected =
+                "internal static PipeResponse Run(UIApplication uiApp, PythonHostRegistry.Registration host, string op, string requestJson, string? runId, bool keepRequested) " +
+                "{ var depthBefore = SaveSyncGuard.PythonRunDepth; SaveSyncGuard.BeginPythonRun(); " +
+                "try { return RunCore(uiApp, host, op, requestJson, runId, keepRequested); } " +
+                "catch (Exception ex) { SafeError(\"python sandbox: unexpected failure.\", ex); " +
+                "return Error(ErrorCodes.Exception, \"python sandbox failed unexpectedly; any document groups it had started were ended as logged - inspect the model and 'rvtharness logs'\", runId); } " +
+                "finally { SaveSyncGuard.EndPythonRun(); SafeErrorWhenSet(PySandboxDecision.DepthChangedMessage(depthBefore, SaveSyncGuard.PythonRunDepth)); } }";
+
+            Assert.That(RunBodyCollapsed(RepoSource.ReadShim("PySandbox.cs")), Is.EqualTo(Expected));
+        }
+
+        [Test]
+        public void PySandbox_Run_HasNoControlFlowKeyword()
+        {
+            const string Keywords = @"\b(?:if|else|switch|case|while|do|for|foreach|goto)\b";
+
+            // The pattern sees the shapes the audit used (an unbraced if, an empty-then else).
+            Assert.That(RepoSource.Count(CodeOnly("if (keepRequested) SaveSyncGuard.BeginPythonRun();"), Keywords), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(CodeOnly("if (op == null) { } else SaveSyncGuard.BeginPythonRun();"), Keywords), Is.EqualTo(2));
+
+            var run = CodeOnly(RunSlice(RepoSource.ReadShim("PySandbox.cs")));
+            Assert.That(RepoSource.Count(run, Keywords), Is.EqualTo(0), "Run is straight-line: the branch for the depth check lives in SafeErrorWhenSet");
+            Assert.That(RepoSource.Count(run, @"&&|\|\||\?\?"), Is.EqualTo(0), "no short-circuit operator either");
+        }
+
+        // ---- N1: depth read before Begin and after End, detection only ------------------------------------
+
+        [Test]
+        public void PySandbox_Run_DepthReadsAndTheirUseArePinned()
+        {
+            var src = RepoSource.ReadShim("PySandbox.cs");
+            var run = CodeOnly(RunSlice(src));
+
+            // depthBefore: assigned once, at its declaration, directly before Begin; read once, as the FIRST argument.
+            Assert.That(RepoSource.Count(run, @"var depthBefore = SaveSyncGuard\.PythonRunDepth;\s*SaveSyncGuard\.BeginPythonRun\(\);"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bdepthBefore" + AssignOp), Is.EqualTo(1), "assigned only at its declaration");
+            Assert.That(RepoSource.Count(run, @"\bdepthBefore\b"), Is.EqualTo(2), "declaration and the DepthChangedMessage before-argument");
+
+            // The after-read: directly after End, inside the finally, as the SECOND argument; the message goes to the
+            // error-level helper.
+            Assert.That(RepoSource.Count(run,
+                @"finally\s*\{\s*SaveSyncGuard\.EndPythonRun\(\);\s*SafeErrorWhenSet\(PySandboxDecision\.DepthChangedMessage\(depthBefore, SaveSyncGuard\.PythonRunDepth\)\);\s*\}"),
+                Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bPythonRunDepth\b"), Is.EqualTo(2), "one read before Begin, one after End");
+            Assert.That(RepoSource.Count(run, @"\bDepthChangedMessage\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bSafeErrorWhenSet\("), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(run, @"\bSafeInfo\b"), Is.EqualTo(0), "the depth line is never logged at Info");
+            Assert.That(RepoSource.Count(run, @"\b(?:out|ref|in)\s+\w+"), Is.EqualTo(0));
+
+            // Order on the code text: before-read < Begin < try < finally < End < after-read.
+            var firstRead = run.IndexOf("SaveSyncGuard.PythonRunDepth", StringComparison.Ordinal);
+            var begin = run.IndexOf("SaveSyncGuard.BeginPythonRun()", StringComparison.Ordinal);
+            var fin = run.IndexOf("finally", StringComparison.Ordinal);
+            var end = run.IndexOf("SaveSyncGuard.EndPythonRun()", StringComparison.Ordinal);
+            var lastRead = run.LastIndexOf("SaveSyncGuard.PythonRunDepth", StringComparison.Ordinal);
+            Assert.That(firstRead, Is.GreaterThan(0));
+            Assert.That(begin, Is.GreaterThan(firstRead), "the before-read precedes Begin");
+            Assert.That(fin, Is.GreaterThan(begin));
+            Assert.That(end, Is.GreaterThan(fin), "End is in the finally");
+            Assert.That(lastRead, Is.GreaterThan(end), "the after-read follows End");
+
+            // The null-safe helper: whole body, error level, and Run is its only caller.
+            var code = CodeOnly(src);
+            Assert.That(RepoSource.Count(code,
+                @"private static void SafeErrorWhenSet\(string\? message\)\s*\{\s*if \(message != null\)\s*\{\s*SafeError\(message\);\s*\}\s*\}"),
+                Is.EqualTo(1));
+            Assert.That(RepoSource.Count(code, @"\bSafeErrorWhenSet\b"), Is.EqualTo(2), "the definition and Run");
+            Assert.That(RepoSource.Count(code, @"\bDepthChangedMessage\b"), Is.EqualTo(1), "Run only");
+            Assert.That(RepoSource.Count(code, @"\bPythonRunDepth\b"), Is.EqualTo(2), "Run only");
+        }
+
+        [TestCase(0, 0)]
+        [TestCase(1, 1)]
+        [TestCase(2, 2)]
+        [TestCase(int.MaxValue - 1, int.MaxValue - 1)]
+        public void DepthChangedMessage_Unchanged_IsNull(int before, int after)
+        {
+            Assert.That(PySandboxDecision.DepthChangedMessage(before, after), Is.Null);
+        }
+
+        // The expected text is written out per row (not built from the arguments), so a swapped or mutated format cannot agree with itself.
+        [TestCase(0, 1, "SECURITY: python sandbox: run-in-flight depth changed across the run (before=0, after=1)")]
+        [TestCase(1, 0, "SECURITY: python sandbox: run-in-flight depth changed across the run (before=1, after=0)")]
+        [TestCase(1, 2, "SECURITY: python sandbox: run-in-flight depth changed across the run (before=1, after=2)")]
+        [TestCase(3, 1, "SECURITY: python sandbox: run-in-flight depth changed across the run (before=3, after=1)")]
+        [TestCase(0, 2147483646, "SECURITY: python sandbox: run-in-flight depth changed across the run (before=0, after=2147483646)")]
+        public void DepthChangedMessage_Changed_IsTheExactSecurityLine(int before, int after, string expected)
+        {
+            Assert.That(PySandboxDecision.DepthChangedMessage(before, after), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void DepthChangedMessage_ArgumentOrder_IsBeforeThenAfter()
+        {
+            Assert.That(PySandboxDecision.DepthChangedMessage(4, 5), Does.EndWith("(before=4, after=5)"));
+            Assert.That(PySandboxDecision.DepthChangedMessage(4, 5), Is.Not.EqualTo(PySandboxDecision.DepthChangedMessage(5, 4)));
+        }
+
+        [Test]
+        public void DepthChangedMessage_IsCultureInvariant()
+        {
+            var saved = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                // sv-SE uses U+2212 as its negative sign under ICU; the line must still read a plain hyphen-minus.
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("sv-SE");
+                Assert.That(PySandboxDecision.DepthChangedMessage(-1, 0), Does.EndWith("(before=-1, after=0)"));
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = saved;
+            }
+        }
+
+        [Test]
+        public void PyRunFlag_HasNoSetToValueMember()
+        {
+            const System.Reflection.BindingFlags All = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static |
+                                                       System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+                                                       System.Reflection.BindingFlags.DeclaredOnly;
+            var t = typeof(PyRunFlag);
+
+            Assert.That(t.GetMethods(All).Select(m => m.Name).OrderBy(s => s, StringComparer.Ordinal),
+                Is.EqualTo(new[] { "BeginRun", "EndRun", "get_Depth", "get_InFlight" }), "no Clear, no setter, no set-to-value method");
+            Assert.That(t.GetProperty("Depth", All)!.CanWrite, Is.False);
+            Assert.That(t.GetProperty("InFlight", All)!.CanWrite, Is.False);
+            Assert.That(t.GetFields(All).Select(f => f.Name).OrderBy(s => s, StringComparer.Ordinal), Is.EqualTo(new[] { "_depth", "_sync" }));
+        }
+
+        // ---- F2: shim-wide caller map for the in-flight flag (comments blanked; declarations excluded) ------
+
+        // Every shim file is scanned (ShimCode.Read: block and line comments blanked, literals kept). A second caller
+        // anywhere - a ribbon command ending the window (audit K1), a kernel path adding a Begin (K2) - must be
+        // added here by a human-reviewed change.
+        [TestCase(@"(?<!void\s+)\bBeginPythonRun\b", "PySandbox.cs=1")]
+        [TestCase(@"(?<!void\s+)\bEndPythonRun\b", "PySandbox.cs=1")]
+        [TestCase(@"\bvoid\s+(?:BeginPythonRun|EndPythonRun)\b", "SaveSyncGuard.cs=2")]
+        [TestCase(@"\bPythonRun\s*\.", "SaveSyncGuard.cs=4")]
+        [TestCase(@"\bPythonRun\b", "SaveSyncGuard.cs=5")]
+        [TestCase(@"(?<!int\s+)\bPythonRunDepth\b", "PySandbox.cs=2")]
+        [TestCase(@"\bint\s+PythonRunDepth\b", "SaveSyncGuard.cs=1")]
+        [TestCase(@"(?<!string\?\s+)\bDepthChangedMessage\b", "PySandbox.cs=1")]
+        [TestCase(@"\bSafeErrorWhenSet\b", "PySandbox.cs=2")]
+        [TestCase(@"\bnew\s+PyRunFlag\b", "SaveSyncGuard.cs=1")]
+        public void PythonRunFlag_HasExactlyTheExpectedCallers_ShimWide(string pattern, string expected)
+        {
+            var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                var count = System.Text.RegularExpressions.Regex.Matches(ShimCode.Read(file), pattern).Count;
+                if (count > 0)
+                {
+                    callers[file] = count;
+                }
+            }
+
+            var want = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var pair in expected.Split(';'))
+            {
+                var parts = pair.Split('=');
+                want[parts[0]] = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            Assert.That(callers, Is.EqualTo(want), pattern);
+        }
+
+        // ---- N5: the three pre-event subscriptions ------------------------------------------------------------
+
+        [TestCase("DocumentSaving")]
+        [TestCase("DocumentSavingAs")]
+        [TestCase("DocumentSynchronizingWithCentral")]
+        public void SaveSyncGuard_EachPreEvent_IsSubscribedOnceInAttach_AndUnsubscribedOnceInDetach(string evt)
+        {
+            var code = ShimCode.Read("SaveSyncGuard.cs");
+            var attach = SliceBetween(code, "internal static void Attach(", "internal static void Detach(");
+            var detach = SliceBetween(code, "internal static void Detach(", "private static void OnDocumentSaving(");
+
+            int Hits(string slice, string op) =>
+                System.Text.RegularExpressions.Regex.Matches(slice,
+                        @"controlled\.(DocumentSaving|DocumentSavingAs|DocumentSynchronizingWithCentral)\s*" + op + @"\s*On\1\s*;")
+                    .Cast<System.Text.RegularExpressions.Match>().Count(m => m.Groups[1].Value == evt);
+
+            Assert.That(Hits(attach, @"\+="), Is.EqualTo(1), "Attach subscribes " + evt + " to On" + evt + " once");
+            Assert.That(Hits(detach, @"-="), Is.EqualTo(1), "Detach unsubscribes " + evt + " once");
+            Assert.That(Hits(attach, @"-="), Is.EqualTo(0), "Attach never unsubscribes");
+            Assert.That(Hits(detach, @"\+="), Is.EqualTo(0), "Detach never subscribes");
+            Assert.That(RepoSource.Count(code, @"\bOn" + evt + @"\b"), Is.EqualTo(3), "the handler, its subscription and its unsubscription");
+
+            // Nothing else is subscribed or unsubscribed in either method.
+            Assert.That(RepoSource.Count(attach, @"\+="), Is.EqualTo(3));
+            Assert.That(RepoSource.Count(attach, @"-="), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(detach, @"-="), Is.EqualTo(3));
+            Assert.That(RepoSource.Count(detach, @"\+="), Is.EqualTo(0));
         }
     }
 }
