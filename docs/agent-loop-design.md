@@ -1,6 +1,6 @@
 # Agent-loop hardening, pyRevit bridge and knowledge graphs
 
-Status: Phase 0 complete including H0. Phase 1 implemented, audited, and H1 passed 2026-11-16 (scope as agreed 2026-11-15; see §9.8 and §11). Branch: `feat/kernel-v3` (Phase 1). Date: 2026-11-16.
+Status: Phase 0 complete including H0. Phase 1 implemented, audited, and H1 passed 2026-11-16 (scope as agreed 2026-11-15; see §9.8 and §11). Branch: `feat/kernel-v3` (Phase 1). Date: 2026-11-16. Phase 1.5 (`feat/kernel-hardening-1.5`) is in progress: its outcome, residuals and the Phase 2/3 spec invariants are in §12; §11(b) now carries a status block.
 Depends on: `C:\Users\mattycakes\.claude\docs\revit-hot-reload-design.md` §18-§20 (query/eval, HTTP
 transport, the two human-controlled rails, the kernel/core split, the MCP server). Plan:
 `.claude\worklog\we-need-to-harden-adaptive-mist.md`. Strategy: `.claude\worklog\execution-strategy.md`.
@@ -211,7 +211,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 | 1.4e F8 | `GC.WaitForPendingFinalizers` inside `DisposeBracketed` can pump COM messages, so a human ribbon click could be reverted and reported (fail-safe false positive). | note, UNVERIFIED | follow-up (H1-C19, optional) |
 | 1.4e R1 | `PreviewStaleness.Attach(UIControlledApplication)` and `Detach()` are public; hot-loaded code can unhook the staleness subscription. | minor (pre-existing) | follow-up (H1-C20 confirms) |
 | 1.4e R3 | Other public mutators remain: the `HarnessEventHandlerState.Handler` setter, `McpServerState` `set_Launcher`, `RibbonState` button setters. | note (pre-existing) | follow-up |
-| H1-E3, 2026-11-10/11 (updated 2026-11-16) | A core load context stays alive on Revit 2025 (net8) after a swap. Current statement (2026-11-16 trigger experiment): a core is pinned when a Revit document event (opened or created; save and change events are also present) fired while it was current; this applies to cores loaded by `reload-core` as well as the startup core. Without a document event the core is collected (3 back-to-back swaps with no document, `alcLeaks` 0, 0, 0). The cumulative count grows: it reached 5 on Revit 2025, and part of that is snippet and impl contexts that are only collected late (delayed collection, not stale code). Revit 2024 reports 0. Established: `LoaderAlc` keeps one cumulative, process-wide list of weak references to every unloaded context (core, snippet and impl) and `CoreHost` reports the live count after each swap. Superseded 2026-11-16 by the trigger experiment (2026-11-11 claims, kept as history): "the count is steady at 1 and never grows"; "the one survivor is the core loaded during `ShimApp.OnStartup`"; "every core loaded by `reload-core` is collected when it is replaced". Assessment: probably retained memory (one old core assembly per pin), not live stale code, because requests route only to the current core and the old one is stopped and has no threads, timers or statics; this is a reading of the code, not a live proof. The kernel's "pinned old core = stale code risk" message also fires for snippet or impl contexts that are only collected late, because the count is not limited to core contexts. Prime suspect: the app-event delivery path to the core. Not known: what the event path keeps referencing, and whether it predates this branch. See below. | minor (trigger identified, holder not yet found) | root-cause before Phase 3 |
+| H1-E3, 2026-11-10/11 (updated 2026-11-16) | A core load context stays alive on Revit 2025 (net8) after a swap. Current statement (2026-11-16 trigger experiment): a core is pinned when a Revit document event (opened or created; save and change events are also present) fired while it was current; this applies to cores loaded by `reload-core` as well as the startup core. Without a document event the core is collected (3 back-to-back swaps with no document, `alcLeaks` 0, 0, 0). Before WP-1.15 the reported count was cumulative over every load context and reached 5 on Revit 2025, because snippet and impl contexts that are only collected late (delayed collection, not stale code) were counted too; since WP-1.15 (`489149e`) it counts unloaded CORE contexts only. Revit 2024 reports 0. Established: `LoaderAlc` keeps one cumulative, process-wide list of weak references to every unloaded context (core, snippet and impl) and `CoreHost` reports the live count of unloaded CORE contexts after each swap (`LoaderAlc.CountAliveUnloadedCoreContexts`; snippet and impl contexts stay in the cumulative list but are not part of the reported figure). Superseded 2026-11-16 by the trigger experiment (2026-11-11 claims, kept as history): "the count is steady at 1 and never grows"; "the one survivor is the core loaded during `ShimApp.OnStartup`"; "every core loaded by `reload-core` is collected when it is replaced". Assessment: probably retained memory (one old core assembly per pin), not live stale code, because requests route only to the current core and the old one is stopped and has no threads, timers or statics; this is a reading of the code, not a live proof. The kernel's pinned-core log line (`CoreHostLogic.CorePinnedMessage`, reworded by WP-1.15b and WP-1.15c) now fires for core contexts only and says "retained memory, not stale code"; it states that E3-X1 ruled out the core's app-event subscription and that E3-X3 is pending, and does not claim the harness is cleared. Prime suspect: the app-event delivery path to the core. Not known: what the event path keeps referencing, and whether it predates this branch. See below. | minor (trigger identified, holder not yet found) | root-cause before Phase 3 |
 
 **H1-E3 detail (2026-11-11).**
 
@@ -238,7 +238,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 - Prime suspect: the app-event delivery path to the core (`AppEventRelay` / `AppEventRevitSource` to the core sink). The earlier read-only passes ruled it out by reading code only; this is live evidence against that.
 - Phase 3 direction: find what the event path keeps referencing after a core has received an event, and release it on swap. This supersedes next-step options (i)-(iii).
 - Severity stays minor (retained memory; requests route only to the current core). Phase stays "root-cause before Phase 3".
-- Side observation: on Revit 2025 many snippet and impl contexts log "still alive after GC (delayed collection, not stale code)". They inflate the cumulative `alcLeaks` count (it reached 5) but are not core pins, so the `CoreHost` "pinned old core = stale code risk" error over-reports (already noted in the entry above).
+- Side observation: on Revit 2025 many snippet and impl contexts log "still alive after GC (delayed collection, not stale code)". Before WP-1.15 they inflated the cumulative `alcLeaks` count (it reached 5) and made the `CoreHost` pinned-core error over-report; since WP-1.15 (`489149e`) the reported count covers core contexts only, so they no longer appear in it (see the entry above).
 
 **H1-E3 experiments E3-X1 and E3-X2 (2026-11-16, Revit 2025).**
 
@@ -258,12 +258,12 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 
 | Audit id | Open finding | Severity | When |
 |---|---|---|---|
-| 1.5b E1 | A run (C# or Python) might reach the harness's own "Open Gate" or "Allow Save/Sync" ribbon commands through `UIApplication.PostCommand(LookupCommandId("CustomCtrl_%CustomCtrl_%<tab>%<panel>%<button>"))`, or through a deferred (Idling) call to `OpenTransactionGateCommand().Execute(...)`, outside every bracket. UNVERIFIED. See decision 8.1. | project-level escalation, potentially a blocker for the human-only-gate invariant | before Phase 3 (binding) |
-| 1.5b F1 | Documents the script CREATES (`NewProjectDocument`, `NewFamilyDocument`, `NewProjectTemplateDocument`, possibly `EditFamily`) are not tracked, closed or reported; only `DocumentOpened` is tracked. | minor | before Phase 3 (binding) |
-| 1.5b F3 | The `PySandbox` verdict-to-finalize wiring, keep pre-check, `kept` computation and answer precedence have no unit coverage; two mutants pass every automated check. | minor | before Phase 3 (binding); not addressed by any Phase 1 follow-up package; decided by the orchestrator, overridable (§8.3 row 8.13) |
-| 1.5b F4 (a-d) | A run that started with the gate closed can still change: (a) deferred API work (`Idling`, `ExternalEvent.Create(..).Raise()`, `PostCommand`, updaters, `DocumentChanged` handlers); (b) created documents; (c) a document the script opens can be modified and saved while the human has lifted the guard; (d) worksharing side effects (UNVERIFIED). Parity with C# query/eval. | minor | before Phase 3 (binding: state in the residuals; (c) needs a [sec] SaveSyncGuard WP) |
-| 1.5b F2 | `Merge` overwrites only exact-ordinal host keys: a case variant (`Kept`) survives after the kernel's `kept`. The envelope-confusion half is neutralised on the wire by the 1.5c `core.py` envelope. | minor | before Phase 3 (binding); not addressed by any Phase 1 follow-up package; decided by the orchestrator, overridable (§8.3 row 8.13) |
-| 1.5b F7, F8 | The host `Stack` is returned unsanitised and unbounded; `txNames` is uncapped and deduplicated with `List.Contains` (O(n^2)). | note | before Phase 3 (binding); not addressed by any Phase 1 follow-up package; decided by the orchestrator, overridable (§8.3 row 8.13) |
+| 1.5b E1 | A run (C# or Python) might reach the harness's own "Open Gate" or "Allow Save/Sync" ribbon commands through `UIApplication.PostCommand(LookupCommandId("CustomCtrl_%CustomCtrl_%<tab>%<panel>%<button>"))`, or through a deferred (Idling) call to `OpenTransactionGateCommand().Execute(...)`, outside every bracket. UNVERIFIED. See decision 8.1. | project-level escalation, potentially a blocker for the human-only-gate invariant | CLOSED in code by WP-1.10a-d (`4535192`, `79d8518`, `b3c3e60`, `fe10691`; see §8.1); live proof pending at H1.5 |
+| 1.5b F1 | Documents the script CREATES (`NewProjectDocument`, `NewFamilyDocument`, `NewProjectTemplateDocument`, possibly `EditFamily`) are not tracked, closed or reported; only `DocumentOpened` is tracked. | minor | CLOSED by WP-1.11b (`50c9405`); residuals N2, N5, N6, N7 in §12.3; live rows pending at H1.5 |
+| 1.5b F3 | The `PySandbox` verdict-to-finalize wiring, keep pre-check, `kept` computation and answer precedence have no unit coverage; two mutants pass every automated check. | minor | CLOSED by WP-1.11a (`a2222d7`) |
+| 1.5b F4 (a-d) | A run that started with the gate closed can still change: (a) deferred API work (`Idling`, `ExternalEvent.Create(..).Raise()`, `PostCommand`, updaters, `DocumentChanged` handlers); (b) created documents; (c) a document the script opens can be modified and saved while the human has lifted the guard; (d) worksharing side effects (UNVERIFIED). Parity with C# query/eval. | minor | (a), (b), (d): accepted residuals, stated in §12.3 (WP-1.16); (b) is narrowed by WP-1.11b (`50c9405`); (c): WP-1.12 (in audit, not committed) |
+| 1.5b F2 | `Merge` overwrites only exact-ordinal host keys: a case variant (`Kept`) survives after the kernel's `kept`. The envelope-confusion half is neutralised on the wire by the 1.5c `core.py` envelope. | minor | CLOSED by WP-1.11a (`a2222d7`) |
+| 1.5b F7, F8 | The host `Stack` is returned unsanitised and unbounded; `txNames` is uncapped and deduplicated with `List.Contains` (O(n^2)). | note | CLOSED by WP-1.11a (`a2222d7`) |
 | 1.5b F6, F9, F10, F11 | Inaccurate message when keep is withdrawn; linked documents reported `closed:false`; the meaning of `Document.IsReadOnly` UNVERIFIED; starting a group in a `DocumentOpened` handler UNVERIFIED. | note | follow-up (H1-D12 rows 7, 14, 17, 19) |
 | 1.5a F2 | Test gaps on the registry and bridge security behaviour (the two liveness checks mask each other). | minor | follow-up (WP-1.9b added registry and bridge tests; neither of its audits rules on 1.5a F2) |
 | 1.5c F2 (status field and doc sentence) | Identity and generation are not in `status`, and the skill/docs do not say "same identity" is self-asserted. The log-level part (a first registration at INF) is closed by WP-1.9b: it is now logged at `[ERR]` as `SECURITY: Python host registered (generation N): ...; the identity is self-asserted.` | minor | before Phase 3 (binding: 1.9b audit binding item 7, "1.5a C3(c) + status field"); in no WP |
@@ -271,20 +271,20 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 | 1.5c F5 | `InvokePython` success is a `CoreResultResponse` envelope; the Protocol doc comment still says "returns the host's RESPONSE JSON". See decision 8.2. | minor | before Phase 3 (binding) |
 | 1.5c N3 | `MarkLive` runs after the `ShimLog.Init` call, but `Init` fails silently; with logging down the bridge goes live and Python SECURITY lines go nowhere. | note | follow-up |
 | 1.5c N4 | `KernelServices`, `RequestDispatcher`, `WorkItem`, `HarnessEventHandler` have public constructors; in-process code can build its own and call `InvokePython` off every protocol path. | note | follow-up |
-| 1.5c N5 | `UnwrapPython` passes through a `CoreResultResponse` with `Ok=false` or empty `Data`; the Phase 3 `PyRouter` must treat `ok:false`/`data:null` as errors. | note | before Phase 3 (binding) |
+| 1.5c N5 | `UnwrapPython` passes through a `CoreResultResponse` with `Ok=false` or empty `Data`; the Phase 3 `PyRouter` must treat `ok:false`/`data:null` as errors. | note | Phase 3 spec invariant, §12.2 (WP-1.16) |
 | 1.5a F5, F6, F7 | The registry sanitiser does not map invisible/bidi format characters; truncation can split a surrogate pair; the "second copy of the shim" refusal line can never be written (that copy's `ShimLog` is not initialised). | note | accepted residual |
 | 1.9b F2 | The first-audit H1 (b) row could not fail (autoload runs on the `MarkLive` thread). The UI-thread-id assumption is accepted; rows b1-b3 (H1-D10, H1-D13, H1-D14) replace it. | minor (spec/H1) | closed (H1-D10, H1-D13, H1-D14 PASS on Revit 2024 and 2025, 2026-11-15) |
-| 1.9b F5 | `PythonHostRegistry.Sanitize` maps only C0, U+007F, U+0085, U+2028, U+2029; bidi controls (U+202A-U+202E, U+2066-U+2069, U+200E/F) and the other C1 controls (U+0080-U+009F) pass into the SECURITY line an operator now reads. Not a decision input. | minor | before Phase 3 (binding: 1.9b audit binding item 4) |
-| 1.9b F6 | Restore by compare-and-swap brings back the OLDER registration even when a legitimate off-thread re-registration happened inside a hot-loaded window (now including the two unload windows); if it followed an engine reload, the restored delegate points into a torn-down engine. | minor | before Phase 3 (binding: Phase 2 `pyhost.register()` registers on the Revit UI thread only) |
+| 1.9b F5 | `PythonHostRegistry.Sanitize` maps only C0, U+007F, U+0085, U+2028, U+2029; bidi controls (U+202A-U+202E, U+2066-U+2069, U+200E/F) and the other C1 controls (U+0080-U+009F) pass into the SECURITY line an operator now reads. Not a decision input. | minor | CLOSED by WP-1.13 (`ea3f1a1`); the wider Cf set (U+061C and others) is a Phase 2 decision, §12.3 |
+| 1.9b F6 | Restore by compare-and-swap brings back the OLDER registration even when a legitimate off-thread re-registration happened inside a hot-loaded window (now including the two unload windows); if it followed an engine reload, the restored delegate points into a torn-down engine. | minor | Phase 2 spec invariant, §12.2 (WP-1.16) |
 | 1.9b N1 | 1.5a F1 is closed for the public route; NonPublic reflection can still rewrite a `readonly` field (`_engine`), and the line builders do not re-sanitise (`FirstRegistrationLine` can then carry CR/LF). | note | follow-up (optional: re-`Sanitize` in `FirstRegistrationLine`/`ReplacementLine`) |
-| 1.9b N2 | Tests.Revit link-compiles its own public `PythonBridge`; it is never live (fail closed) but its `ShimLog` is not initialised, so a Phase 2 discovery by type name over `AppDomain.GetAssemblies()` can bind to it first and get `False` silently. | note | before Phase 3 (binding: Phase 2 resolves the bridge from the assembly named `RvtDevHarness.Shim` and requires `IsLive`) |
+| 1.9b N2 | Tests.Revit link-compiles its own public `PythonBridge`; it is never live (fail closed) but its `ShimLog` is not initialised, so a Phase 2 discovery by type name over `AppDomain.GetAssemblies()` can bind to it first and get `False` silently. | note | Phase 2 spec invariant, §12.2 (WP-1.16) |
 | 1.9b N4 | If `MarkStopped` lands inside a hot-loaded window (shutdown only), the restore logs a SECURITY `cleared (fail closed)` line for a slot the kernel itself cleared. False positive, fail closed. | note | follow-up (optional: return silently when `!IsLive && after == null`) |
-| 1.9b R1 | Registrations that escape every slot window (an `AppDomain.AssemblyLoad` handler, a handler on ANOTHER context's `Unloading` such as the core's, a Revit event, a timer, a finalizer that re-arms with `GC.ReRegisterForFinalize`) leave only the replacement line. When the hostile impl reuses the legitimate identity it reads `SECURITY: Python host REPLACED (generation 1 -> 2): was 'pyRevit\|C:\legit', now 'pyRevit\|C:\legit'; same identity (expected after a pyRevit Reload).` Containment holds: the delegate runs only inside `PySandbox`, and the Python gate decision is `PySandboxDecision` on kernel state. | minor | before Phase 3 (binding): drop "(expected after a pyRevit Reload)" from the same-identity text, or add a host-slot pair to the `HarnessEventHandler` work-item bracket |
+| 1.9b R1 | Registrations that escape every slot window (an `AppDomain.AssemblyLoad` handler, a handler on ANOTHER context's `Unloading` such as the core's, a Revit event, a timer, a finalizer that re-arms with `GC.ReRegisterForFinalize`) leave only the replacement line. When the hostile impl reuses the legitimate identity it reads `SECURITY: Python host REPLACED (generation 1 -> 2): was 'pyRevit\|C:\legit', now 'pyRevit\|C:\legit'; same identity (the identity is self-asserted: this is not proof that the same extension registered).` (wording before WP-1.13 was `same identity (expected after a pyRevit Reload).`) Containment holds: the delegate runs only inside `PySandbox`, and the Python gate decision is `PySandboxDecision` on kernel state. | minor | CLOSED by WP-1.13 (`ea3f1a1`, option 1: the replacement line no longer says "expected after a pyRevit Reload"); registrations that escape every slot window remain a residual (fixture finding (a), accepted) |
 | 1.9b R2, R3 | R2: the F1 behaviour test (`ImplUnloadHostSlotTests.cs:113`) registers from a handler the TEST attaches, not from impl code (the re-audit's real-impl probe saw the same result). R3: `ShimLogCapture` writes `ShimLog`'s private statics without its `Gate` lock; safe while Tests.Unit stays sequential (no `[Parallelizable]`). | note | accepted residual (R3: keep the assembly sequential) |
 | 1.9b R4, R6 | R4: `RailSnapshot` now depends on `PythonBridge` (and through `PlanInvoke` on `PySandboxDecision`); a project that link-compiles `RailSnapshot.cs` alone fails to build (CS0103), not fail-open. R6: on net48 `LoaderNet48.Dispose` neither unloads nor pumps GC, so the unload slot pair there only catches a finalizer a concurrent GC happens to run in the window; harmless. | note | accepted residual |
 | 1.9b R5 | A rail tamper made during the `KernelServices` unload stays live until the outer `HarnessEventHandler` bracket, so a core that ran two hot-loaded impls in ONE work item would run the second under tampered rails. Not reachable with the shipped core (one invocation per item); same as HEAD. | note | accepted residual (a core that batches impls needs a rail bracket per unload) |
 | 1.9b (declared residual) | The core's own unload in `CoreHost` (`:325`, `:674`) has no host-slot check. The core is inside the trust boundary (§19.4) and already runs unbracketed on transport threads; the only hostile route is a hot-loaded impl hooking the core context's `Unloading` (R1). A finalizer on a later GC is the same deferred-past-the-window class as `Idling` and `PostCommand`. | residual (re-audit, "Declared residuals") | accepted residual |
-| H1 fixture work, 2026-11-10 (a) | A finalizer in hot-loaded code can register a Python host after every check window has closed. The kernel checks the Python host slot around hot-loaded executions and around the impl unload, but an object whose finalizer calls `PythonBridge.RegisterPythonHost` runs later, on the finalizer thread, outside all of those windows. Same family as the WP-1.9b re-audit finding R1 above (registrations that escape every window). Unverified against source for the finalizer timing; the entry point name is confirmed. | minor (not yet triaged) | before Phase 3 |
+| H1 fixture work, 2026-11-10 (a) | A finalizer in hot-loaded code can register a Python host after every check window has closed. The kernel checks the Python host slot around hot-loaded executions and around the impl unload, but an object whose finalizer calls `PythonBridge.RegisterPythonHost` runs later, on the finalizer thread, outside all of those windows. Same family as the WP-1.9b re-audit finding R1 above (registrations that escape every window). Unverified against source for the finalizer timing; the entry point name is confirmed. | minor (not yet triaged) | ACCEPTED RESIDUAL (WP-1.13 audit carry-forward; WP-1.16 records it in §12.3) |
 | H1 fixture work, 2026-11-10 (b) | A Python delegate can lift the Save/Sync guard for the length of its own call through the public ribbon command class `AllowSaveAndSyncCommand` (confirmed public in the shim). The rail snapshot restores the guard afterwards, but a save or synchronize issued inside that window would not be cancelled by the guard, and a save is not undone by the sandbox rollback. Related to the open decision in §8.1 (hot-loaded or Python code reaching the harness's own ribbon commands). | minor (not yet triaged) | before Phase 3; linked to §8.1 E1 |
 | H1 fixture work, 2026-11-10 (c) | Checklist row D12.12 ("guard lifted by the human") has no fixture: none of the files under `tests\h1-fixtures` exercises a Python run while the human has lifted the guard, so that row can only be run by hand. | note (not yet triaged) | before Phase 3 |
 
@@ -298,7 +298,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 | 1.6a N1-N4 | Out-of-order scope disposal leaves the inner's previous owner on the thread; the old core's sinks stay registered during its own `Stop`; the relay's SECURITY lines are not counted in `RailSnapshot.SecurityLineCount`; a sink exception with CR/LF can forge a text-log line. | note | follow-up |
 | 1.6a N6 | On net48 a hot-loaded impl can plant a bracketed sink under a never-revoked owner via NonPublic reflection (adds no capability). | note (residual) | accepted residual |
 | 1.6a N8 | A core that tampers inside a successful `Start` is reverted but still swapped in with its sinks registered (pre-existing policy). | note | accepted residual |
-| 1.6b F1 | The UI-thread refusal for sinks calling `InvokePython`/`Dispatch` had not landed when a sink first existed. WP-1.9b (`84fa770`) added the `InvokePython` refusal (closed 2026-11-15: H1-D10, H1-D13, H1-D14 PASS on Revit 2024 and 2025); neither 1.9b audit rules on the `Dispatch` half, and a doc comment is its only guard. | minor | before Phase 3 (binding; the `Dispatch` half only) |
+| 1.6b F1 | The UI-thread refusal for sinks calling `InvokePython`/`Dispatch` had not landed when a sink first existed. WP-1.9b (`84fa770`) added the `InvokePython` refusal (closed 2026-11-15: H1-D10, H1-D13, H1-D14 PASS on Revit 2024 and 2025); neither 1.9b audit rules on the `Dispatch` half, and a doc comment is its only guard. | minor | `Dispatch` half CLOSED by WP-1.14 (`7947150`: `RequestDispatcher` refuses a Dispatch made on the Revit UI thread with `busy`); the shutdown window is open (1.14 F1, §12.3); live rows b1, b2, b4 pending at H1.5 |
 | 1.6b F2 | `AppEventRevitSource` has no unit coverage and the grep pins are too loose (removing one handler's try/catch, or forwarding the `Idling` sender, passes). | minor | follow-up |
 | 1.6b N1 | Every idle tick pays one `Capture` + `RestoreIfChanged` per registered sink (measured 138.2 ns/tick, 40 bytes, one no-op sink). | note | accepted residual |
 | 1.6b N2-N4 | `Detach` clears its fields even if an `-=` threw; `Attach` records itself attached when 0 of 4 subscriptions succeeded; a second `Start` on one Core instance leaks the first registration until `CoreHost` revokes. | note | accepted residual |
@@ -312,7 +312,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 | 1.7 F2 | No test covers the pipe `RunScope.Enter` insertion (mutants M14, M15 survive). | minor | follow-up |
 | 1.7 F4 | `:` is in the run-id alphabet, so a token holder can put `SECURITY:` inside the tag and trip a naive `Select-String 'SECURITY:'` (false positives only). | note | follow-up |
 | 1.7 F5, F6 | `RunScope.Enter` sits outside `Execute`'s try; a nested message pump inside a work item tags other UI-thread handlers' lines with the run. | note | accepted residual |
-| 1.7 F7 | Run ids are attribution, not authentication: any token holder can tag lines with another run's id, so `rvtharness watch <runId>` could be polluted. Apply an alphabet and cap to `--run-id` in Phase 3. | note | before Phase 3 (binding) |
+| 1.7 F7 | Run ids are attribution, not authentication: any token holder can tag lines with another run's id, so `rvtharness watch <runId>` could be polluted. Apply an alphabet and cap to `--run-id` in Phase 3. | note | Phase 3 spec invariant, §12.2 (WP-1.16) |
 | 1.8b F3 | A scope disposed on a thread other than the one that entered it leaves the entering thread's current pointer stale (chain-aware `Dispose` fixed the same-thread cases). | note | follow-up |
 | 1.8a F1 (and 1.8b F6) | The `OverflowException` arm of `CoreResultResponse.Encode` (the live R24 net48 path) has no test that fails without it; the unit suite is net8-only. | minor | follow-up |
 | 1.8a F2, F3 | The `DepthOf` string-before-`IEnumerable` rule and the null-handler guard in `CoreRouter` are untested (mutants M7, M8). | note | follow-up |
@@ -391,6 +391,43 @@ human click:
   `09:38:45.382 TransactionGate opened by the ribbon`; `status` showed `Gate: OPEN`.
 - The command id is identical on both versions and equals the source-derived candidate. The human closed both gates.
 - Route 1 is therefore real; the "refuse" option above is no longer optional. The fix is specified in WP-1.10.
+
+**Resolution (Phase 1.5, 2026-11-16): E1 is FIXED in code by WP-1.10a, 1.10b, 1.10c and 1.10d** (`4535192`, `79d8518`,
+`b3c3e60`, `fe10691`), through the Revit-free `HumanCommandContext` (kernel; `src\RvtDevHarness.Shim\HumanCommandContext.cs`).
+Live proof is still owed at H1.5 (rows L1-L6 plus L4a in `.claude\worklog\wp\WP-1.10.md` §7, and the re-run of
+H1-D12.23: the gate must stay CLOSED and a SECURITY line must appear). The refusal rules, evaluated in this order; the
+first match refuses:
+
+1. `commandData` is null (a direct `Execute(null, ...)` call, P14-4).
+2. A harness request is queued (`HarnessEventHandlerState.Handler?.IsBusy`).
+3. Fewer than 3000 ms (`MinQuietMs`) have passed since the last "harness activity ended" stamp.
+4. The input rule: the last system input tick (`GetLastInputInfo`) is not strictly after the last stamp, so no real user
+   input has happened since harness code ran. This rule fails open: if the Win32 call is unavailable it is skipped and
+   an INFO line is logged once. It is defence in depth, not a boundary, because in-process code can synthesise input.
+
+A throw inside the decision refuses ("internal error"; fail closed for these commands). The stamps
+(`MarkHarnessActivity`) are placed only where untrusted code finishes: the `finally` in `HarnessEventHandler.Execute`,
+the three `CommandInvoker` brackets, and after `DisposeBracketed` in `ReRunLastCommand.cs` and `PreviewDecisions.cs`
+(1.10a F1). The count of 6 call sites shim-wide is pinned; none sits in `RailSnapshot`, `AppEventRelay` or
+`AppEventRevitSource`, because stamping on every Idling delivery would keep the window open and lock the human out.
+
+Guarded commands: Open Gate, Allow Save/Sync (the Allow direction only; re-arming lowers privilege and is unguarded)
+and Accept (guarded in `PreviewDecisions.Accept`, so the ribbon fallback button and the options bar share one guard).
+Deliberately unguarded because they only lower privilege or grant nothing a `run` does not: Close Gate, Reject,
+Prev/Next, Re-run and the MCP Server toggle.
+
+Behaviour of a refusal: the command returns `Result.Cancelled`, changes nothing, shows no dialog (silent in the UI) and
+logs `SECURITY: refused human-only command '<name>': <reason>; gate and guard unchanged.` A human click within 3 s of a
+run's end is refused the same way; clicking again later works.
+
+Accepted limitations of the fix (details in §12.3):
+
+- **False-positive SECURITY line (1.10b N1).** A human click while a harness request is queued now fails rule 2 and logs
+  a SECURITY line instead of the earlier friendly INFO refusal (the `IsBusy` message in `PreviewDecisions.Accept` is now
+  effectively unreachable). No rail impact, a false alarm only.
+- **Idling-post gap.** An impl-owned `Idling` handler (or a timer re-entering the API) that posts a command after the
+  3 s window, while the user is active, is caught only by the input rule, which is not a boundary.
+- **No UI feedback (1.10b N2).** A refusal of an options-bar or ribbon Accept is visible only in the log.
 
 ### 8.2 `InvokePython` success envelope versus the Protocol doc comment (audit WP-1.5c, F5)
 
@@ -579,7 +616,7 @@ Sandbox matrix (1.5b audit H1 1-27; Revit 2024 net48 AND Revit 2025 net8; after 
 |---|---|---|---|---|
 | H1-E1 | Start Revit (with a last-core record for autoload) and read `shim.log` | `AppEventRevitSource attached: opened=True closing=True changed=True idling=True.`; any False is a defect; no "SubscribeAppEvents ignored" line | 1.6b (a), 1.6a H1-a | both |
 | H1-E2 | Open and close a document; close Revit with a document open | No relay error lines; no exception and no `AppEventRevitSource:` error line when closing with a document open; `AppEventRevitSource detached.` at shutdown | 1.6b (b) | both |
-| H1-E3 | `rvtharness reload-core` twice | Each OK with `alcLeaks: 0` (R25: `coreAlcLeaks` stays 0); the new core's `core started` lines; no `SubscribeAppEvents ignored`, no `app-event subscription failed`, no "kernel already holds 8" line | 1.6a H1-b, 1.6b (c) | both |
+| H1-E3 | `rvtharness reload-core` twice | Each OK; `alcLeaks` is the count of unloaded CORE contexts still alive (since WP-1.15; 0 expected when no document event arrived while a core was current, see §7.3 H1-E3) (R25: `coreAlcLeaks` equals the summary's `alcLeaks`); the new core's `core started` lines; no `SubscribeAppEvents ignored`, no `app-event subscription failed`, no "kernel already holds 8" line | 1.6a H1-b, 1.6b (c) | both |
 | H1-E4 | Leave Revit idle for 1 minute; open, edit, close a document | No "app-event sink threw", no "app-event sink took", no SECURITY line; the gate stays closed (`status`) | 1.6a H1-c | both |
 | H1-E5 | Open the gate, perform an edit, close the gate | Gate state follows the human's clicks exactly (no revert by the relay); no SECURITY line | 1.6a H1-d | both, **G** |
 | H1-E6 | Preview staleness, the save/sync guard, `run`/`query`/`eval`/`preview` | Unchanged; no idle slowdown in normal use | 1.6b (d) | both |
@@ -689,7 +726,7 @@ H1-F6 the human sends a hand-built request carrying `"runId"` (with the token) o
 | H1-D17 | | | |
 | H1-E1 | PASS. `attached: opened=True closing=True changed=True idling=True`; session 2 autoloaded the last core from `last-core.json` (sha256 verified) | PASS. `attached: opened=True closing=True changed=True idling=True`; session 2 autoloaded the last core from `last-core.json` (sha256 verified) | 2026-11-10 |
 | H1-E2 | PASS. `AppEventRevitSource detached.`; no relay errors | PASS. `AppEventRevitSource detached.`; no relay errors | 2026-11-10 |
-| H1-E3 | PASS. reload-core ×2, `core started` ×2, `alcLeaks` 0 | DEVIATION. reload-core exit 0 every time and `core started` each time, no relay subscription errors, but `alcLeaks` 1 (expected 0), steady over 6 reloads in session 1 and 3 in session 2, not growing. In each session the only core context reported still alive is the one loaded at startup; each swap logs the `CoreHost: 1 unloaded load context(s) still alive` error. Not root-caused | 2026-11-10 |
+| H1-E3 | PASS. reload-core ×2, `core started` ×2, `alcLeaks` 0 | DEVIATION. reload-core exit 0 every time and `core started` each time, no relay subscription errors, but `alcLeaks` 1 (expected 0), steady over 6 reloads in session 1 and 3 in session 2, not growing. In each session the only core context reported still alive is the one loaded at startup; each swap logs the `CoreHost: 1 unloaded load context(s) still alive` error. Not root-caused (note 2026-11-16: that count and message were all-context at the time; since WP-1.15/1.15b the count and the `CoreHost: N unloaded CORE load context(s) still alive ...` text are core-only, see §7.3 H1-E3) | 2026-11-10 |
 | H1-E4 | PASS. No `app-event sink threw` / `took` lines after open, edit, close and idle; gate closed | PASS. No `app-event sink threw` / `took` lines after a family document open, edit, close and idle; gate closed | 2026-11-10 |
 | H1-E5 | PASS. Gate followed the ribbon clicks; no SECURITY line | PASS. Gate followed the ribbon clicks; no SECURITY line | 2026-11-10 |
 | H1-E6 | PASS. Pending change went `stale` twice on outside model changes (default 3D view creation, a Move) | | 2026-11-10 |
@@ -794,6 +831,22 @@ Status 2026-11-16: H1-D12.23 (E1 probe, confirmed) and the P14 probes (P14-1 to 
 | H1-E3, with the Phase 3 direction from the 2026-11-15/16 experiment (find what the app-event path keeps referencing after a core has received an event, and release it on swap) | §7.3, line 214 and the detail block below it |
 | Fixture findings (a), (b), (c) (2026-11-10); (b) is linked to §8.1 E1 | §7.4, lines 273-275 |
 
+**(b) status, 2026-11-16 (Phase 1.5, branch `feat/kernel-hardening-1.5`).** Items of the table above that are now closed in code, with the work package and commit. "Live pending" means the proof is a human row at H1.5 (`.claude\worklog\h1.5-session.md`).
+
+| Item | Closed by | Commit | Note |
+|---|---|---|---|
+| §8.1 E1 (and fixture finding (b)) | WP-1.10a, 1.10b, 1.10c, 1.10d | `4535192`, `79d8518`, `b3c3e60`, `fe10691` | Live pending (L1-L6, L4a, D12.23 re-run). Source-pin residuals in §12.3 |
+| 1.5b F1 (created documents); P14 finding "`DocumentCreated`-keyed created set, never close the active document" | WP-1.11b | `50c9405` | Live pending (rows (a), (c), home screen). Residuals N2, N5, N6, N7 in §12.3 |
+| 1.5b F2, F3, F7, F8; decision 8.13 | WP-1.11a | `a2222d7` | |
+| 1.9b F5, R1 (and N1 re-sanitise) | WP-1.13 | `ea3f1a1` | Fixture finding (a) is an accepted residual; U+061C and the wider Cf set is a Phase 2 decision |
+| 1.6b F1, `Dispatch` half; §8.2 (Protocol doc comment) | WP-1.14 | `7947150` | Live pending (b1, b2, b4). The shutdown carry (1.14 F1) is open, §12.3 |
+| H1-E3, count and message wording only | WP-1.15, 1.15b, 1.15c | `489149e`, `bbe963e`, `dc510e6` | The holder is NOT found. E3-X1 ruled out the core's app-event subscription; E3-X3 is pending at H1.5 |
+| 1.5b F4 (a), (b), (d) | WP-1.16 (this sweep) | docs only | Recorded as accepted residuals, §12.3 |
+| 1.5c N5, 1.9b N2, 1.9b F6, 1.7 F7 | WP-1.16 (this sweep) | docs only | Recorded as Phase 2/3 spec invariants, §12.2 |
+| 1.5b F4 (c), fixture finding (c); P14 finding "Document identity by `Equals`/`GetHashCode`" | WP-1.12 | none | In audit; not committed |
+
+Still open from the table, not owned by Phase 1.5: 1.5b F6/F9-F11, 1.5c F2 (status field and doc sentence), the Phase 2/3 rules of §12.2, and the H1-E3 holder.
+
 **(c) Phase 2 items.**
 
 | Item | Where |
@@ -802,3 +855,107 @@ Status 2026-11-16: H1-D12.23 (E1 probe, confirmed) and the P14 probes (P14-1 to 
 | 1.9b F6 (Phase 2 `pyhost.register()` registers on the Revit UI thread only) | §7.4, line 264 |
 | S13, S14 (no-Revit spikes) | `.claude\worklog\execution-strategy.md`: §1 item 4, §4 Phase 2 (S14), §4 Phase 3 pre-step (S13) and the no-Revit spike list in §5; not in this file |
 | RS-06b (the four unverified pyRevit items) | `.claude\worklog\execution-strategy.md`: §1 (spike 14 note), §4 Phase 2, the §4 Phases 4-7 headless row and the §6 research-sheet table; not in this file |
+
+## 12. Phase 1.5 outcome, spec invariants and residuals (WP-1.16 docs sweep, 2026-11-16)
+
+Written from the audits in `.claude\worklog\audits\` (WP-1.10a-d, 1.11a, 1.11b, 1.13, 1.14, 1.15, 1.15b, 1.15c) and the commits on `feat/kernel-hardening-1.5`. WP-1.12 (per-run save refusal, `SaveSyncGuard`/`PySandbox`) was in audit when this was written and is not described here as done.
+
+### 12.1 Work packages
+
+| WP | Subject | Commit |
+|---|---|---|
+| 1.13 | Python host identity sanitiser (bidi, C1), same-identity wording | `ea3f1a1` |
+| 1.11a | Merge case variants, Stack and txNames caps, finalize/answer seam | `a2222d7` |
+| 1.14 | Dispatch refuses the Revit UI thread; Protocol doc comment | `7947150` |
+| 1.15 | CoreHost leak count covers core contexts only | `489149e` |
+| 1.10a | `HumanCommandContext` and the "harness activity ended" stamps | `4535192` |
+| 1.10b | Open Gate, Allow Save/Sync and Accept refuse a run-posted invocation | `79d8518` |
+| 1.15b | Count wording, consumer pins, pinned-core message | `bbe963e` |
+| 1.15c | Status-consumer pins; E3-X1 clause narrowed | `dc510e6` |
+| 1.10c, 1.10d | Source pins for the raise primitives and their callers (final pin round) | `b3c3e60`, `fe10691` |
+| 1.11b | Created documents tracked, closed and reported | `50c9405` |
+| 1.12 | Per-run save refusal (1.5b F4(c)) | in audit |
+
+### 12.2 Phase 2 and Phase 3 spec invariants (rules for code that does not exist yet)
+
+These are not shim work. Every Phase 2/3 brief that touches the named area must restate the rule.
+
+| Source | Phase | Invariant |
+|---|---|---|
+| 1.7 F7 | 3 | Run ids are attribution, not authentication: any token holder can tag lines with another run's id. `rvtharness watch <runId>` and the `HarnessRun` merge must validate `--run-id` against the same alphabet and cap as `Sanitize` (`[A-Za-z0-9._:-]`, 64 characters), or match against `Sanitize(runId)`, because longer or out-of-alphabet ids are stored transformed and a naive equality match misses them. Document that `HarnessRun` is not authenticated. |
+| 1.5c N5 | 3 | `UnwrapPython` passes a `CoreResultResponse` with `Ok=false` or empty `Data` through as a result (`"ok":true,"data":null` for `Data=""`). `PySandbox` emits only `Ok=true` with a merged object today, so it cannot happen now. The Phase 3 `PyRouter` must pick the variant by `type` through `PipeResponse.Parse` and treat `ok:false` and `data:null` from `core.py` as errors. |
+| 1.9b N2 | 2 | `Tests.Revit` link-compiles its own public `PythonBridge` (never live, refuses, silent because its `ShimLog` is not initialised). Phase 2 discovery must resolve the bridge from the assembly named `RvtDevHarness.Shim` and require `IsLive`, else try the next match, and log the failure on the Python side. A discovery by type name over `AppDomain.GetAssemblies()` can bind to the wrong copy and get `False` silently. |
+| 1.9b F6 | 2 | `pyhost.register()` registers on the Revit UI thread only, so it cannot interleave with a UI-thread hot-loaded execution (restore-by-CAS can otherwise bring back an older registration that points into a torn-down engine). |
+| 1.14 N3 | 3 | A sink or core must never retry `kernel.Dispatch` in a loop on the UI thread: the UI-thread refusal answers `busy`, and a retry loop on the UI thread is itself a freeze. |
+| 1.14 F1 | 3 | A core's `Stop()` runs on the UI thread after `MarkStopped` has cleared `UiThreadId`, so the UI-thread refusal is off during shutdown. Until a kernel-owned UI-thread id that `MarkStopped` does not reset exists (candidate fix: `RequestDispatcher` captures its own id in its constructor), a Phase 3 core must not call `kernel.Dispatch` from `Stop()`. The comment at `ShimApp.cs:473-474` encourages the opposite and is wrong for a UI-thread caller. Fails open to a close-time hang of up to the Dispatch timeout, never to a rail bypass. |
+| 1.6b N5 | 3 | Sinks never start transactions; edits go through `CommandInvoker`/`PySandbox` (existing rule, restated). |
+
+### 12.3 Phase 1.5 residuals (accepted; no further code planned in this phase)
+
+One line each, with the source audit id.
+
+**Python run residuals (1.5b F4, restated by WP-1.16).** A Python run that started with the gate closed is not equivalent to `QuerySandbox`; all four are parity with C# query/eval, and Python makes them more convenient because it can `clr.AddReference("RvtDevHarness.Shim")`.
+
+- 1.5b F4(a): deferred API work runs after `RestoreIfChanged`, outside every group, whatever the gate state: `UIApplication.Idling` handlers, `ExternalEvent.Create(..).Raise()` (Create is legal inside the run's API context), `UIApplication.PostCommand` (invoked when control returns from the current API context), `IUpdater`s, `DocumentChanged` handlers. §8.1 E1 was the worst instance; WP-1.10 closes the three human-only privilege-raising commands but not deferred work in general.
+- 1.5b F4(b): documents the script creates survive a group rollback. Narrowed by WP-1.11b (they are tracked, closed when safe and reported in `createdDocs`); documents created outside the subscription window are not tracked (1.11b N7 below).
+- 1.5b F4(d): worksharing side effects (element borrowing, workset checkout on a central model) are not undone by a group rollback. UNVERIFIED (H1-21).
+- 1.5b F4(c): a document the script opens can be saved while the human has lifted the guard. Owned by WP-1.12, in audit.
+
+**WP-1.10a (`HumanCommandContext`)**
+- 1.10a N2: after more than 24.9 days with no harness activity the tick age wraps negative and the window refuses until any harness request restamps; it self-heals. Optional fix: `GetTickCount64`. (The `age < 0 ||` term is redundant; mutant A-M05 is equivalent.)
+- 1.10a N3: the test seams are mutable `internal` statics, reachable by reflection from hot-loaded code; same class as the `RailSnapshot` reflection residual, adds no capability. Optional: snapshot the seams.
+- 1.10a N4: the two stamp fields can tear, but every writer runs on the UI thread. None needed.
+- 1.10a N7: `Tests.Unit` is net8-only, so the net48 runtime path (P/Invoke, `Environment.TickCount`) is proven only by live row L6.
+
+**WP-1.10b (refusing call sites)**
+- 1.10b N1: a human click while a request is queued logs a SECURITY line (rule 2 fires before the friendly `IsBusy` refusal). False positive, no rail impact.
+- 1.10b N2: a refused options-bar or ribbon Accept is visible only in the log. A click after the window still works. Better UI feedback is deferred.
+- 1.10b N6: mutants X1 (`#if NEVER_DEFINED`) and X2 (an always-false `if`) survive, because source pins cannot see them.
+- Idling-post gap: an impl-owned `Idling` handler that posts after the 3 s window while the user is active is caught only by the input rule (see §8.1).
+
+**WP-1.10c and 1.10d (source pins; the final pin round on this surface)**
+Whatever survives is recorded here instead of starting another round. The compensating control for every item is the same: each needs a deliberate edit to kernel source, any kernel change needs a human `install-shim` and restart, and the branch-end verifier and PR review read the shim diff.
+
+| Id | Surviving case | Cheap backstop named by the audit (candidate follow-up) |
+|---|---|---|
+| 1.10d F1 | Verbatim identifiers (`@Open`) and Unicode escapes in the name pins (Z1, Z2, Z8) | `@?` before the names; pin `\\[uU][0-9A-Fa-f]{4}` == 0 outside literals, or a per-file map `{RailSnapshot.cs=1}` (today's only `\u` is a char literal at `RailSnapshot.cs:345`) |
+| 1.10d F2 | The class-shape pin proves only how the file ends: a field initializer after `Execute` in `AcceptChangeCommand` (Z6) runs at construction and could resolve the pending change | Brace-balanced match from `Execute` to the namespace close |
+| 1.10d F3 | A `partial` owner class can move an unqualified call into a new file (Z3) | Pin each owner `class` declaration to once and only in its owner file, or `partial` == 0 in the owner files |
+| 1.10d N1 | The comment stripper misreads strings inside interpolation holes (Z4) and raw `"""` strings (Z5); the shim has neither form today | Raw `"""` == 0 and a nested-hole regex == 0 |
+| 1.10d N3 | Z7: a statement before `Accept` in `PreviewDecisionEvent.cs` is not anchored; kernel-private, not postable | none |
+| 1.10d Y11 | A `Resolve` inside the `Describe(origin)` helper, evaluated before the guard; the anchor pins the call site, not helper bodies | A semantic test |
+| 1.10d Y15 | Reflection in shim code is invisible to source pins (same residual as 1.10b N6) | Human review |
+| 1.10d Z9 | `Delegate.CreateDelegate` | none |
+
+**Test-infrastructure residuals (source pins)**
+- 1.15b N3: `RepoSource.Count` pins also match inside comments (mutant Mcomment-shadow survives). Backstop: strip comments before counting.
+- 1.15c N1: line-count pins do not follow data flow (mutant Mreset-after-store: an extra `_alcLeaks = 0;` after the store survives; `status` would read 0 while `reload-core` reports 1; diagnostic only, caught live by H1.5 row 3). Backstop: pin `_alcLeaks\s*=` == 1.
+- 1.15c N3: 12 pre-existing lines in `CoreHostLogic.cs` contain non-ASCII characters (none in `CorePinnedMessage`). Out of scope.
+
+**WP-1.11b (created documents)**
+- 1.11b N2: a throw between the host's return and the `CloseCreated` call skips the close (pre-existing shape, same as `CloseOpened`). Optional: close from the outer `finally`.
+- 1.11b N5: forgery probes held, but a lookalike key such as `createdDocſ` survives next to the real key (same class as 1.11a N5). Keys are matched ordinally; the answer's consumers must not treat a lookalike as the kernel key.
+- 1.11b N6: if `-=` throws when the `DocumentCreated` subscription is detached, the closure leaks for the session. Memory only.
+- 1.11b N7: documents created outside the subscription window (Idling, ExternalEvent, idle-time `PostCommand`) are not tracked. Same shape as 1.5b F4(a).
+- 1.11b N9: stale doc text in `PySandbox.cs` (`Inert until WP-1.5c wires ...` at line 25; the class summary's key list omits `createdDocs` at line 42). `PySandbox.cs` was under WP-1.12 audit during the docs sweep, so this is carried to the first edit after 1.12. No test protects it.
+- 1.11b N-A2-1: the Equals-throw handling in the open-at-start guard is handled in WP-1.12 (a throw counts as a match; the AnyMatches comment is corrected).
+- 1.11b N-A2-2: the engineer's "144 mutants, 0 survived" is inaccurate; the csv holds 142 rows (128 KILLED, 14 SKIPPED(anchor)); 13 of the skips were re-run as `@A2` and KILLED and R7 was replaced by R7b (KILLED).
+- 1.11b N-A2-3: token-count pins span the whole file, so legitimate WP-1.12 edits turn them red (loud, not a false green); the WP-1.12 spec re-baselines them. N-A2-4: totals drift while sibling WPs add tests. No action.
+- Document identity (Title+PathName note): the open-at-start guard in `CloseCreated` identifies a document by `Equals` only (`SameDocumentByEquals`; P14-6 showed every `Document` wrapper is a distinct object but `Equals`/`GetHashCode` agree). `CloseOpened` still uses `IsSameDocument` (reference, then `Equals`, then Title+PathName), pinned whole. Title+PathName is a weaker proxy: it can match two distinct documents that share a title and path (for example two unsaved documents with the same title; reasoning, not exercised live). WP-1.12 compares by `Equals`/`GetHashCode`.
+
+**WP-1.13**
+- Fixture finding (a): a finalizer that registers a Python host after every window has closed is an ACCEPTED RESIDUAL (no code; recorded here).
+- 1.13 N5: U+061C and the wider Cf set are not mapped by `Sanitize`: a Phase 2 decision. 1.13 N4 (surrogate split at the cut): optional.
+
+**WP-1.14**
+- 1.14 F1: the shutdown carry. `MarkStopped` runs before `CoreHost.Shutdown`, so a core `Stop()` that calls `kernel.Dispatch` is not refused (see §12.2). Not fixed by WP-1.15. A Phase 3 binding item.
+- 1.14 N6: UNVERIFIED that the `OnStartup` thread is the thread that runs `Idling` and `ExternalEvent.Execute`; if not, the refusal fails open to today's freeze, never to a rail bypass. H1.5 rows b1/b2 check it.
+
+**H1-E3 status**
+- 1.15 and 1.15b/1.15c fixed only the count (core contexts only) and the message wording. The pinned-core claim "retained memory, not stale code" holds for request routing (serialised under `_gate`, abandoned items keep the slot and are skipped, sinks are revoked before unload); residual: a core's own threads or timers would keep running, and by design there are none.
+- E3-X1 ruled out the core's app-event subscription (variant V2 with no subscription was pinned). The holder is on the Revit or third-party side of a document event; it is not found. E3-X3 (only the harness add-in enabled, on R25) is pending at H1.5.
+
+### 12.4 Process notes
+
+- 1.13 N8: `scripts\run-unit-tests.ps1` writes one fixed `unit-latest.trx`, so concurrent runs by siblings overwrite each other's evidence and cannot be attributed after the fact. Engineers and auditors working in parallel pass their own `--results-directory` and trx name. Recorded in `.claude\worklog\execution-strategy.md`.
+- 1.14 N5: mutant and red runs must check the build exit code first; a sibling's `testhost` lock (MSB3027/MSB3021) makes `dotnet test` run a stale binary.

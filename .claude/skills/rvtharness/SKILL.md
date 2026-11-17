@@ -268,7 +268,10 @@ already there, or call `revit_preview_clear` first if the proposal is now obsole
 Both states are read-only visible in `rvtharness status` (`Gate: OPEN|CLOSED`, `Save/Sync guard:
 ON|OFF`) and in `GET /ping`. `status` also prints the core line: `Core: loaded  <assembly>  stamp …
 contract vN  alcLeaks N` when a core is loaded, or `Core: none (run rvtharness reload-core)` when none
-is. The decision is made on the loaded **type**, never on the request, so
+is. `alcLeaks` counts unloaded **core** load contexts that are still alive after a swap (snippet and impl
+contexts are not counted; `status`/`ping` `coreAlcLeaks` is the same number). A value above 0 on Revit 2025
+after a document event is the open H1-E3 item: retained memory, not stale code (requests route only to the
+current core), logged as `CoreHost: N unloaded CORE load context(s) still alive after the core swap`. The decision is made on the loaded **type**, never on the request, so
 sending a mutating command as a "query" does not bypass the gate — and a type that IS marked as a
 query runs inside a rolled-back sandbox transaction while the gate is closed, so marking code as a
 query buys read access only. Note the assembly is still loaded before the gate decides (the marker

@@ -321,7 +321,8 @@ namespace RvtDevHarness.Shim
         /// <paramref name="aliveCoreContexts"/> is zero or negative. Requests route only to the current core,
         /// so a pinned old core is retained memory, not stale code; the text says so and points at the open
         /// H1-E3 item without claiming more than live E3-X1 proved (it ruled out the core's app-event
-        /// subscription, not the harness as a whole; a reload-core core can pin too; E3-X3 is pending). Pure: no I/O, no throw, ASCII only.
+        /// subscription, not the harness as a whole; a reload-core core can pin too; E3-X3 is pending).
+        /// Pure: no I/O, no throw, ASCII only.
         /// </summary>
         public static string? CorePinnedMessage(int aliveCoreContexts)
         {

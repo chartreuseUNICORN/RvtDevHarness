@@ -530,8 +530,8 @@ namespace RvtDevHarness.Shim
             AppEventRelayState.Relay.RevokeOwner(oldOwner);
 
             // PINNING (net8): every reference to the old core must be gone before the old context is
-            // unloaded, or the unload leaves stale harness code alive. The kernel's own field is already
-            // repointed above; this drops the local.
+            // unloaded, or the unload leaves a harness-held reference to the old core alive.
+            // The kernel's own field is already repointed above; this drops the local.
             oldCore = null;
             DisposeQuietly(oldImpl, "previous core");
             oldImpl = null;
