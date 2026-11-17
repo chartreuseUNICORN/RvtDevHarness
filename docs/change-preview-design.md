@@ -52,7 +52,7 @@ rvtharness preview "<C#>"  --->  POST /preview {assemblyPath, fullClassName}
                                  7. BEFORE capture: geometry + parameters of modified + deleted ids
                                     (they exist again, with their original ids)
                                  8. store the pending change set; push meshes to the overlay;
-                                    RefreshActiveView
+                                    UpdateAllOpenViews
                            <---  result JSON: change-set id, diff summary, failures, stats
 rvtharness status          --->  pendingChangeSet {id, state: awaiting-human, age}
         (human clicks Accept on the ribbon; no protocol path exists)
@@ -100,8 +100,12 @@ Rules carried over unchanged, and the reasons:
   session in a rollback would discard work the human asked for. A preview has no such reading: its
   whole meaning is "do not persist". Skipping the sandbox would make `preview` a second `eval`.
 - **`RailSnapshot` brackets the preview** exactly as it brackets every hot-loaded execution. Any
-  gate or guard change during the preview is reverted, logged as SECURITY, and additionally
-  discards the pending change set.
+  gate or guard change during the preview is logged as SECURITY and additionally discards the pending
+  change set. A change toward more permissive (gate opened, guard lifted, permit issued) is reverted; a
+  change toward less permissive (gate closed, guard re-armed, permit revoked) is kept, because the rail
+  never moves a rail toward more permissive (ribbon UI cleanup). A call to the gate opener during the
+  preview with the gate open at the end also leaves the gate CLOSED, and a value a nested bracket kept is
+  restored if it becomes more permissive again (audit A2). The ribbon is refreshed afterwards.
 - **The Save/Sync guard is untouched.** An accepted replay is still in memory only until the human
   lifts the guard.
 - **CLI preflight for `preview`** is the `eval` preflight (refuse `.Save(`, `.SaveAs(`,
@@ -199,7 +203,7 @@ here is why, and where things actually landed:
 | `PreviewOptionsBar.cs` + `PreviewOptionsBarModel.cs` (WPF strip injected once into Revit's ribbon root grid, in the slot Revit's own Options Bar uses) | Kernel (bar); model Revit-free and link-compiled into the unit tests | Injected into Revit's ribbon visual tree once; a human-only control surface, same as the existing gate/guard buttons. |
 | `PreviewDecisionEvent.cs` (a second, kernel-private long-lived `ExternalEvent` + handler, created once in `ShimApp.OnStartup`) | Kernel | Hot-loaded code cannot own an `ExternalEvent` (§12/§19.2); a modeless WPF click handler cannot call the Revit API directly, so the bar's click raises this event and the handler runs the decision in valid API context. |
 | `PreviewDecisions.cs` (shared Accept/Reject/Cycle bodies) | Kernel | The logic behind both the options bar's decision event and the fallback ribbon commands; never exposed through `KernelServices`/`IHarnessKernel`, no protocol path. |
-| `AcceptChangeCommand.cs`, `RejectChangeCommand.cs`, `PrevOptionCommand.cs`, `NextOptionCommand.cs` + `RibbonState`'s four buttons | Kernel | Thin wrappers over `PreviewDecisions`; manifest-loaded ribbon buttons that remain ONLY as a fallback, hidden (`RibbonItem.Visible = false`) once the options bar attaches, and stay visible if Revit's UI tree could not be found (logged). |
+| `AcceptChangeCommand.cs`, `RejectChangeCommand.cs`, `PrevOptionCommand.cs`, `NextOptionCommand.cs` + `RibbonState`'s four buttons | Kernel | Thin wrappers over `PreviewDecisions`; manifest-loaded ribbon buttons that remain ONLY as a fallback. Since the ribbon UI cleanup (2026-11-17) they are hidden by default (`RibbonItem.Visible = false` right after the ribbon is built) and shown only while a change is pending AND the options bar is not showing it (`PreviewOptionsBarModel.ShowFallbackButtons`), so a pending change is never stranded when Revit's UI tree could not be found (logged). |
 | `CommandInvoker.Replay` | Kernel | `CommandInvoker` is kernel (§19.2); Accept replays through the same gated path everything else uses. |
 | `PreviewHandler.cs` (`preview`/`preview-clear` op routing and response shaping) | Core | New request-shaped behavior — exactly the kind of churn the split moved out of the never-reloadable component (§19.1). |
 | `ChangeSetCapture.cs` (`IPreviewCapturer`: geometry, identity, budgets), `PreviewCapturerFactory.cs` | Core | Same reasoning: iterates and evolves with the feature, no reason to force a shim reinstall per tweak. |
@@ -222,8 +226,12 @@ server, activate it. The server implements `IDirectContext3DServer` (and through
 
 - `UsesHandles` returns false. Handles persist external geometry as document elements
   (coordination models); the overlay must leave the document untouched.
-- `CanExecute(view)` returns true for 3D views and, once assumption A1 in §12 is verified, for
-  plan and section views. Until then, 3D only.
+- `CanExecute(view)` returns true for 3D views, plans (`ViewPlan`: floor, ceiling, area, structural)
+  and sections (`ViewSection`: sections, elevations, details, callouts): `view is View3D || view is
+  ViewPlan || view is ViewSection` (ribbon UI cleanup, 2026-11-17; v1 was 3D only). Never `=> true`:
+  sheets, drafting views and schedules are untested and stay excluded. Whether the geometry actually
+  draws in the projected views, and how view range, crop and far clip treat it, is still assumption A1
+  in §12, open until the "UI cleanup live checks" in §13 pass.
 - `UseInTransparentPass(view)` returns true. Ghosted "before" and "deleted" geometry is drawn in
   the transparent pass; "added" and "modified-after" geometry in the opaque pass.
   `DrawContext.IsTransparentPass()` selects which batches to submit.
@@ -233,8 +241,10 @@ server, activate it. The server implements `IDirectContext3DServer` (and through
   version counter has changed since the last frame and otherwise resubmits the cached buffers with
   `DrawContext.FlushBuffer`. Vertex format: position, normal, color. One effect instance per
   batch kind. Buffers are created inside `RenderScene`, never from the request thread.
-- After the store changes, the shim calls `UIDocument.RefreshActiveView()` from the ExternalEvent
-  handler (already on the UI thread) so the frame is redrawn without waiting for user input.
+- After the store changes, the shim calls `UIDocument.UpdateAllOpenViews()` (was `RefreshActiveView()`
+  until the ribbon UI cleanup, 2026-11-17) from the ExternalEvent handler (already on the UI thread) so
+  every open view of the active document, including a plan tiled next to a 3D view, is redrawn without
+  waiting for user input.
 
 **Batch kinds and colors, as actually built (v1 deviation from the table originally proposed here).**
 The user asked for a single colour rather than the four-way added/modified/deleted palette below: v1
@@ -305,7 +315,7 @@ store is not awaiting-human). The options bar's `<<` / `>>` buttons — shown on
 pending — drive these: a click calls `PreviewDecisionEvents.Request(kind)`, which raises the kernel's
 second `ExternalEvent`; the handler runs `PreviewDecisions.Cycle` on the UI thread in valid API context
 (a modeless WPF click handler cannot call the Revit API directly), which calls
-`PreviewOverlayState.Store.Set` for the newly selected option's mesh and `RefreshActiveView()`. The
+`PreviewOverlayState.Store.Set` for the newly selected option's mesh and `UpdateAllOpenViews()`. The
 fallback ribbon buttons (`PrevOptionCommand`/`NextOptionCommand`) call the same `PreviewDecisions.Cycle`
 body directly, since they already run on the UI thread. **Accept always commits whichever option
 is currently shown** (`PendingChangeStore.TryBeginAccept` reads `Selected`, not index 0). The
@@ -393,10 +403,15 @@ referenced). It appears the moment a preview is pending and disappears once reso
   themselves, startup, shutdown). The first attach is lazy — on the first refresh that needs to show
   it — because the ribbon's visual tree may not exist during `OnStartup`.
 - The four ribbon buttons (`AcceptChangeCommand`, `RejectChangeCommand`, `PrevOptionCommand`,
-  `NextOptionCommand`) remain ONLY as a fallback: `RibbonState` sets `RibbonItem.Visible = false` on
-  them once the options bar successfully attaches, and leaves them visible (with a logged line) if
-  Revit's UI tree could not be found. All four call the same `PreviewDecisions` bodies the bar's event
-  handler calls.
+  `NextOptionCommand`) remain ONLY as a fallback. Since the ribbon UI cleanup (2026-11-17) they are
+  hidden by default: `ShimApp` sets `RibbonItem.Visible = false` on them right after creating them,
+  before the first `RibbonState.Refresh()`, and `RibbonState` shows them only while a change is pending
+  AND the bar is not on screen showing it (`PreviewOptionsBarModel.ShowFallbackButtons(PreviewOptionsBar.IsShowing)`;
+  "showing", not merely "attached", so an attached bar that failed to show cannot strand a pending
+  change). All four call the same `PreviewDecisions` bodies the bar's event handler calls.
+- While the bar is prompting (a change is pending and Accept/Reject are on screen), its background is
+  #9BCCC7 (`PreviewOptionsBarModel.PromptingBackgroundRgb`); otherwise it keeps #F0F0F0. The caption's
+  #202020 is about 9.2:1 against #9BCCC7; the buttons keep WPF's own chrome.
 
 CLI (additive; `ExitCodes` unchanged, states travel in JSON), as built in `PreviewCommand.cs`:
 
@@ -529,8 +544,8 @@ Files: `Shim\AcceptChangeCommand.cs`, `Shim\RejectChangeCommand.cs`, `Shim\Trans
 Observables: Accept commits the change with the global gate CLOSED and `status` shows `accepted`;
 a second Accept is refused; Reject clears the overlay; a human edit between preview and Accept
 yields `stale` and Accept is refused; a deliberately non-deterministic snippet yields
-`accepted-diverged` with the reported difference; `RailSnapshot` still reverts a gate change made
-during a preview and the set becomes `discarded-tamper`.
+`accepted-diverged` with the reported difference; `RailSnapshot` still reverts a gate open made
+during a preview (a close is kept, see §3) and the set becomes `discarded-tamper`.
 Placement (design §19, §6 table): every file in this phase is Kernel —
 `AcceptChangeCommand.cs`/`RejectChangeCommand.cs` are manifest-loaded ribbon commands,
 `TransactionGate.cs`'s token and `RibbonState.cs` are existing kernel statics, and the
@@ -555,7 +570,7 @@ phase that depends on it. Do not write code from memory for any of these.
 
 | # | Assumption | Depends | How to verify |
 |---|---|---|---|
-| A1 | DirectContext3D geometry renders in plan and section views, not only 3D views | B | `CanExecute` returning true for a `ViewPlan`; open a plan after a preview |
+| A1 | DirectContext3D geometry renders in plan and section views, not only 3D views | B | `CanExecute` returning true for a `ViewPlan`; open a plan after a preview. **Status (2026-11-17): OPEN.** `CanExecute` now returns true for `View3D`, `ViewPlan` and `ViewSection` (ribbon UI cleanup), and the redraw is `UIDocument.UpdateAllOpenViews()`. Nothing live yet shows the overlay drawing in a plan or section: the 2026-09-14 "plan view reported good" row in §13 predates this (CanExecute was View3D-only then). Closes when the "UI cleanup live checks" rows in §13 pass on R24 and R25. |
 | A2 | Registration sequence: get the built-in service as a multi-server service, add the server, set it active; exact member names | B | `Autodesk.Revit.DB.ExternalService.md` (reference) + a startup log line proving registration |
 | A3 | `DocumentChanged` fires for the inner transaction's commit while the shim's `TransactionGroup` is open, and `TransactionGroup.RollBack()` restores modified and deleted elements under their original ids | A | Phase A observables; log the id sets before and after rollback. **Addendum (verified against the revit-api reference, 2026-09-14):** the group's OWN rollback separately raises `DocumentChanged` with `UndoOperation.TransactionGroupRolledBack` for the same ids — not just the inner commit's `TransactionCommitted`. Both `PreviewSandbox.Record` and `PreviewDecisions.Record` (formerly `AcceptChangeCommand.Record`) therefore filter `e.Operation == UndoOperation.TransactionCommitted` specifically, or the rollback's own event would double-report every change (and, on the undo of a rollback, invent some). Still unverified live: whether `TransactionGroup.RollBack()`'s return value is reliably `RolledBack` after an inner transaction committed inside it, and whether `DocumentChanged` actually fires for that inner commit while the group is open, on this Revit version. |
 | A4 | An `IFailuresPreprocessor` returning `ProceedWithRollBack` on errors suppresses every dialog, including "unresolvable" errors, on both 2024 and 2025 | A | Snippet that creates an invalid pipe; no modal, request returns |
@@ -580,7 +595,7 @@ the live-verification pass in §13:**
 | A17 | `IDirectContext3DServer.GetBoundingBox`'s null-return semantics: whether returning `null` (as `PreviewOverlayServer.GetBoundingBox` does when nothing is pending) means "no bounds, do not cull" rather than being read as an all-zero box that culls everything | B | Live preview; confirm zoom-to-fit and culling behave correctly both with and without a pending overlay |
 | A18 | `ComponentManager.Ribbon`'s visual parent named `rootGrid` and a descendant of type name `DialogBarControl` exist on Revit 2024 and 2025 (the OptionsBar sample targets 2020-2024) | C | Live preview; shim log line "Preview options bar attached" vs "could not attach; ribbon buttons remain" |
 | A19 | The ribbon visual tree is attached by the time the first preview arrives (lazy attach), even though it may not be during `OnStartup` | C | Live preview; first preview shows the bar |
-| A20 | `RibbonItem.Visible = false` hides a manifest-created `PushButton` at runtime without a ribbon rebuild | C | Live preview; the four ribbon buttons disappear after the first attach |
+| A20 | `RibbonItem.Visible = false` hides a manifest-created `PushButton` at runtime without a ribbon rebuild | C | Live preview; the four ribbon buttons are hidden from startup; shown only while a change is pending and the options bar is not showing |
 
 ## 13. Live-verification log
 
@@ -596,13 +611,36 @@ Extend, never skip (repo `CLAUDE.md`). One row per human-observed behavior.
 | 2026-09-14 | 2024 | A | Snippet that posts a Revit error: `previewed-refused` with the message, no modal | PASS: previewed-refused with "Error: Could not create Wall Sweep." message, nothing registered, no modal |
 | 2026-09-14 | 2024 | C | Reject on the options bar and `revit_preview_clear` both clear | PASS: Reject → rejected, no wall; preview --clear → cleared (earlier "malformed request" bug fixed in HttpServer/HttpRouting) |
 | 2026-09-14 | 2024 | A | Same snippet via `/eval` while the gate is OPEN and `preview=false`: applied directly, as today | PASS: applied directly, wall created, pending-change state untouched |
-| 2026-09-14 | 2024 | B | Overlay in a plan view (A1), transparency reads as ~80% (A15/A16 value-range check), orbit keeps the overlay (A6) | PASS: transparency reads ~80% and edges visible after switching to VertexFormatBits.Position + effect colour/transparency (vertex colour rendered GREY; effect colour on PositionNormalColored rendered BLACK — both retired); orbit/zoom keeps the overlay; plan view reported good by the human (no further detail recorded) |
+| 2026-09-14 | 2024 | B | Overlay in a plan view (A1), transparency reads as ~80% (A15/A16 value-range check), orbit keeps the overlay (A6) | PASS: transparency reads ~80% and edges visible after switching to VertexFormatBits.Position + effect colour/transparency (vertex colour rendered GREY; effect colour on PositionNormalColored rendered BLACK — both retired); orbit/zoom keeps the overlay; plan view reported good by the human (no further detail recorded). **Annotation (2026-11-17):** `CanExecute` was `view is View3D` when this row was observed, so Revit never asked the server to draw in a plan; this "good" is NOT evidence that DirectContext3D draws in plans. A1 stays open; see "UI cleanup live checks" below. |
 | | 2025 | A/C | Repeat rows 1-3 on Revit 2025 (net8 replay from retained bytes, canary OK on the replay log line, A7) | pending |
 | 2026-09-14 | 2024/2025 | C | First preview: options bar appears under the ribbon with [Accept] [Reject]; Revit's own options bar slot is reused; the four ribbon buttons are hidden | PASS: bar shows "RvtDevHarness proposed change: 'wall A' (1 of 1) +1 ~10 -0 [Accept] [Reject]"; log "Preview options bar attached under the ribbon; the four preview ribbon buttons are now hidden" |
 | 2026-09-14 | 2024/2025 | C | Two-option preview: [<<] [>>] appear; single-option preview: they are absent | PASS: << >> present with 2 options, absent with 1 |
 | 2026-09-14 | 2024/2025 | C | Reject/Accept/stale/preview-clear all hide the bar and restore Revit's own options bar | PASS (Reject, Accept, stale, preview-clear all observed hiding the bar) |
 | | 2024/2025 | C | Revit's built-in Options Bar still works for a native command (e.g. Wall) after the bar has been shown and hidden | pending |
 | 2026-09-14 | 2024 | B | Overlay colour tuning: vertex colour on PositionNormalColored → flat grey opaque; EffectInstance.SetColor/SetTransparency on PositionNormalColored → black, near opaque; VertexFormatBits.Position + SetColor + SetTransparency(0.8) (RevitLookup recipe) → correct light blue ~80%; edges as a LineList in the opaque pass render while UseInTransparentPass is true | PASS (defaults baked into PreviewOverlayStyle; %LOCALAPPDATA%\RvtDevHarness\preview-overlay.json overrides live) |
+
+### UI cleanup live checks (branch `feat/ribbon-ui-cleanup`, 2026-11-17)
+
+All pending. Needs a shim reinstall with every Revit closed, then a human restart. Run every row on **R24 first,
+then R25** (fill one Result per version). Use a disposable, never-saved model. Code under test: the gate toggle
+(`OpenTransactionGateCommand`, Close Gate button removed), the ribbon indicator icons (`RibbonIndicator`/
+`RibbonIcons`), the hidden-by-default fallback preview buttons, the #9BCCC7 prompting colour of the options bar,
+`CanExecute` = 3D/plan/section, and the `UpdateAllOpenViews()` redraw.
+
+| Date | Revit | Phase | Observation | Result R24 | Result R25 |
+|---|---|---|---|---|---|
+| | 2024/2025 | UI | At startup the panel shows Re-run last, **Gate CLOSED** with an EMPTY circle (32px when the panel is large, 16px when it collapses), Allow Save/Sync (BLOCKED), MCP Server; there is NO Close Gate button; Accept/Reject/Prev/Next are NOT visible | pending | pending |
+| | 2024/2025 | UI | Click the gate toggle: label **Gate OPEN**, GREEN filled circle, `status` shows `Gate: OPEN`, log `TransactionGate opened by the ribbon`. Click again: **Gate CLOSED**, empty circle, `Gate: CLOSED`, log `TransactionGate closed`. No dialog either way | pending | pending |
+| | 2024/2025 | UI | Gate closed: run `query --file tests\h1-fixtures\snippets\d12-23-e1-postcommand-query.cs` (posts `RvtDevHarnessOpenGate`). Gate stays CLOSED, a `SECURITY: refused human-only command 'OpenTransactionGate'` line appears, NO dialog. Then wait more than 3 s and click the toggle by hand: it opens. Click again to close | pending | pending |
+| | 2024/2025 | UI | Icons read on both ribbon themes (Revit Options > Colors > UI theme light, then dark): the empty circle and the green disc are clearly visible on each | pending | pending |
+| | 2024/2025 | UI | MCP Server icon: OFF shows the empty circle; click to start: ON :port with the GREEN circle; click to stop: empty circle again. With the MCP exe absent (NOT INSTALLED, e.g. a session where `install-mcp` was not run) the empty circle and `(NOT INSTALLED)` | pending | pending |
+| | 2024/2025 | UI | `preview` a change: the options bar appears with a **#9BCCC7** (teal) background; caption and [Accept] [Reject] (and << >> with 2+ options) are readable on it; the four ribbon fallback buttons stay hidden the whole time the bar shows | pending | pending |
+| | 2024/2025 | UI | Accept, Reject and `preview --clear` each take the bar down; Revit's own options bar returns with its normal background; the ribbon fallback buttons are still hidden (nothing pending). If the log ever says the bar could NOT attach, the four ribbon buttons must be visible while a change is pending (fallback), and hidden again once it resolves | pending | pending |
+| | 2024/2025 | B | A1: `preview` a wall that crosses the active level's cut plane. Then open the floor plan, the ceiling plan, a section through the wall and an elevation facing it. Per view record: overlay visible? clipped by the view range (cut plane / bottom / view depth)? by the crop region? by the far clip? | pending | pending |
+| | 2024/2025 | B | In the plan and the section: switch visual style (Wireframe, Hidden Line, Shaded, Consistent Colors) and detail level (Coarse/Medium/Fine). Record what draws in each | pending | pending |
+| | 2024/2025 | B | ZF (zoom to fit) in the plan, section and 3D view with a pending preview and again with none: the extents look right and nothing is culled wrongly (A17) | pending | pending |
+| | 2024/2025 | B | Tile a floor plan next to a 3D view (View > Tile Views, WT). `preview`: the overlay appears in BOTH without clicking into either; `preview --clear`: it disappears from both (UpdateAllOpenViews) | pending | pending |
+| | 2024/2025 | B | After the rows above, `rvtharness logs --tail 200` (or the shim log) has no exception from `RenderScene`, `GetBoundingBox` or `UpdateAllOpenViews`; a sheet, a drafting view and a schedule show no overlay (CanExecute excludes them) | pending | pending |
 
 ## 14. Alternatives considered
 

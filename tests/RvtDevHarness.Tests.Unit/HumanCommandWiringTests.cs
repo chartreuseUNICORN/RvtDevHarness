@@ -8,13 +8,15 @@ using NUnit.Framework;
 namespace RvtDevHarness.Tests.Unit
 {
     /// <summary>
-    /// Source pins for WP-1.10b: the three human-only privilege-raising commands (Open Gate, Allow Save/Sync,
-    /// Accept) consult <c>HumanCommandContext.TryAllow</c> and refuse with <c>Result.Cancelled</c>. The commands
-    /// are Revit-bound and cannot run in this project, so the pins read the shim sources (comments stripped, so
-    /// prose can neither satisfy nor break a pin) and check HOW the result is used, not only that the call
-    /// exists: the negated result gates the privileged call, sits before it, returns Cancelled on refusal, and
-    /// the privileged call appears exactly once. The commands that only LOWER privilege (or grant none) must
-    /// stay unguarded. Same approach as <see cref="HumanCommandContextTests"/>' stamp pins (WP-1.14 precedent).
+    /// Source pins for WP-1.10b: the three human-only privilege-raising commands (the gate toggle's open
+    /// direction, Allow Save/Sync's allow direction, Accept) consult <c>HumanCommandContext.TryAllow</c> and
+    /// refuse with <c>Result.Cancelled</c>. The commands are Revit-bound and cannot run in this project, so the
+    /// pins read the shim sources (comments stripped, so prose can neither satisfy nor break a pin) and check HOW
+    /// the result is used, not only that the call exists: the negated result gates the privileged call, sits
+    /// before it, returns Cancelled on refusal, and the privileged call appears exactly once. The commands and
+    /// directions that only LOWER privilege (or grant none) must stay unguarded - including the gate toggle's
+    /// close direction, which replaced the separate Close Gate command (ribbon UI cleanup).
+    /// Same approach as <see cref="HumanCommandContextTests"/>' stamp pins (WP-1.14 precedent).
     /// </summary>
     [TestFixture]
     public class HumanCommandWiringTests
@@ -67,6 +69,56 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Regex.Matches(code, @"Result\.Failed").Count, Is.EqualTo(0), "Failed would make Revit show its own error dialog");
             Assert.That(Regex.Matches(code, @"TaskDialog|MessageBox").Count, Is.EqualTo(0));
             Assert.That(code.LastIndexOf("return Result.Succeeded;", StringComparison.Ordinal), Is.GreaterThan(code.IndexOf("return Result.Cancelled;", StringComparison.Ordinal)));
+        }
+
+        // ---- Gate toggle (Open Gate and the former Close Gate in one command) ----
+
+        [Test]
+        public void GateToggle_GuardsTheOpenDirectionOnly()
+        {
+            var code = Code("OpenTransactionGateCommand.cs");
+
+            // The guard is the first statement inside `if (!TransactionGate.IsOpen)` and directly precedes the Open.
+            var sequence = @"if\s*\(\s*!\s*TransactionGate\.IsOpen\s*\)\s*\{\s*"
+                + GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", EmptyMessageRefusal)
+                + @"\s*TransactionGate\.Open\(\)\s*;";
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1), "!IsOpen -> guard (negated, return Cancelled) -> Open, in that order");
+            Assert.That(Regex.Matches(code, @"TransactionGate\.IsOpen\b").Count, Is.EqualTo(1), "the direction is read once");
+        }
+
+        [Test]
+        public void GateToggle_Close_StaysUnguarded()
+        {
+            var code = Code("OpenTransactionGateCommand.cs");
+
+            Assert.That(Regex.Matches(code, @"TransactionGate\.Close\(\)").Count, Is.EqualTo(1), "the close direction appears exactly once");
+            Assert.That(Regex.Matches(code, @"\}\s*else\s*\{\s*TransactionGate\.Close\(\);").Count, Is.EqualTo(1),
+                "the else branch is the close and nothing (no TryAllow) sits between else and Close");
+            Assert.That(code.IndexOf("TransactionGate.Close()", StringComparison.Ordinal),
+                Is.GreaterThan(code.IndexOf("TransactionGate.Open()", StringComparison.Ordinal)));
+
+            // The refresh follows the whole if/else, so both directions relabel the button and a refusal does not.
+            var refresh = Regex.Match(code, @"RibbonState\.Refresh\(\)");
+            Assert.That(refresh.Index, Is.GreaterThan(code.IndexOf("TransactionGate.Close()", StringComparison.Ordinal)));
+        }
+
+        [Test]
+        public void GateToggle_IsTheOnlyShimFileThatClosesTheGate_OutsideTheRail()
+        {
+            var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                var count = Regex.Matches(Code(file), @"\bTransactionGate\s*\.\s*Close\b").Count;
+                if (count > 0)
+                {
+                    callers[file] = count;
+                }
+            }
+
+            Assert.That(callers, Is.EqualTo(new SortedDictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["OpenTransactionGateCommand.cs"] = 1,
+            }), "the separate Close Gate command is gone; the rail closes through RestoreGateClosed, not this name");
         }
 
         // ---- Allow Save/Sync ----
@@ -182,11 +234,12 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void UnguardedCommands_NameNoHumanCommandContext()
         {
-            // Lower privilege only (Close Gate, Reject), no privilege (Prev/Next), or grant nothing a run does not
-            // (MCP toggle) - guarding them would only lock the human out.
+            // Lower privilege only (Reject), no privilege (Prev/Next), or grant nothing a run does not (MCP toggle)
+            // - guarding them would only lock the human out. The gate's close direction is now the else branch of
+            // the toggle (GateToggle_Close_StaysUnguarded).
             foreach (var file in new[]
             {
-                "CloseTransactionGateCommand.cs", "RejectChangeCommand.cs", "PrevOptionCommand.cs",
+                "RejectChangeCommand.cs", "PrevOptionCommand.cs",
                 "NextOptionCommand.cs", "ToggleMcpServerCommand.cs", "AcceptChangeCommand.cs",
             })
             {
@@ -265,13 +318,15 @@ namespace RvtDevHarness.Tests.Unit
             @"internal\s+static\s+Result\s+Accept\(\s*UIApplication\?\s+uiApp\s*,\s*string\s+origin\s*,\s*out\s+string\s+message\s*\)\s*\{\s*";
 
         [Test]
-        public void OpenGate_GuardIsTheFirstThingInTheMethod()
+        public void OpenGate_GuardIsTheFirstThingInTheMethod_ExceptTheIsOpenTest()
         {
             var code = Code("OpenTransactionGateCommand.cs");
-            var sequence = ExecuteEntry + @"try\s*\{\s*" + GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", EmptyMessageRefusal)
+            var sequence = ExecuteEntry + @"try\s*\{\s*if\s*\(\s*!\s*TransactionGate\.IsOpen\s*\)\s*\{\s*"
+                + GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", EmptyMessageRefusal)
                 + @"\s*TransactionGate\.Open\(\)\s*;";
 
-            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1), "Execute { try { guard -> Open: no statement runs before the guard");
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1),
+                "Execute { try { if (!IsOpen) { guard -> Open: nothing but the side-effect-free IsOpen read precedes the guard");
         }
 
         [Test]
@@ -312,7 +367,7 @@ namespace RvtDevHarness.Tests.Unit
         // Every IExternalCommand the shim ships. A new one must be added here (and so pass the pin below).
         private static readonly string[] ShimCommandFiles =
         {
-            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "CloseTransactionGateCommand.cs",
+            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs",
             "NextOptionCommand.cs", "OpenTransactionGateCommand.cs", "PrevOptionCommand.cs",
             "ReRunLastCommand.cs", "RejectChangeCommand.cs", "ToggleMcpServerCommand.cs",
         };
@@ -505,16 +560,17 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         // Every shim-wide caller of each raise primitive (comments blanked; each primitive's own declaration
-        // excluded). A new caller anywhere - including the epoch-free openers RestoreGateState and
-        // SaveSyncGuardState.Set - must be added here by a human-reviewed change. WP-1.10d: the patterns name the
+        // excluded). A new caller anywhere - including the rail's own restore primitives RestoreGateClosed (it can
+        // only close; it replaced the epoch-free opener RestoreGateState) and SaveSyncGuardState.Set - must be
+        // added here by a human-reviewed change. WP-1.10d: the patterns name the
         // MEMBER, not a call - no `\(` - and allow whitespace and line breaks around the dot, so a method group
         // (`Action a = TransactionGate.Open;`), `Open ();` and a broken-line call are all counted (audit Y4, Y7,
         // Y7b, Y10). The unqualified forms are covered by the owner-file pins and the `using static` pin below.
         [TestCase(@"\bTransactionGate\s*\.\s*Open\b", "OpenTransactionGateCommand.cs=1")]
         [TestCase(@"\bSaveSyncGuard\s*\.\s*Allow\b", "AllowSaveAndSyncCommand.cs=1")]
         [TestCase(@"(?<!void\s+)\bIssueReplayPermit\b", "PreviewDecisions.cs=1")]
-        [TestCase(@"(?<!void\s+)\bRestoreGateState\b", "RailSnapshot.cs=1")]
-        [TestCase(@"\bSaveSyncGuardState\s*\.\s*Set\b", "RailSnapshot.cs=1;SaveSyncGuard.cs=2")]
+        [TestCase(@"(?<!void\s+)\bRestoreGateClosed\b", "RailSnapshot.cs=3")]
+        [TestCase(@"\bSaveSyncGuardState\s*\.\s*Set\b", "RailSnapshot.cs=2;SaveSyncGuard.cs=2")]
         public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
         {
             var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);

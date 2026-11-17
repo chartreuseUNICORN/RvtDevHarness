@@ -5,23 +5,29 @@ using Autodesk.Revit.UI;
 namespace RvtDevHarness.Shim
 {
     /// <summary>
-    /// Holds the two state-bearing ribbon buttons created in <see cref="ShimApp"/> so the gate/guard
-    /// commands can relabel them after a human flips either switch. This is the ONLY feedback channel
-    /// the shim has for those toggles - the harness never opens a dialog (design: no TaskDialog /
-    /// MessageBox anywhere in the shim), so the button text is what tells the human the current state.
+    /// Holds the state-bearing ribbon buttons created in <see cref="ShimApp"/> so the gate/guard/MCP
+    /// commands can relabel them after a human flips a switch. This is the ONLY feedback channel the shim
+    /// has for those toggles - the harness never opens a dialog (design: no TaskDialog / MessageBox anywhere
+    /// in the shim), so the button text and icon are what tell the human the current state. The gate toggle
+    /// and the MCP Server button carry an indicator icon: an EMPTY circle when closed/off (and for the MCP
+    /// button's NOT INSTALLED and N/A states), a GREEN filled circle when open/running. The decision and the
+    /// colours are <see cref="RibbonIndicator"/> (Revit-free, unit-pinned); <see cref="RibbonIcons"/> draws them.
     ///
     /// For change preview the primary surface is NOT a button: <see cref="PreviewOptionsBar"/> — the WPF
     /// strip in the slot Revit's own Options Bar uses — carries Accept/Reject/cycle (change-preview design
-    /// §8). <see cref="Refresh"/> drives it, and the four preview PushButtons here are the FALLBACK: they
-    /// are hidden once the bar attaches and stay visible, labelled as before, when Revit's visual tree did
-    /// not match and the bar could not attach.
+    /// §8). <see cref="Refresh"/> drives it. The four preview PushButtons here are the FALLBACK and are
+    /// HIDDEN BY DEFAULT (from right after the ribbon is built, see <see cref="HideFallbackPreviewButtons"/>):
+    /// they are shown only while a change is pending AND the options bar is not on screen showing it
+    /// (<see cref="PreviewOptionsBarModel.ShowFallbackButtons"/>), so a pending change is never stranded.
     ///
     /// Purely cosmetic: nothing here participates in an authorization decision, and every member is
-    /// failure-tolerant, because a headless or partially built ribbon must never break the gate.
+    /// failure-tolerant, because a headless or partially built ribbon must never break the gate. Each
+    /// button group is refreshed under its own guard, so one failing Revit setter cannot leave another
+    /// group stale - in particular it cannot keep the fallback preview buttons hidden.
     /// </summary>
     public static class RibbonState
     {
-        /// <summary>The "Open Gate" button, or null when the ribbon could not be built.</summary>
+        /// <summary>The gate toggle button (id <c>RvtDevHarnessOpenGate</c>), or null when the ribbon could not be built.</summary>
         public static PushButton? GateButton { get; set; }
 
         /// <summary>The "Allow Save/Sync" button, or null when the ribbon could not be built.</summary>
@@ -46,70 +52,138 @@ namespace RvtDevHarness.Shim
         private const int MaxLabelChars = 12;
 
         /// <summary>
-        /// Re-labels the buttons to reflect <see cref="TransactionGate.IsOpen"/>,
+        /// Re-labels (and re-iconifies) the buttons to reflect <see cref="TransactionGate.IsOpen"/>,
         /// <see cref="SaveSyncGuard.Active"/>, <see cref="McpServerState"/>'s launcher status and the
         /// pending previewed change. Never throws.
         /// </summary>
         public static void Refresh()
         {
+            Guarded("gate button", RefreshGate);
+            Guarded("save/sync button", RefreshSaveGuard);
+            Guarded("MCP button", RefreshMcp);
+            Guarded("change-preview surfaces", RefreshPreview);
+        }
+
+        /// <summary>
+        /// Hides the four fallback change-preview buttons. Called by <see cref="ShimApp"/> right after the
+        /// buttons are created and before the first <see cref="Refresh"/>, so they are hidden by default
+        /// rather than visible until something decides otherwise. Never throws.
+        /// </summary>
+        internal static void HideFallbackPreviewButtons()
+        {
+            SetVisible(AcceptButton, false);
+            SetVisible(RejectButton, false);
+            SetVisible(PrevButton, false);
+            SetVisible(NextButton, false);
+        }
+
+        private static void RefreshGate()
+        {
+            var gate = GateButton;
+            if (gate == null)
+            {
+                return;
+            }
+
+            var isOpen = TransactionGate.IsOpen;
+            gate.ItemText = RibbonIndicator.GateLabel(isOpen);
+            SetIndicator(gate, RibbonIndicator.ForGate(isOpen));
+        }
+
+        private static void RefreshSaveGuard()
+        {
+            var guard = SaveGuardButton;
+            if (guard != null)
+            {
+                guard.ItemText = SaveSyncGuard.Active ? "Allow\nSave/Sync (BLOCKED)" : "Allow\nSave/Sync (ALLOWED)";
+            }
+        }
+
+        private static void RefreshMcp()
+        {
+            var mcp = McpButton;
+            if (mcp == null)
+            {
+                return;
+            }
+
+            // Read once: a null launcher (startup could not build one) is the N/A state.
+            var launcher = McpServerState.Launcher;
+            McpServerStatus? status = launcher?.Status;
+            var port = launcher?.Port ?? 0;
+
+            mcp.ItemText = RibbonIndicator.McpLabel(status, port);
+            SetIndicator(mcp, RibbonIndicator.ForMcp(status));
+        }
+
+        /// <summary>
+        /// The options bar is the PRIMARY change-preview surface; the four ribbon buttons are only the
+        /// fallback. Refresh the bar first, then label and show the buttons only when the model says a
+        /// change is pending and the bar is not showing it; otherwise hide them.
+        /// </summary>
+        private static void RefreshPreview()
+        {
+            var model = PreviewOptionsBarModel.From(PendingChangeState.Store);
+            PreviewOptionsBar.Refresh(model);
+
+            if (model.ShowFallbackButtons(PreviewOptionsBar.IsShowing))
+            {
+                Guarded("fallback preview button labels", RefreshPreviewButtons);
+                SetVisible(AcceptButton, true);
+                SetVisible(RejectButton, true);
+                SetVisible(PrevButton, true);
+                SetVisible(NextButton, true);
+            }
+            else
+            {
+                HideFallbackPreviewButtons();
+            }
+        }
+
+        private static void Guarded(string what, Action refresh)
+        {
             try
             {
-                var gate = GateButton;
-                if (gate != null)
-                {
-                    gate.ItemText = TransactionGate.IsOpen ? "Open\nGate (OPEN)" : "Open\nGate (CLOSED)";
-                }
-
-                var guard = SaveGuardButton;
-                if (guard != null)
-                {
-                    guard.ItemText = SaveSyncGuard.Active ? "Allow\nSave/Sync (BLOCKED)" : "Allow\nSave/Sync (ALLOWED)";
-                }
-
-                var mcp = McpButton;
-                if (mcp != null)
-                {
-                    mcp.ItemText = McpLabel();
-                }
-
-                // The options bar is the PRIMARY change-preview surface; the four ribbon buttons are only
-                // the fallback for a Revit whose visual tree the bar could not find. Refresh the bar first,
-                // then either hide the buttons (bar attached) or label them (bar not attached). Every button
-                // is guarded on its own: a Revit that refuses one Visible setter must not cost the rest.
-                var model = PreviewOptionsBarModel.From(PendingChangeState.Store);
-                PreviewOptionsBar.Refresh(model);
-
-                if (PreviewOptionsBar.IsAttached)
-                {
-                    HidePreviewButtons();
-                }
-                else
-                {
-                    RefreshPreviewButtons();
-                }
+                refresh();
             }
             catch (Exception ex)
             {
-                try { ShimLog.Error("RibbonState.Refresh failed; button labels may be stale.", ex); } catch { /* ignore */ }
+                try { ShimLog.Error("RibbonState.Refresh: the " + what + " refresh failed; it may be stale.", ex); } catch { /* ignore */ }
             }
         }
 
         /// <summary>
-        /// Hides the four change-preview buttons once <see cref="PreviewOptionsBar"/> has attached, so the
-        /// human has ONE decision surface rather than two that disagree. Each setter is guarded on its own —
-        /// <c>RibbonItem.Visible</c> is a Revit call and a single refusal must not leave the other three
-        /// visible. Purely cosmetic: the commands behind the buttons are unchanged and still refuse on their
-        /// own terms if something reaches them.
+        /// Puts the indicator icon on <paramref name="button"/>: 32x32 <c>LargeImage</c> and 16x16 <c>Image</c>.
+        /// An icon that could not be drawn (null) is skipped, so the button keeps whatever it had.
         /// </summary>
-        private static void HidePreviewButtons()
+        private static void SetIndicator(PushButton button, RibbonIndicatorState state)
         {
-            TryHide(AcceptButton);
-            TryHide(RejectButton);
-            TryHide(PrevButton);
-            TryHide(NextButton);
+            try
+            {
+                var large = RibbonIcons.Large(state);
+                if (large != null)
+                {
+                    button.LargeImage = large;
+                }
+
+                var small = RibbonIcons.Small(state);
+                if (small != null)
+                {
+                    button.Image = small;
+                }
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("RibbonState: setting a ribbon indicator icon failed; the label still carries the state.", ex); } catch { /* ignore */ }
+            }
         }
 
-        private static void TryHide(PushButton? button)
+        /// <summary>
+        /// Sets one fallback button's visibility. Each setter is guarded on its own — <c>RibbonItem.Visible</c>
+        /// is a Revit call and a single refusal must not cost the other three. Purely cosmetic: the commands
+        /// behind the buttons are unchanged and still refuse on their own terms if something reaches them.
+        /// </summary>
+        private static void SetVisible(PushButton? button, bool visible)
         {
             if (button == null)
             {
@@ -118,21 +192,30 @@ namespace RvtDevHarness.Shim
 
             try
             {
-                button.Visible = false;
+                button.Visible = visible;
             }
             catch (Exception ex)
             {
-                try { ShimLog.Error("RibbonState: hiding a fallback preview button failed; it stays visible.", ex); } catch { /* ignore */ }
+                try
+                {
+                    ShimLog.Error(
+                        visible
+                            ? "RibbonState: showing a fallback preview button failed; a pending change may have no ribbon decision surface."
+                            : "RibbonState: hiding a fallback preview button failed; it stays visible.",
+                        ex);
+                }
+                catch { /* ignore */ }
             }
         }
 
         /// <summary>
         /// Labels the four change-preview buttons from <see cref="PendingChangeState"/>. The FALLBACK path,
-        /// used only while <see cref="PreviewOptionsBar"/> has not attached. The shim opens no
-        /// dialogs, so this text is the whole of the human's feedback: how many options are pending, which
-        /// one the light-blue overlay is currently showing, and — via "(none)" — that a click would do
-        /// nothing. Revit gives no way to grey a PushButton out from here, so "(none)" stands in for
-        /// "disabled"; the commands themselves refuse and log rather than relying on the label.
+        /// used only while a change is pending and <see cref="PreviewOptionsBar"/> is not showing it. The shim
+        /// opens no dialogs, so this text is the whole of the human's feedback: how many options are pending,
+        /// which one the light-blue overlay is currently showing, and — via "(none)", for a transition between
+        /// the model read and this one — that a click would do nothing. Revit gives no way to grey a
+        /// PushButton out from here, so "(none)" stands in for "disabled"; the commands themselves refuse and
+        /// log rather than relying on the label.
         /// </summary>
         private static void RefreshPreviewButtons()
         {
@@ -201,29 +284,6 @@ namespace RvtDevHarness.Shim
             }
 
             return trimmed.Substring(0, MaxLabelChars - 1) + "…";
-        }
-
-        /// <summary>
-        /// The "MCP Server" button's caption for the current launcher state. A null launcher (startup
-        /// could not build one) reads N/A rather than pretending the server is merely off.
-        /// </summary>
-        private static string McpLabel()
-        {
-            var launcher = McpServerState.Launcher;
-            if (launcher == null)
-            {
-                return "MCP\nServer (N/A)";
-            }
-
-            switch (launcher.Status)
-            {
-                case McpServerStatus.NotInstalled:
-                    return "MCP\nServer (NOT INSTALLED)";
-                case McpServerStatus.Running:
-                    return "MCP\nServer (ON :" + launcher.Port.ToString(CultureInfo.InvariantCulture) + ")";
-                default:
-                    return "MCP\nServer (OFF)";
-            }
         }
     }
 }

@@ -289,7 +289,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(exit, Is.EqualTo(ExitCodes.GateClosed));
             var output = _out.ToString();
             Assert.That(output, Does.Contain("Error [gate-closed]: Transaction gate is closed."));
-            Assert.That(output, Does.Contain("Ask the human to click 'Open Gate' on the RvtDevHarness ribbon."));
+            Assert.That(output, Does.Contain("Ask the human to click the RvtDevHarness ribbon gate toggle (it reads 'Gate CLOSED'; one click opens it)."));
+            Assert.That(output, Does.Not.Contain("Open Gate"), "the ribbon has one gate toggle; no button is called 'Open Gate'");
         }
 
         [Test]

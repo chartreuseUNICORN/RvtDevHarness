@@ -124,8 +124,9 @@ namespace RvtDevHarness.Shim
                 // dispatched closure (how every run/query/eval now arrives) or CoreHost.Reload. Bracketing
                 // here means no producer can be added later that runs on the UI thread WITHOUT the
                 // gate/guard tamper check — and the inner CommandInvoker bracket stays. Nesting is not a
-                // no-op any more: the inner bracket restores the flags and records the epoch move it
-                // reported (RailSnapshot ack), so the outer bracket stays silent for that same move but still
+                // no-op any more: the inner bracket reverts a more-permissive change, keeps a less-permissive one,
+                // and records the epoch move and any kept change it reported (RailSnapshot acks), so the outer
+                // bracket stays silent for those same changes but still
                 // reports a tamper made outside the inner bracket. The outer also guarantees the caller gets
                 // an error response whenever any bracket inside this item reported a tamper, whatever the
                 // loaded core returned.

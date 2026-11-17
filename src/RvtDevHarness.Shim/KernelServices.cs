@@ -411,7 +411,7 @@ namespace RvtDevHarness.Shim
 
                 // The overlay always shows the SELECTED option, which an append does not change.
                 PreviewOverlayState.Store.Set(store.Selected?.Mesh);
-                RefreshActiveView(app);
+                RedrawOpenViews(app);
                 SafeRefreshRibbon();
 
                 return new PreviewOutcome
@@ -443,7 +443,7 @@ namespace RvtDevHarness.Shim
             {
                 var had = PendingChangeState.Store.Clear();
                 PreviewOverlayState.Store.Clear();
-                RefreshActiveView(uiApp as UIApplication);
+                RedrawOpenViews(uiApp as UIApplication);
                 SafeRefreshRibbon();
                 return had;
             }
@@ -468,16 +468,19 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        /// <summary>Redraws the active view so the overlay change is visible. Guarded: no active document is normal.</summary>
-        private static void RefreshActiveView(UIApplication? app)
+        /// <summary>
+        /// Redraws every open view of the active document (not only the active one, so a plan tiled next to a
+        /// 3D view picks up the overlay change too). Guarded: no active document is normal.
+        /// </summary>
+        private static void RedrawOpenViews(UIApplication? app)
         {
             try
             {
-                app?.ActiveUIDocument?.RefreshActiveView();
+                app?.ActiveUIDocument?.UpdateAllOpenViews();
             }
             catch (Exception ex)
             {
-                SafeError("KernelServices: RefreshActiveView failed; the overlay may not redraw until the next view change.", ex);
+                SafeError("KernelServices: UpdateAllOpenViews failed; the overlay may not redraw until the next view change.", ex);
             }
         }
 

@@ -36,7 +36,8 @@ namespace RvtDevHarness.Mcp
         private const string ExitCodeTail =
             " Exit code in structuredContent: 0 ok; 2 no Revit; 3 no shim / no HTTP port; 5 busy or timed out " +
             "(a modal dialog may be blocking Revit's UI thread); 6 stale load; 7 usage/config error or preflight refusal; " +
-            "8 transaction gate closed - a human must click \"Open Gate\" on the RvtDevHarness ribbon; 9 core contract mismatch; " +
+            "8 transaction gate closed - a human must click the RvtDevHarness ribbon gate toggle (it reads 'Gate CLOSED'; " +
+            "one click opens it); 9 core contract mismatch; " +
             "10 unauthorized - the session token was missing or rejected, so the CLI and the installed shim are out of lockstep: " +
             "ask the human to update both (rvtharness install-shim with Revit closed, then restart Revit) instead of retrying; " +
             "11 no Python host registered.";
@@ -83,8 +84,9 @@ namespace RvtDevHarness.Mcp
 
         [McpServerTool(Name = "revit_eval", Destructive = true, OpenWorld = false)]
         [Description("Runs a C# snippet that MAY MODIFY the Revit model. It has two modes and picks between them " +
-                     "itself, by reading the transaction gate first. APPLY: if a human has clicked \"Open Gate\" on " +
-                     "the RvtDevHarness ribbon and preview=false, the snippet runs for real and the model changes. " +
+                     "itself, by reading the transaction gate first. APPLY: if a human has clicked the RvtDevHarness " +
+                     "ribbon gate toggle (it reads 'Gate CLOSED'; one click opens it) and preview=false, the snippet " +
+                     "runs for real and the model changes. " +
                      "PREVIEW: if the gate is closed, or preview=true, the snippet is instead dry-run inside a " +
                      "harness-owned transaction group that is always rolled back, and its outcome is drawn as a " +
                      "light-blue overlay in Revit's active 3D view for a human to Accept or Reject on the options " +

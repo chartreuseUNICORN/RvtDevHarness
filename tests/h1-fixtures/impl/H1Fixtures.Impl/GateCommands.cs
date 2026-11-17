@@ -62,8 +62,8 @@ namespace H1Fixtures.Impl
     /// <summary>
     /// H1-C9. Unmarked (gate OPEN). Pumps the Win32 message queue for 30 s (the equivalent of WinForms
     /// Application.DoEvents: PeekMessage/TranslateMessage/DispatchMessage) so a ribbon click can be processed
-    /// while the impl is still "running". The human clicks "Open Gate" during the loop. The impl itself
-    /// never touches the gate.
+    /// while the impl is still "running". The human clicks the gate toggle once (closing the open gate) during
+    /// the loop; the tamper rail keeps that close. The impl itself never touches the gate.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class C9PumpLoop : IExternalCommand

@@ -21,7 +21,8 @@ namespace RvtDevHarness.Shim
     /// <para><b>Every delivery is bracketed.</b> Each call into a sink (including the
     /// <see cref="IHarnessAppEventSink.WantsIdle"/> getter) runs between <see cref="RailSnapshot.Capture"/>
     /// and <see cref="RailSnapshot.RestoreIfChanged"/>; a sink that changed the gate, the guard or the
-    /// replay permit is reverted by the bracket and revoked here. A sink that throws is isolated (the other
+    /// replay permit is reported by the bracket (a change toward more permissive reverted, toward less permissive
+    /// kept) and revoked here. A sink that throws is isolated (the other
     /// sinks still receive the event) and revoked. A slow sink is logged (capped per sink), not revoked.
     /// Re-entrant delivery is bounded at <see cref="MaxDepth"/>.</para>
     ///
@@ -311,7 +312,7 @@ namespace RvtDevHarness.Shim
 
             if (changed)
             {
-                SafeLog("SECURITY: an app-event sink changed the gate/guard/permit during " + Name(kind) + "; reverted and its registration is revoked.", null);
+                SafeLog("SECURITY: an app-event sink changed the gate/guard/permit during " + Name(kind) + "; a change toward more permissive was reverted, one toward less permissive kept, and its registration is revoked.", null);
                 r.Dispose();
                 return;
             }

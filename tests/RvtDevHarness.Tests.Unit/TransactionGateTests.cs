@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using RvtDevHarness.Shim;
@@ -197,21 +198,32 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void RestoreGateState_NeverChangesTheEpoch()
+        public void RestoreGateClosed_ClosesAnOpenGate_RevokesThePermit_AndNeverChangesTheEpoch()
+        {
+            TransactionGate.Open();
+            TransactionGate.IssueReplayPermit();
+            var e = TransactionGate.Epoch;
+
+            TransactionGate.RestoreGateClosed();
+
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "it goes through Close, which revokes the permit");
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(e));
+        }
+
+        [Test]
+        public void RestoreGateClosed_OnAClosedGate_StaysClosed()
         {
             var e = TransactionGate.Epoch;
 
-            TransactionGate.RestoreGateState(true);
-            Assert.That(TransactionGate.IsOpen, Is.True);
-            Assert.That(TransactionGate.Epoch, Is.EqualTo(e));
+            TransactionGate.RestoreGateClosed();
 
-            TransactionGate.RestoreGateState(false);
             Assert.That(TransactionGate.IsOpen, Is.False);
             Assert.That(TransactionGate.Epoch, Is.EqualTo(e));
         }
 
         [Test]
-        public void OpenIsNotPublic_AndRestoreGateStateIsNotPublic()
+        public void OpenIsNotPublic_AndTheRailRestoreIsNotPublic_AndTheEpochFreeOpenerIsGone()
         {
             var type = typeof(TransactionGate);
 
@@ -219,8 +231,16 @@ namespace RvtDevHarness.Tests.Unit
                 "Open must not be reachable by public-binding reflection");
             Assert.That(type.GetMethod("Open", BindingFlags.NonPublic | BindingFlags.Static), Is.Not.Null);
 
-            Assert.That(type.GetMethod("RestoreGateState", BindingFlags.Public | BindingFlags.Static), Is.Null);
-            Assert.That(type.GetMethod("RestoreGateState", BindingFlags.NonPublic | BindingFlags.Static), Is.Not.Null);
+            Assert.That(type.GetMethod("RestoreGateClosed", BindingFlags.Public | BindingFlags.Static), Is.Null);
+            Assert.That(type.GetMethod("RestoreGateClosed", BindingFlags.NonPublic | BindingFlags.Static), Is.Not.Null);
+
+            // The tamper rail never restores toward open, so the old epoch-free opener RestoreGateState(bool) is gone:
+            // no member of TransactionGate takes a bool and can set the flag without the epoch.
+            Assert.That(type.GetMethod("RestoreGateState", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static), Is.Null);
+            Assert.That(type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                    .Where(m => m.GetParameters().Any(p => p.ParameterType == typeof(bool)))
+                    .Select(m => m.Name),
+                Is.Empty);
         }
     }
 }

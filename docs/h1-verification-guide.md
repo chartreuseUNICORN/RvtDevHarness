@@ -87,7 +87,10 @@ Then the Revit 2025 repeat (section 6) and the wrap-up (section 7, includes H1-G
   File > New > Project from the default template, never saved. Never open a production model during H1.
 - **Gate.** Rows flagged **G** need the gate open. Only you open it: ribbon Add-Ins > RvtDevHarness >
   **Open Gate**. Click **Close Gate** as soon as the row is done. Before the next row, `rvtharness status` must
-  print `Gate: CLOSED`.
+  print `Gate: CLOSED`. Since the ribbon UI cleanup there is ONE gate toggle button (label `Gate CLOSED` with an
+  empty circle, or `Gate OPEN` with a green circle). In this guide, **Open Gate** means "click the toggle while it
+  reads `Gate CLOSED`" (guarded exactly as before: a run-posted click is refused) and **Close Gate** means "click
+  it while it reads `Gate OPEN`" (never refused). The button id is still `RvtDevHarnessOpenGate`.
 - **Save guard.** Rows flagged **S** need **Allow Save/Sync**. Click it again to re-arm as soon as the row is
   done; `rvtharness status` must print `Save/Sync guard: ON` before you continue. Do not save anything while it
   is lifted unless the row asks for it.
@@ -203,8 +206,9 @@ Revit startup).
 
 **0.8 Start Revit 2024** yourself, approve the add-in security dialog for RvtDevHarness, wait for the ribbon,
 and create the disposable model (File > New > Project, default template, do not save). The ribbon tab
-Add-Ins shows a panel RvtDevHarness with: Re-run last, Open Gate (CLOSED), Close Gate,
-Allow Save/Sync (BLOCKED), MCP Server (OFF).
+Add-Ins shows a panel RvtDevHarness with: Re-run last, Gate CLOSED (empty circle), Allow Save/Sync (BLOCKED),
+MCP Server (OFF, empty circle; NOT INSTALLED or N/A also show the empty circle). The four Accept/Reject/Prev/Next
+buttons are hidden: they appear only while a change is pending and the preview options bar is not showing it.
 
 **0.9 First smoke check.** Load the session (section 4) and run `status`.
 

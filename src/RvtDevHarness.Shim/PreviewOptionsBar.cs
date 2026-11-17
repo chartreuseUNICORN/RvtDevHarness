@@ -73,8 +73,20 @@ namespace RvtDevHarness.Shim
         private static int _attachAttempts;
         private static bool _gaveUp;
 
-        /// <summary>True once the strip has been injected into Revit's ribbon grid; the signal <see cref="RibbonState"/> uses to hide the fallback buttons.</summary>
+        // Written only on the WPF/UI thread (Show/Hide/Detach); volatile so RibbonState may read it from anywhere.
+        private static volatile bool _showing;
+
+        /// <summary>True once the strip has been injected into Revit's ribbon grid.</summary>
         internal static bool IsAttached => _presenter != null;
+
+        /// <summary>
+        /// True while the strip is attached AND actually on screen with its prompt: set at the end of
+        /// <see cref="Show"/>, cleared by <see cref="Hide"/> and <see cref="Detach"/>. This, not
+        /// <see cref="IsAttached"/>, is the signal <see cref="RibbonState"/> uses to keep the fallback ribbon
+        /// buttons hidden (<see cref="PreviewOptionsBarModel.ShowFallbackButtons"/>): an attached bar that
+        /// failed to show must not strand a pending change.
+        /// </summary>
+        internal static bool IsShowing => _showing;
 
         /// <summary>
         /// Brings the bar in line with <paramref name="model"/>: shows it (attaching lazily on the first
@@ -164,6 +176,7 @@ namespace RvtDevHarness.Shim
             }
             finally
             {
+                _showing = false;
                 _rootGrid = null;
                 _presenter = null;
                 _builtInPanel = null;
@@ -176,6 +189,12 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>
+        /// The Hide/Show decision is made FIRST and the background is applied LAST, in its own guard
+        /// (<see cref="ApplyBackground"/>): the colour is cosmetic, and a failure while setting it must never
+        /// stop the strip from appearing (or from going away), nor leave <see cref="IsShowing"/> disagreeing
+        /// with what the human sees.
+        /// </summary>
         private static void RefreshOnUiThread(PreviewOptionsBarModel model)
         {
             if (!model.Visible)
@@ -185,6 +204,7 @@ namespace RvtDevHarness.Shim
                     Hide();
                 }
 
+                ApplyBackground(model);
                 return;
             }
 
@@ -204,6 +224,30 @@ namespace RvtDevHarness.Shim
             if (_cycleSeparator != null) { _cycleSeparator.Visibility = cycle; }
 
             Show();
+            ApplyBackground(model);
+        }
+
+        /// <summary>
+        /// Paints the strip from <see cref="PreviewOptionsBarModel.BackgroundRgb"/> (#9BCCC7 while prompting,
+        /// #F0F0F0 otherwise). Never throws: a failure is logged and the strip keeps its previous colour.
+        /// </summary>
+        private static void ApplyBackground(PreviewOptionsBarModel model)
+        {
+            if (_content == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _content.Background = BackgroundFor(model);
+            }
+            catch (Exception ex)
+            {
+                PreviewRibbon.SafeError(
+                    "Preview options bar: setting the strip background failed; the strip keeps its previous colour and stays usable.",
+                    ex);
+            }
         }
 
         /// <summary>
@@ -300,8 +344,7 @@ namespace RvtDevHarness.Shim
                 _builtInPanelOriginalHeight = builtInOriginalHeight;
                 _content = content;
 
-                PreviewRibbon.SafeInfo(
-                    "Preview options bar attached under the ribbon; the four preview ribbon buttons are now hidden.");
+                PreviewRibbon.SafeInfo("Preview options bar attached under the ribbon.");
                 return true;
             }
             catch (Exception ex)
@@ -389,12 +432,12 @@ namespace RvtDevHarness.Shim
 
             presenter.Content = _content;
             presenter.Visibility = Visibility.Visible;
+            _showing = true;
 
             if (_builtInPanel != null)
             {
                 _builtInPanel.Height = 0d;
             }
-
         }
 
         private static void Hide()
@@ -405,6 +448,7 @@ namespace RvtDevHarness.Shim
                 return;
             }
 
+            _showing = false;
             presenter.Content = null;
             presenter.Visibility = Visibility.Collapsed;
 
@@ -412,13 +456,37 @@ namespace RvtDevHarness.Shim
             {
                 _builtInPanel.Height = _builtInPanelOriginalHeight;
             }
+        }
 
+        // Two frozen brushes, built lazily on first use (never in a static initializer: a throwing type
+        // initializer would cost every later call into this class, Detach included). The colour decision
+        // itself is PreviewOptionsBarModel.BackgroundRgb (Revit-free, unit-pinned); this only maps it to WPF.
+        // Only touched on the UI thread, inside the callers' try/catch.
+        private static SolidColorBrush? _promptingBrush;
+        private static SolidColorBrush? _idleBrush;
+
+        private static SolidColorBrush PromptingBrush => _promptingBrush ??= FrozenBrush(PreviewOptionsBarModel.PromptingBackgroundRgb);
+
+        private static SolidColorBrush IdleBrush => _idleBrush ??= FrozenBrush(PreviewOptionsBarModel.IdleBackgroundRgb);
+
+        private static SolidColorBrush BackgroundFor(PreviewOptionsBarModel model) =>
+            model.BackgroundRgb == PreviewOptionsBarModel.PromptingBackgroundRgb ? PromptingBrush : IdleBrush;
+
+        private static SolidColorBrush FrozenBrush(int rgb)
+        {
+            var brush = new SolidColorBrush(Color.FromRgb((byte)((rgb >> 16) & 0xFF), (byte)((rgb >> 8) & 0xFF), (byte)(rgb & 0xFF)));
+            brush.Freeze();
+            return brush;
         }
 
         /// <summary>
         /// Builds the strip in code (no XAML — the kernel ships as a bare assembly and a resource lookup is
         /// one more thing that can fail at load time). Background and foreground are set EXPLICITLY rather
-        /// than inherited, because Revit's dark theme would otherwise leave dark text on a dark ribbon.
+        /// than inherited, because Revit's dark theme would otherwise leave dark text on a dark ribbon. The
+        /// background starts idle (#F0F0F0) and every refresh sets it from
+        /// <see cref="PreviewOptionsBarModel.BackgroundRgb"/>: #9BCCC7 while the bar is prompting. The
+        /// caption's #202020 is about 9:1 against #9BCCC7 (about 15:1 against #F0F0F0), and the buttons keep
+        /// WPF's own chrome (their own light face and dark text), so they read the same on either.
         /// </summary>
         private static StackPanel BuildContent()
         {
@@ -426,7 +494,7 @@ namespace RvtDevHarness.Shim
             {
                 Orientation = Orientation.Horizontal,
                 Height = BarHeight,
-                Background = new SolidColorBrush(Color.FromRgb(0xF0, 0xF0, 0xF0)),
+                Background = IdleBrush,
             };
 
             _caption = new TextBlock

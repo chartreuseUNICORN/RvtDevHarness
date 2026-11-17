@@ -21,7 +21,8 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   (a DirectContext3D server registered once at startup), `PreviewStaleness` (session-long
   `DocumentChanged`/`DocumentClosing` subscription), and the four preview ribbon commands
   (`AcceptChangeCommand`, `RejectChangeCommand`, `PrevOptionCommand`, `NextOptionCommand`) alongside the
-  existing gate/guard ones — these four are now a fallback only, hidden once the options bar attaches.
+  existing gate/guard ones — these four are now a fallback only, hidden by default; shown only while a change is pending and the
+  options bar is not showing.
   Also kernel, for the same human-only-control-surface reason: `PreviewOptionsBar`/`PreviewOptionsBarModel`
   (the WPF strip injected into Revit's ribbon root grid in the slot Revit's own Options Bar uses; the
   model is Revit-free and link-compiled into the unit tests), `PreviewDecisions` (the shared Accept/
@@ -101,13 +102,13 @@ cycle, a core change needs `reload-core`.**
 ## Safety rails the harness enforces (do not weaken)
 
 - **Transaction gate** (`TransactionGate`, shim): closed at every Revit start. A hot-loaded type that
-  is not marked `[RvtDevHarness.HarnessQuery]` is refused (`gate-closed`, exit 8) until a human clicks
-  "Open Gate" on the RvtDevHarness ribbon. The decision is made on the loaded TYPE in
+  is not marked `[RvtDevHarness.HarnessQuery]` is refused (`gate-closed`, exit 8) until a human opens
+  it with the gate toggle ("Gate CLOSED"/"Gate OPEN") on the RvtDevHarness ribbon. The decision is made on the loaded TYPE in
   `CommandInvoker.Invoke`, never on the request's op string. There is no protocol path to open it.
   A marked (query) type running while the gate is closed executes inside a shim-owned transaction
   that is always rolled back (`QuerySandbox`), so the marker buys read access only; and the shim
-  snapshots gate + guard around every hot-loaded execution and reverts any change (`RailSnapshot`,
-  logged as SECURITY).
+  snapshots gate + guard around every hot-loaded execution and reverts any change toward more
+  permissive; keeps a change toward less permissive (`RailSnapshot`, logged as SECURITY).
 - **Save/Sync guard** (`SaveSyncGuard`, shim): cancels `DocumentSaving`, `DocumentSavingAs`,
   `DocumentSynchronizingWithCentral` by default; only the human ribbon button "Allow Save/Sync" lifts
   it for the session. The CLI's preflight (`SnippetPreflight`) refuses, before anything is built:

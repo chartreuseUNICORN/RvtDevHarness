@@ -65,23 +65,18 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// The tamper rail's ONLY way to put the gate back to the state a snapshot captured. Never changes
-        /// the epoch (the epoch is evidence of what happened and is never rewound). Restoring to closed goes
-        /// through <see cref="Close"/>, which also revokes any replay permit; restoring to open sets the flag
-        /// directly and deliberately does NOT call <see cref="Open"/>, so a restore is not counted as an open.
-        /// internal: not reachable from a protocol path.
+        /// The tamper rail's ONLY way to put the gate back, and it can only CLOSE it. The rail reverts a change
+        /// toward more permissive (closed to open) and keeps a change toward less permissive (open to closed,
+        /// for example the human's toggle click delivered by a message pump during a run), so it never has a
+        /// reason to open the gate. It replaced <c>RestoreGateState(bool)</c>, whose open branch set the flag
+        /// without the epoch; no epoch-free opener is left in the shim. Goes through <see cref="Close"/>, which also revokes any replay permit. Never changes the epoch
+        /// (the epoch is evidence of what happened and is never rewound). internal: not reachable from a
+        /// protocol path.
         /// </summary>
-        internal static void RestoreGateState(bool open)
+        internal static void RestoreGateClosed()
         {
-            if (open)
-            {
-                _isOpen = true;
-                SafeLog("TransactionGate: gate state RESTORED to open by the tamper rail.");
-            }
-            else
-            {
-                Close();
-            }
+            SafeLog("TransactionGate: gate RESTORED to closed by the tamper rail.");
+            Close();
         }
 
         // ---------------------------------------------------------------------------------------------

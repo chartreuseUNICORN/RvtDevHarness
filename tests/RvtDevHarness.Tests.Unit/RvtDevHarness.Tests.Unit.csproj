@@ -217,6 +217,13 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOptionsBarModel.cs">
       <Link>Linked\PreviewOptionsBarModel.cs</Link>
     </Compile>
+    <!-- And for the ribbon's state indicators: RibbonIcons.cs (WPF drawing) and RibbonState.cs (Revit
+         PushButtons) cannot be linked, but which icon (empty or green circle), which caption and which
+         colours the gate toggle and the MCP Server button show are decided in this Revit-free, WPF-free
+         helper and dogfooded from net8. It names McpServerStatus, already linked above. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\RibbonIndicator.cs">
+      <Link>Linked\RibbonIndicator.cs</Link>
+    </Compile>
   </ItemGroup>
 
 </Project>

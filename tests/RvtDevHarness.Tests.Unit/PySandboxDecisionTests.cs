@@ -92,6 +92,19 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Decide_GateClosedMidRun_KeptClosedByTheRail_Rollbacks()
+        {
+            // Ribbon UI cleanup: the tamper rail KEEPS a gate closed during the run (less permissive) and reports it.
+            // PySandbox reads the end state before the rail check, so the run arrives here as closed-at-end AND
+            // tampered; either alone forces a rollback, and the reason is the gate.
+            var input = new PyDecisionInput(keepRequested: true, gateOpenAtStart: true, gateOpenAtEnd: false,
+                                            epochAtStart: 5, epochAtEnd: 5, railsTampered: true, hostFailed: false);
+
+            Assert.That(PySandboxDecision.Decide(input), Is.EqualTo(PyVerdict.Rollback));
+            Assert.That(PySandboxDecision.Reason(input), Is.EqualTo("gate-closed-at-end"));
+        }
+
+        [Test]
         public void Decide_DefaultInput_AndDefaultVerdict_AreRollback()
         {
             Assert.That(PySandboxDecision.Decide(default(PyDecisionInput)), Is.EqualTo(PyVerdict.Rollback));

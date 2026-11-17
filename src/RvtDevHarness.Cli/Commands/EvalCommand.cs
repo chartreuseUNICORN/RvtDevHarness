@@ -6,7 +6,8 @@ namespace RvtDevHarness.Cli.Commands
     /// <c>rvtharness eval "&lt;statements&gt;" [--file P] [--using NS,...] [--transaction "name"] [--pid N]
     /// [--revit-version V] [--timeout S] [--port N] [--json]</c> — compiles a model-mutating snippet and
     /// sends it to the shim over HTTP. The generated type is NOT marked read-only, so the shim's transaction
-    /// gate must be open (a human clicks 'Open Gate' on the ribbon) or the run returns exit 8.
+    /// gate must be open (a human clicks the RvtDevHarness ribbon gate toggle; it reads 'Gate CLOSED' and one
+    /// click opens it) or the run returns exit 8.
     /// </summary>
     public sealed class EvalCommand : ICommand
     {

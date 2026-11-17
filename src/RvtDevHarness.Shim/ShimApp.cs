@@ -58,6 +58,19 @@ namespace RvtDevHarness.Shim
                 // with a silent logger. The shim is still usable (pipe + stamp) without logs.
             }
 
+            // The tamper rail refreshes the ribbon after every change it reports (reverted or kept), so the gate
+            // toggle never reads a state the rail just changed or kept. Registered here, on the Revit UI thread
+            // (the only thread the listener runs on) and before any bracket can run (the core autoload below
+            // brackets its Start). RibbonState.Refresh is null-tolerant until the ribbon is built and never throws.
+            try
+            {
+                RailSnapshot.SetRailsChangedListener(RibbonState.Refresh);
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("Failed to register the ribbon refresh for the tamper rail; the ribbon may be stale after a rail change.", ex); } catch { /* ignore */ }
+            }
+
             // Arm the save/sync guard FIRST, before the pipe server can accept a request and before any
             // hot-loaded code can run (design section 3). Its own try/catch so a guard failure cannot take
             // the rest of startup down - but the failure is logged loudly, because the session is then
@@ -840,9 +853,12 @@ namespace RvtDevHarness.Shim
                 var shimPath = Assembly.GetExecutingAssembly().Location;
 
                 AddButton(panel, shimPath, "RvtDevHarnessReRunLast", "Re-run\nlast", "RvtDevHarness.Shim.ReRunLastCommand");
+
+                // ONE gate toggle: a click opens a closed gate (human-only, guarded inside the command) and
+                // closes an open one (never refused). The id and class keep their historical "OpenGate" names:
+                // the E1 PostCommand probe and the unit pins address them.
                 RibbonState.GateButton = AddButton(
-                    panel, shimPath, "RvtDevHarnessOpenGate", "Open\nGate", "RvtDevHarness.Shim.OpenTransactionGateCommand");
-                AddButton(panel, shimPath, "RvtDevHarnessCloseGate", "Close\nGate", "RvtDevHarness.Shim.CloseTransactionGateCommand");
+                    panel, shimPath, "RvtDevHarnessOpenGate", RibbonIndicator.GateLabel(false), "RvtDevHarness.Shim.OpenTransactionGateCommand");
                 RibbonState.SaveGuardButton = AddButton(
                     panel, shimPath, "RvtDevHarnessAllowSaveSync", "Allow\nSave/Sync", "RvtDevHarness.Shim.AllowSaveAndSyncCommand");
                 RibbonState.McpButton = AddButton(
@@ -853,9 +869,10 @@ namespace RvtDevHarness.Shim
                 // permit, and it is reachable by a human click and nothing else.
                 //
                 // They are the FALLBACK surface, though, not the primary one: PreviewOptionsBar puts the
-                // same four decisions in the slot Revit's own Options Bar uses, and RibbonState hides these
-                // buttons the moment that bar attaches. They are still created here so a Revit whose visual
-                // tree the bar cannot find keeps a working decision surface.
+                // same four decisions in the slot Revit's own Options Bar uses. They are HIDDEN BY DEFAULT
+                // (right below, before the first Refresh decides anything) and RibbonState shows them only
+                // while a change is pending and the bar is not showing it, so a Revit whose visual tree the
+                // bar cannot find still keeps a working decision surface.
                 RibbonState.AcceptButton = AddButton(
                     panel, shimPath, "RvtDevHarnessAcceptChange", "Accept\nChange", "RvtDevHarness.Shim.AcceptChangeCommand");
                 RibbonState.RejectButton = AddButton(
@@ -864,12 +881,13 @@ namespace RvtDevHarness.Shim
                     panel, shimPath, "RvtDevHarnessPrevOption", "◀ Prev\nOption", "RvtDevHarness.Shim.PrevOptionCommand");
                 RibbonState.NextButton = AddButton(
                     panel, shimPath, "RvtDevHarnessNextOption", "Next ▶\nOption", "RvtDevHarness.Shim.NextOptionCommand");
+                RibbonState.HideFallbackPreviewButtons();
 
                 RibbonState.Refresh();
                 ShimLog.Info(
-                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Open Gate, Close Gate, Allow Save/Sync, MCP Server, " +
-                    "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK: " +
-                    "they are hidden once the preview options bar attaches under the ribbon.");
+                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Allow Save/Sync, MCP Server, " +
+                    "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK, " +
+                    "hidden by default: they show only while a change is pending and the preview options bar is not showing it.");
             }
             catch (Exception ex)
             {

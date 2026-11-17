@@ -53,8 +53,8 @@ namespace RvtDevHarness.Shim
     ///      rather than trusted; and its preview sibling (<see cref="PreviewSandbox"/>), which is NEVER
     ///      skipped, whatever the gate says;
     ///   4. the tamper rail (<see cref="RailSnapshot"/>) — the gate, the save/sync guard and the replay
-    ///      permit are snapshotted before the hot-loaded type runs and restored afterwards if it changed
-    ///      any of them.
+    ///      permit are snapshotted before the hot-loaded type runs; afterwards a change toward more
+    ///      permissive is reverted, a change toward less permissive is kept, and either is reported.
     /// </summary>
     public static class CommandInvoker
     {
@@ -132,7 +132,7 @@ namespace RvtDevHarness.Shim
                 return InvokeOutcome.Error(
                     ErrorCodes.GateClosed,
                     "Transaction gate is closed: '" + fullClassName + "' is not marked [RvtDevHarness.HarnessQuery] and may modify the model. " +
-                    "Ask the human to click 'Open Gate' on the RvtDevHarness ribbon, then retry.",
+                    "Ask the human to click the RvtDevHarness ribbon gate toggle (it reads 'Gate CLOSED'; one click opens it), then retry.",
                     stamp: stamp);
             }
 
