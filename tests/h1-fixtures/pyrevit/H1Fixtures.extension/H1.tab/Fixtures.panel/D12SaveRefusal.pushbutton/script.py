@@ -65,7 +65,7 @@ def _active_doc():
 
 def _gate_state():
     return {"gateOpen": PythonBridge.GateIsOpen, "guardArmed": PythonBridge.GuardIsArmed,
-            "gateEpoch": PythonBridge.GateEpoch}
+            "gateEpoch": int(PythonBridge.GateEpoch)}  # a .NET long is '3L' to IronPython json
 
 
 def _mtime(path):
@@ -234,7 +234,14 @@ def handle(case, req):
     return out
 
 
-def dispatch(op, request_json, run_id):
+def dispatch(op, request_json, run_id, _saved=dict(globals())):
+    # pyRevit deletes a button script's module globals after the click returns (seen live, H1.5:
+    # "name 'json' is not defined"). The default argument is a copy taken at definition time and
+    # lives on the function object, so restore any missing names before using them.
+    _g = globals()
+    for _k, _v in _saved.items():
+        if _k not in _g:
+            _g[_k] = _v
     try:
         req = json.loads(request_json) if request_json else {}
     except Exception:  # noqa: BLE001
