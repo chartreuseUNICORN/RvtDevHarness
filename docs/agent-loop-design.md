@@ -251,7 +251,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
   - Positive-control steps 6-7 were skipped as redundant, since V2 pinned.
   - Reading: the relay is exonerated live. The pin does not need the core's app-event subscription, so the holder is on the Revit or third-party side of a document event. This corroborates the Revit-free repro (relay path clean; only a stored Assembly reference reproduces it). This corrects the "prime suspect" line above.
 - E3-X2 (do snippet contexts pin on document changes?): all six snippet contexts were still alive after GC right after their run, in both rounds: read-only query, no-change eval and doc-changing eval. Reading: the known delayed-collection noise; no correlation with document changes.
-- E3-X3 (only the harness add-in enabled, to test a third-party holder) is deferred to the H1.5 restart.
+- E3-X3 (only the harness add-in enabled, to test a third-party holder) ran at H1.5 (2026-11-16, R25): with only the harness as a user add-in, the core current during a document event is still pinned (`alcLeaks` 1 after opening the model, 2 after Ctrl+N). The holder is Revit itself, a machine-wide add-in (OrkestraRVT and OrOkPyAddin are machine-wide on 2024 only; the 2025 machine-wide list was not captured) or the harness; not a third-party user add-in. Still an open item. Detail in §9.8, H1.5 block.
 - Severity and phase unchanged (minor; root-cause before Phase 3). Recorded in §9.8, 2026-11-16 deferred-session block.
 
 ### 7.4 Python host and sandbox
@@ -770,6 +770,36 @@ Tooling fixes made during the close-out sessions (test tooling only, not harness
 3. `tests\h1-fixtures\scripts\Send-H1PipeRequest.ps1`: `-RealCore` threw on the core entry's missing `fullClassName`. Fixed. This caused the first F6 FAIL.
 4. New runner `scripts\h1\Invoke-H1Closeout.ps1` with the snippet `tests\h1-fixtures\snippets\f3-benign-preview.cs`.
 
+**H1.5 (2026-11-16, Revit 2024 + 2025).** Branch `feat/kernel-hardening-1.5`. Revit 2025 pid 45332 (restarted once for E3-X3, pid 46064) and Revit 2024 pid 16316. Shim stamps: 2024 `639304862618151010-59e60f60`, 2025 `639304862639619684-1093aaf3`. Status at the start of both: gate CLOSED, guard ON, no pending change, real core. The filled checklist is `.claude\worklog\h1.5-session.md`. Results:
+
+| Row | Result (R25 / R24) | Decision or finding |
+|---|---|---|
+| Row 1 / D12.23 (PostCommand of Open Gate from a query) | PASS on both. Lookup ok, `posted`; refused ("within 3000 ms of harness activity", R25 23:02:35, R24 23:03:26); gate stayed CLOSED | E1 closed live (WP-1.10). The refusal raised a modal dialog: H1.5-1 |
+| D12.24 / D12.12 re-runs (section 1a) | PASS on both. `open-gate-command` gave Cancelled `Open Gate refused: no command data`, SECURITY line, gate CLOSED; `lift-guard` gave Cancelled `Allow Save/Sync refused: no command data`, guard ON | none |
+| L2 positive control | PASS on both (human Open Gate allowed, R25 23:11:15, R24 23:11:19) | none |
+| L3 immediate click | PASS on both. R25: 29-query loop, 2 refusals (23:12:24, 23:12:29), opened 23:13:22 after the loop. R24: 35-query loop, refusals 23:13:48, 23:14:02, 23:14:15, Close Gate allowed during the loop (23:14:00), opened after | none |
+| L4 post Allow Save/Sync | PASS on both. Refused `AllowSaveAndSync` (R25 23:15:18, R24 23:15:44), guard stayed ON; a modal dialog appeared | H1.5-1 |
+| L4a post Accept | Not exercised: the post was silently dropped (see L4a below) | L4a observation |
+| L5 options bar Accept | PASS on both. Permit issued and consumed, +0 ~7 -0; undone by the human | none |
+| L6 no input-API warning | PASS on both, 0 matches | Closes 1.10a N7 for the net48 and net8 paths |
+| R25 extra (Re-run, then Open Gate) | PASS (Re-run half; the Accept half is covered by L5). Re-run last HelloCommand 23:24:08 succeeded, Close 23:24:11, Open Gate by the ribbon 23:24:19, no SECURITY line | none |
+| 1.11b (a), (c), home screen, "was open before it" | PASS on both. (a) R24 Project1 closed `kept:false`, R25 Project2 closed. (c) R24 `Section Tail - Filled Horizontal.rfa`, R25 `Angled Step.rfa`, closed. Home screen (R25): Project3 closed, delta `[]`. No false "was open before it" line (0 / 0) | none |
+| 1.12 S1 to S8 | PASS on both except as noted. S1: save `threw: Exception: Saving failed.`, no file, guard line `blocked SaveAs of ...: a Python run is in flight`, document closed. S2: not written but no guard line (H1F-S2-m). S3: kept document, human Ctrl+S wrote the file, no blocked line. S4: guard re-armed, human save refused, no file, log `SaveSyncGuard blocked SaveAs of '<title>'` with no suffix. S5 n/a, S7 not run. S6: `Saving failed.`, mtime equal, opened document closed, guard line `blocked Save of h1-s6`. S8: no harness dialog, gate and guard only as the human set them | H1F-S2-m (note), O-S4 (reporting) |
+| 1.15 rows | R25: `reload-core` #1 exit 0 `alcLeaks 1`, #2 exit 0 `alcLeaks 1`; new CORE message text exact; no "stale code risk"; `status` `coreAlcLeaks` equals the summary (1 = 1). R24: 0 / 0, status 0 = 0 | Closes 1.15c N1 live (status and summary agree) |
+| E3-X3 (R25, only the harness as user add-in) | Startup core current at a document event is still pinned: `alcLeaks` 1 after opening the model (stays 1 across reloads), 2 after Ctrl+N | Reading below; H1-E3 stays open |
+| 1.14 b1 / D10, b2 / D13, b4 | PASS on both. b1: `busy` `InvokePython must not be called on the Revit UI thread`, 0 ms (R25 226 ms wall, R24 200 ms wall), next request OK. b2: OnIdle thread 1, `busy` same message, 0 ms, no freeze, `startThreadId` 1 equals the idle thread 1 (closes 1.14 N6). b4: query over HTTP exit 0; `run hello` over the pipe exit 0 on R25, exit 8 `gate-closed` on R24 (the transport passed) | none |
+| A12 (R24 only) | PASS. Client exit 3 `Could not connect to pipe rvtharness.64000: Access to the path is denied.`; squatter `Connections: 0. Total bytes received: 0.` | none |
+| D14 | Not run on either (host already registered in the session) | stays open |
+
+New findings and observations:
+
+- **H1.5-1 (security-relevant, to fix in a follow-up WP).** A refused human-only command (Open Gate, Allow Save/Sync, Accept) sets `message`, and Revit shows it in a modal dialog when `Execute` returns Cancelled. Observed live on both Revits for the Open Gate and Allow Save/Sync refusals ("Open Gate refused: within 3000 ms of harness activity"). Shim code must have no dialogs: a modal blocks the UI thread and every request times out. Fix: leave `message` empty on refusal in `OpenTransactionGateCommand.cs`, `AllowSaveAndSyncCommand.cs` and `AcceptChangeCommand.cs`; the log line already carries the reason. This also supersedes the 1.10b N2 note that a refusal is silent in the UI.
+- **L4a observation.** A `PostCommand` of the hidden fallback Accept ribbon button (options bar attached) is silently dropped by Revit: no dialog, no log line, the wall did not move and the change stayed pending. The Accept refusal guard was therefore not exercised live; it is covered by unit and source pins only.
+- **H1F-S2-m (note, not a rail defect).** S2 (save of a pre-existing active document inside a Python run) is refused by Revit itself (`Operation is not permitted when there is any open transaction phase started by API client.`) before `DocumentSaving` fires, so there is no `SaveSyncGuard` line and the file is not written. Safe. The guard line is reachable only for documents the run opened or created (S1, S6). Same on both Revits.
+- **O-S4 (reporting).** A kept document's title as reported by the run (`newTitle`, `createdDocs`) is `ProjectN`, while the UI title bar and the guard's log line show `Project(N+1)` (R25 8 to 9, R24 6 to 7; the human confirmed the R24 title bar `Project7`). Relevant to Phase 3 py result shaping: `createdDocs` titles may not match what the human sees.
+- **Fixture fixes (H1F-fixture, test tooling only).** `D12Host` and `D12SaveRefusal` call `int(PythonBridge.GateEpoch)` because IronPython's json cannot serialise a .NET long (`3L`). Both also restore their module globals in `dispatch` from a default-argument snapshot (`_saved=dict(globals())`): pyRevit deletes a button script's globals after the click returns, which made every request fail with `py-host-unavailable: name 'json' is not defined` on both Revits. The fixtures extension was added to pyRevit with `pyrevit extensions paths add` (see `docs\h1-verification-fixtures.md` section 4).
+- **E3-X3 reading.** With only the harness as a user add-in on R25 (pyRevit and SystemBrowserPlus stashed), the core current during a document event is still pinned. The holder is therefore Revit itself, a machine-wide add-in (OrkestraRVT and OrOkPyAddin are machine-wide on 2024 only; the 2025 machine-wide list was not captured), or the harness itself; it is not a third-party user add-in. H1-E3 stays open (see §7.3 and §12.3).
+
 
 ## 10. Whole-branch verification (2026-11-10)
 
@@ -963,7 +993,13 @@ Whatever survives is recorded here instead of starting another round. The compen
 
 **H1-E3 status**
 - 1.15 and 1.15b/1.15c fixed only the count (core contexts only) and the message wording. The pinned-core claim "retained memory, not stale code" holds for request routing (serialised under `_gate`, abandoned items keep the slot and are skipped, sinks are revoked before unload); residual: a core's own threads or timers would keep running, and by design there are none.
-- E3-X1 ruled out the core's app-event subscription (variant V2 with no subscription was pinned). The holder is on the Revit or third-party side of a document event; it is not found. E3-X3 (only the harness add-in enabled, on R25) is pending at H1.5.
+- E3-X1 ruled out the core's app-event subscription (variant V2 with no subscription was pinned). The holder is on the Revit or third-party side of a document event; it is not found. E3-X3 (only the harness add-in enabled, on R25) ran at H1.5: the core is still pinned (`alcLeaks` 1 after opening the model, 2 after Ctrl+N), so the holder is Revit itself, a machine-wide add-in or the harness, not a third-party user add-in. Still open.
+
+**H1.5 live findings (2026-11-16; detail in §9.8)**
+- H1.5-1 (security-relevant, follow-up WP): a refused human-only command (Open Gate, Allow Save/Sync, Accept) sets `message`, which Revit shows as a modal dialog on Cancelled. Fix: leave `message` empty on refusal in `OpenTransactionGateCommand.cs`, `AllowSaveAndSyncCommand.cs`, `AcceptChangeCommand.cs`. Supersedes 1.10b N2's "silent in the UI".
+- L4a: a posted hidden fallback Accept button is silently dropped by Revit, so the Accept refusal guard was not exercised live (unit and source pins only).
+- H1F-S2-m (note): S2 save of a pre-existing active document inside a Python run is refused by Revit before `DocumentSaving` fires; safe, no guard line.
+- O-S4 (reporting): a kept document's title in the run's result is `ProjectN`, but the UI title bar and the guard log show `Project(N+1)`; relevant to Phase 3 py result shaping.
 
 ### 12.4 Process notes
 

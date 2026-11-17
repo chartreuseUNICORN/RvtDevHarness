@@ -192,10 +192,15 @@ gate attack is H1-E9, and that runs inside the kernel's app-event bracket, which
 
 ## 4. pyRevit extension
 
-1. In pyRevit Settings, under "Custom Extension Directories", add `$fx\pyrevit`. That folder contains
-   `H1Fixtures.extension`. Then click Reload.
-   - Unverified: the exact settings wording, and whether a bundle without `bundle.yaml` or `icon.png`
-     loads.
+1. Register the folder from pwsh: `pyrevit extensions paths add <$fx\pyrevit>` (the folder that contains
+   `H1Fixtures.extension`), then click pyRevit Reload in Revit. Verified live 2026-11-16: the H1 tab appeared
+   in both Revit 2024 and Revit 2025. Removal is `pyrevit extensions paths forget <path>`. The H1 buttons need an
+   open document: pyRevit refuses them on the home screen.
+   - Host scripts must survive pyRevit deleting a button script's module globals after the click returns. The
+     D12Host and D12SaveRefusal `dispatch` functions restore them from a default-argument snapshot
+     (`_saved=dict(globals())`); without it every request fails with
+     `py-host-unavailable: name 'json' is not defined`. They must also `int()` .NET longs (for example
+     `int(PythonBridge.GateEpoch)`) before `json.dumps`, because IronPython's json cannot serialise `3L`.
    - Fallback: open each `script.py` in the pyRevit "Run Python script" / RevitPythonShell console and run
      it there.
 2. A tab **H1** appears with the panel **Fixtures** and these buttons (D12SaveRefusal is the only one that
