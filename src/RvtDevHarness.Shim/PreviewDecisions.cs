@@ -30,8 +30,11 @@ namespace RvtDevHarness.Shim
     /// accepting one change must not leave the session more permissive than the human left it.
     ///
     /// No dialogs, ever (a modal here would block the UI thread and time out every in-flight request): every
-    /// refusal is one INFO log line plus the <c>message</c> the caller surfaces (Revit's own status area for
-    /// a ribbon click, the log alone for an options-bar click).
+    /// refusal is one log line (SECURITY for a run-posted Accept, INFO otherwise; a failure is an ERROR line)
+    /// plus the <c>message</c> out parameter. That text never reaches Revit on a non-Succeeded result: Revit
+    /// shows a non-empty command <c>message</c> in a modal dialog on Cancelled/Failed (H1.5-1), so the ribbon
+    /// commands log it and hand Revit an empty one, and the options bar logs it too. Only a Succeeded
+    /// outcome's text is handed to Revit.
     ///
     /// The <c>origin</c> argument is LOG-ONLY ("ribbon" or "options-bar"). It is never a permission input and
     /// no rail decision is ever made from it — both surfaces are equally human, and both are equally refused

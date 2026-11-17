@@ -13,6 +13,10 @@ namespace RvtDevHarness.Shim
     /// is showing. No dialogs.
     ///
     /// The body lives in <see cref="PreviewDecisions.Cycle"/>, shared with the options bar.
+    ///
+    /// Revit shows a non-empty <c>message</c> in a modal dialog when Execute returns Cancelled or Failed
+    /// (H1.5-1), so every non-Succeeded return leaves <c>message</c> EMPTY; the outcome text goes to the shim
+    /// log only (one INFO line here, next to the one <see cref="PreviewDecisions.Cycle"/> writes).
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class PrevOptionCommand : IExternalCommand
@@ -22,13 +26,20 @@ namespace RvtDevHarness.Shim
             try
             {
                 var result = PreviewDecisions.Cycle(commandData?.Application, forward: false, origin: "ribbon", message: out var outcome);
+                if (result != Result.Succeeded)
+                {
+                    PreviewRibbon.SafeInfo("PrevOptionCommand: " + result + " (message withheld from Revit): " + outcome);
+                    message = string.Empty;
+                    return result;
+                }
+
                 message = outcome;
-                return result;
+                return Result.Succeeded;
             }
             catch (Exception ex)
             {
-                message = "Cycling options failed: " + ex.Message;
                 PreviewRibbon.SafeError("PrevOptionCommand: unexpected failure.", ex);
+                message = string.Empty;
                 return Result.Cancelled;
             }
         }

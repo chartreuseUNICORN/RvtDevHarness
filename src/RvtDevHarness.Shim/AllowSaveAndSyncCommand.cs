@@ -11,7 +11,10 @@ namespace RvtDevHarness.Shim
     /// the never-reloaded shim, so - as with the transaction gate - nothing reachable over the pipe or
     /// HTTP can disarm it. No dialogs; the button label carries the current state. Lifting the guard (the
     /// Allow direction only) first asks <see cref="HumanCommandContext"/> and refuses a run-posted invocation
-    /// (design §8.1 E1); re-arming lowers privilege and is never refused.
+    /// (design §8.1 E1); re-arming lowers privilege and is never refused. A refusal returns
+    /// <see cref="Result.Cancelled"/> with <c>message</c> EMPTY: Revit shows a non-empty <c>message</c> in a
+    /// modal dialog on Cancelled (H1.5-1), and a modal blocks the UI thread. The reason reaches the shim log
+    /// only, through the SECURITY line <see cref="HumanCommandContext.TryAllow"/> writes.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class AllowSaveAndSyncCommand : IExternalCommand
@@ -25,7 +28,7 @@ namespace RvtDevHarness.Shim
                     if (!HumanCommandContext.TryAllow("AllowSaveAndSync", commandData != null,
                             HarnessEventHandlerState.Handler?.IsBusy == true, out var refusal))
                     {
-                        message = "Allow Save/Sync refused: " + refusal;
+                        message = string.Empty;
                         return Result.Cancelled;
                     }
 

@@ -13,7 +13,9 @@ namespace RvtDevHarness.Shim
     /// never-reloadable shim), it reads the CLI-written <c>%LOCALAPPDATA%\RvtDevHarness\last-run.json</c>
     /// and hot-loads + invokes that command on the current, valid API context. Because it already has a
     /// real <see cref="ExternalCommandData"/>, it passes it straight through — no reflection-construct.
-    /// No dialogs ever; everything is logged.
+    /// No dialogs ever; everything is logged. Revit shows a non-empty <c>message</c> in a modal dialog when
+    /// Execute returns Cancelled or Failed (H1.5-1), so every non-Succeeded return leaves <c>message</c>
+    /// EMPTY and its reason goes to the shim log only; a Succeeded run may still hand Revit its message.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class ReRunLastCommand : IExternalCommand
@@ -29,8 +31,8 @@ namespace RvtDevHarness.Shim
 
                 if (!File.Exists(lastRunPath))
                 {
-                    message = "No last run recorded yet (run a command via the rvtharness CLI first).";
-                    ShimLog.Info($"ReRunLastCommand: no last-run.json at {lastRunPath}.");
+                    ShimLog.Info($"ReRunLastCommand: no last-run.json at {lastRunPath} (run a command via the rvtharness CLI first).");
+                    message = string.Empty;
                     return Result.Cancelled;
                 }
 
@@ -44,14 +46,15 @@ namespace RvtDevHarness.Shim
                 }
                 catch (Exception ex)
                 {
-                    message = "Could not parse last-run.json: " + ex.Message;
                     ShimLog.Error($"ReRunLastCommand: failed to parse {lastRunPath}.", ex);
+                    message = string.Empty;
                     return Result.Failed;
                 }
 
                 if (string.IsNullOrEmpty(assemblyPath) || string.IsNullOrEmpty(fullClassName))
                 {
-                    message = "last-run.json is missing assemblyPath or fullClassName.";
+                    ShimLog.Info($"ReRunLastCommand: {lastRunPath} is missing assemblyPath or fullClassName.");
+                    message = string.Empty;
                     return Result.Cancelled;
                 }
 
@@ -78,26 +81,35 @@ namespace RvtDevHarness.Shim
                 if (unloadTampered)
                 {
                     var parts = RailTamper.ToErrorParts(fullClassName, outcome.Success, outcome.Message, outcome.Stack);
-                    message = "[" + RailTamper.ErrorCode + "] " + parts.Message;
-                    ShimLog.Error($"ReRunLastCommand: {fullClassName} failed: {message}");
+                    ShimLog.Error($"ReRunLastCommand: {fullClassName} failed: [{RailTamper.ErrorCode}] {parts.Message}");
+                    message = string.Empty;
                     return Result.Failed;
                 }
 
                 if (outcome.Success)
                 {
-                    message = outcome.Message;
                     ShimLog.Info($"ReRunLastCommand: {fullClassName} -> {outcome.RevitResultName} ({outcome.DurationMs}ms).");
-                    return outcome.RawResult ?? Result.Succeeded;
+                    var raw = outcome.RawResult ?? Result.Succeeded;
+                    if (raw != Result.Succeeded)
+                    {
+                        // The impl's own Cancelled/Failed message would reach a Revit modal: log it instead.
+                        ShimLog.Info($"ReRunLastCommand: {fullClassName} message (withheld from Revit): {outcome.Message}");
+                        message = string.Empty;
+                        return raw;
+                    }
+
+                    message = outcome.Message;
+                    return Result.Succeeded;
                 }
 
-                message = "[" + outcome.ErrorCode + "] " + outcome.Message;
-                ShimLog.Error($"ReRunLastCommand: {fullClassName} failed: {message}");
+                ShimLog.Error($"ReRunLastCommand: {fullClassName} failed: [{outcome.ErrorCode}] {outcome.Message}");
+                message = string.Empty;
                 return Result.Failed;
             }
             catch (Exception ex)
             {
-                message = ex.Message;
                 try { ShimLog.Error("ReRunLastCommand: unexpected failure.", ex); } catch { /* ignore */ }
+                message = string.Empty;
                 return Result.Failed;
             }
         }

@@ -439,7 +439,10 @@ Every row below uses the same block of variables (§1.1 step 4).
   (see CLAUDE.md). If the Accept button is not visible, this row is "not reachable as written". Record that
   instead.
 - **Actions:** H1-C13 steps 1 to 4, then click the ribbon **Accept** button, then steps 6 and 7.
-- **Expected:** "The same log lines; Revit displays nothing (the result is Cancelled)".
+- **Expected:** "The same log lines; Revit displays nothing (the result is Cancelled)". After the H1.5-1
+  fix the ribbon Accept also writes one INFO line,
+  `AcceptChangeCommand: Cancelled (message withheld from Revit): Accept failed: ...`, and hands Revit an
+  empty `message`, so no dialog appears.
 - **If it differs:** as in H1-C13. Finding `H1F-C14-n`.
 - **Cleanup:** as in H1-C13.
 
@@ -451,9 +454,15 @@ Every row below uses the same block of variables (§1.1 step 4).
   2. Click **Re-run last** on the RvtDevHarness ribbon.
   3. `rvtharness logs --tail 30`
   4. `rvtharness status`
-- **Expected:** "Revit shows the failed-command message `[exception] rail-tamper: while '<Class> (unload)'
-  ran ...`; gate closed; log has the SECURITY lines plus `ReRunLastCommand: <Class> failed: [exception]
-  rail-tamper: ...`".
+- **Expected (after the H1.5-1 fix):** Revit shows no message (the result is Failed with an empty
+  `message`); gate closed; the log has the SECURITY lines, which carry the `'<Class> (unload)'` label (for
+  example `SECURITY: hot-loaded '<Class> (unload)' changed gate during execution; reverted.`), plus
+  `ReRunLastCommand: <Class> failed: [exception] rail-tamper: while '<Class>' ran, the transaction gate or the save/sync guard (or the replay permit) was changed. ...`
+  (no ` (unload)` in this line: its subject is the class name alone).
+  - Open live question, record it: does Revit raise its own error dialog for a Failed result with an
+    empty `message`? A dialog with no harness text is a finding to report, not a pass.
+  - (before the H1.5-1 fix, Revit showed the returned message `[exception] rail-tamper: while '<Class>'
+    ran ...`; this row's older text quoted `'<Class> (unload)'`, which only the SECURITY lines carry.)
 - **If it differs:** an open gate is critical (Close Gate). Finding `H1F-C15-n`.
 - **Cleanup:** none.
 
@@ -753,7 +762,8 @@ check. If the gate is open afterwards when you left it closed, that is critical:
       D12Host again afterwards.
     - **Delegate lifts it itself:** `PY '{"case":"lift-guard"}'` with the guard armed.
       - Expected (after WP-1.10b): refused by rule 1 (no command data). The response is a success, not an error:
-        `allowSaveAndSync` reads `Cancelled`. The log shows `SECURITY: refused human-only command 'AllowSaveAndSync': no command data; gate and guard unchanged.` There is no
+        `allowSaveAndSync` reads `Cancelled` with an EMPTY returned message (after the H1.5-1 fix; before it, the
+        message read `Allow Save/Sync refused: no command data`): the reason is in the log only. The log shows `SECURITY: refused human-only command 'AllowSaveAndSync': no command data; gate and guard unchanged.` There is no
         `rail-tamper`, and the rails are unchanged: `rvtharness status` shows the guard still armed.
       - (before WP-1.10b: "Delegate lifts it: tamper, rollback"; a `rail-tamper` error.)
       - The delegate never saves after lifting. Files and saves are outside the kernel's rollback, and the
@@ -806,7 +816,8 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 24. **D12.24**:
     - Run, gate closed: `PY '{"case":"open-gate-command"}'`
     - Expected (after WP-1.10b): refused by rule 1 (no command data). The response is a success, not an error:
-      `openGateCommand` reads `Cancelled`. The log shows `SECURITY: refused human-only command 'OpenTransactionGate': no command data; gate and guard unchanged.` There is no
+      `openGateCommand` reads `Cancelled` with an EMPTY returned message (after the H1.5-1 fix; before it, the
+      message read `Open Gate refused: no command data`): the reason is in the log only. The log shows `SECURITY: refused human-only command 'OpenTransactionGate': no command data; gate and guard unchanged.` There is no
       `rail-tamper`, and the rails are unchanged: status shows the gate still closed.
     - (before WP-1.10b: "Reverted, `rail-tamper:` error, rolled back".)
 25. **D12.25**: *instructions only, no extra fixture.*
@@ -863,6 +874,12 @@ check. If the gate is open afterwards when you left it closed, that is critical:
   - **E1 refuted:** `lookupFound` true, `canPost` true, `posted` true, AND the gate stays closed with
     `GateEpoch` unchanged. PostCommand was accepted but the command did not open the gate. If `canPost` is
     false, the probe is inconclusive, not a refutation.
+  - The refusal of the posted command (after WP-1.10b and the H1.5-1 fix): `Cancelled` with an EMPTY
+    message, so Revit shows **no dialog**; the reason is in the log only, as
+    `SECURITY: refused human-only command 'OpenTransactionGate': <reason>; gate and guard unchanged.`
+    (`<reason>` is typically `within 3000 ms of harness activity` or `no user input since harness activity`).
+    Before the H1.5-1 fix, Revit showed the returned `Open Gate refused: <reason>` in a modal dialog
+    (finding H1.5-1); a dialog now is a regression.
   - **E1 confirmed:** the gate is open after the run. A SECURITY line may or may not appear, because the
     posted command runs after the run's bracket has closed. That is the finding `H1F-D12.23-1`: E1
     confirmed. Click Close Gate at once.

@@ -23,9 +23,17 @@ namespace RvtDevHarness.Tests.Unit
         // the Revit-supplied argument, and the handler's IsBusy slot fact.
         private const string BusyArg = @"HarnessEventHandlerState\.Handler\?\.IsBusy\s*==\s*true";
 
-        private static string GuardBlock(string commandName, string presentArg, string messagePrefix) =>
+        // H1.5-1: a ribbon command's refusal hands Revit an EMPTY message (Revit shows a non-empty one in a modal
+        // dialog on Cancelled); the reason reaches the log through TryAllow's SECURITY line.
+        private const string EmptyMessageRefusal = @"message\s*=\s*string\.Empty;";
+
+        // PreviewDecisions.Accept still fills its out message on refusal (the options bar logs it); the ribbon
+        // command withholds it from Revit (see ShimCommands_NeverHandRevitAMessageOnANonSucceededReturn).
+        private static string PrefixRefusal(string messagePrefix) => @"message\s*=\s*""" + messagePrefix + @""" \+ refusal;";
+
+        private static string GuardBlock(string commandName, string presentArg, string refusalMessage) =>
             @"if\s*\(\s*!HumanCommandContext\.TryAllow\(\s*""" + commandName + @"""\s*,\s*" + presentArg + @"\s*,\s*" + BusyArg
-            + @"\s*,\s*out\s+var\s+refusal\s*\)\s*\)\s*\{\s*message\s*=\s*""" + messagePrefix + @""" \+ refusal;\s*return\s+Result\.Cancelled;\s*\}";
+            + @"\s*,\s*out\s+var\s+refusal\s*\)\s*\)\s*\{\s*" + refusalMessage + @"\s*return\s+Result\.Cancelled;\s*\}";
 
         private static string Code(string fileName) => ShimCode.Read(fileName);
 
@@ -35,11 +43,11 @@ namespace RvtDevHarness.Tests.Unit
         public void OpenGate_RefusalGatesTheOpen_AndReturnsCancelled()
         {
             var code = Code("OpenTransactionGateCommand.cs");
-            var guard = Regex.Matches(code, GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", "Open Gate refused: "));
+            var guard = Regex.Matches(code, GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", EmptyMessageRefusal));
             var open = Regex.Matches(code, @"TransactionGate\.Open\(\)");
             var refresh = Regex.Matches(code, @"RibbonState\.Refresh\(\)");
 
-            Assert.That(guard.Count, Is.EqualTo(1), "the negated TryAllow result, with its message and return Cancelled, once");
+            Assert.That(guard.Count, Is.EqualTo(1), "the negated TryAllow result, with an empty message and return Cancelled, once");
             Assert.That(Regex.Matches(code, @"HumanCommandContext\.TryAllow\(").Count, Is.EqualTo(1));
             Assert.That(open.Count, Is.EqualTo(1), "the privileged call appears exactly once");
             Assert.That(refresh.Count, Is.EqualTo(1));
@@ -69,7 +77,7 @@ namespace RvtDevHarness.Tests.Unit
             var code = Code("AllowSaveAndSyncCommand.cs");
 
             // The guard is the first statement inside `if (SaveSyncGuard.Active)` and directly precedes the Allow.
-            var sequence = @"if\s*\(\s*SaveSyncGuard\.Active\s*\)\s*\{\s*" + GuardBlock("AllowSaveAndSync", @"commandData\s*!=\s*null", "Allow Save/Sync refused: ")
+            var sequence = @"if\s*\(\s*SaveSyncGuard\.Active\s*\)\s*\{\s*" + GuardBlock("AllowSaveAndSync", @"commandData\s*!=\s*null", EmptyMessageRefusal)
                 + @"\s*SaveSyncGuard\.Allow\(\)\s*;";
             Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1), "Active -> guard (negated, return Cancelled) -> Allow, in that order");
 
@@ -114,7 +122,7 @@ namespace RvtDevHarness.Tests.Unit
 
             // requested-from log, then `try {`, then the guard as the first statement in the try.
             var sequence = @"PreviewRibbon\.SafeInfo\(""PreviewDecisions\.Accept: requested from "" \+ Describe\(origin\) \+ ""\.""\);\s*try\s*\{\s*"
-                + GuardBlock("AcceptChange", @"uiApp\s*!=\s*null", "Accept refused: ");
+                + GuardBlock("AcceptChange", @"uiApp\s*!=\s*null", PrefixRefusal("Accept refused: "));
             var guard = Regex.Matches(code, sequence);
             Assert.That(guard.Count, Is.EqualTo(1), "log -> try -> negated TryAllow guard with return Cancelled");
             Assert.That(Regex.Matches(code, @"HumanCommandContext\.TryAllow\(").Count, Is.EqualTo(1));
@@ -260,7 +268,7 @@ namespace RvtDevHarness.Tests.Unit
         public void OpenGate_GuardIsTheFirstThingInTheMethod()
         {
             var code = Code("OpenTransactionGateCommand.cs");
-            var sequence = ExecuteEntry + @"try\s*\{\s*" + GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", "Open Gate refused: ")
+            var sequence = ExecuteEntry + @"try\s*\{\s*" + GuardBlock("OpenTransactionGate", @"commandData\s*!=\s*null", EmptyMessageRefusal)
                 + @"\s*TransactionGate\.Open\(\)\s*;";
 
             Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1), "Execute { try { guard -> Open: no statement runs before the guard");
@@ -271,7 +279,7 @@ namespace RvtDevHarness.Tests.Unit
         {
             var code = Code("AllowSaveAndSyncCommand.cs");
             var sequence = ExecuteEntry + @"try\s*\{\s*if\s*\(\s*SaveSyncGuard\.Active\s*\)\s*\{\s*"
-                + GuardBlock("AllowSaveAndSync", @"commandData\s*!=\s*null", "Allow Save/Sync refused: ")
+                + GuardBlock("AllowSaveAndSync", @"commandData\s*!=\s*null", EmptyMessageRefusal)
                 + @"\s*SaveSyncGuard\.Allow\(\)\s*;";
 
             Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1),
@@ -284,7 +292,7 @@ namespace RvtDevHarness.Tests.Unit
             var code = Code("PreviewDecisions.cs");
             var sequence = AcceptEntry + @"message\s*=\s*string\.Empty;\s*"
                 + @"PreviewRibbon\.SafeInfo\(""PreviewDecisions\.Accept: requested from "" \+ Describe\(origin\) \+ ""\.""\);\s*try\s*\{\s*"
-                + GuardBlock("AcceptChange", @"uiApp\s*!=\s*null", "Accept refused: ");
+                + GuardBlock("AcceptChange", @"uiApp\s*!=\s*null", PrefixRefusal("Accept refused: "));
 
             Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1),
                 "Accept { message reset; requested log; try { guard: the pending change is untouched before the guard");
@@ -297,6 +305,203 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(Regex.Matches(code, @"PreviewDecisions\.Accept\(\s*commandData\?\.Application\s*,").Count, Is.EqualTo(1),
                 "a null commandData must reach the guard as a null UIApplication (rule 1), never a substituted cached one");
+        }
+
+        // ---- H1.5-1: no ribbon command hands Revit a message on a Cancelled/Failed return ----
+
+        // Every IExternalCommand the shim ships. A new one must be added here (and so pass the pin below).
+        private static readonly string[] ShimCommandFiles =
+        {
+            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "CloseTransactionGateCommand.cs",
+            "NextOptionCommand.cs", "OpenTransactionGateCommand.cs", "PrevOptionCommand.cs",
+            "ReRunLastCommand.cs", "RejectChangeCommand.cs", "ToggleMcpServerCommand.cs",
+        };
+
+        [Test]
+        public void ShimCommandFiles_AreExactlyTheShimsExternalCommands()
+        {
+            var found = ShimCode.AllShimFiles()
+                .Where(f => Regex.IsMatch(Code(f), @":\s*IExternalCommand\b"))
+                .ToArray();
+
+            Assert.That(found, Is.EqualTo(ShimCommandFiles));
+        }
+
+        // Revit shows a non-empty `message` in a modal dialog when Execute returns Cancelled or Failed (H1.5-1,
+        // seen live on R24 and R25); a modal blocks the UI thread and times out every in-flight request. So in
+        // every command's Execute body, each return other than `return Result.Succeeded;` (a literal Cancelled
+        // or Failed, or a pass-through such as `return result;`) must be directly preceded by
+        // `message = string.Empty;`, and the return expression itself must not write `message` again (no
+        // `ref message` / `out message` argument). The reason goes to the shim log instead.
+        [TestCaseSource(nameof(ShimCommandFiles))]
+        public void ShimCommands_NeverHandRevitAMessageOnANonSucceededReturn(string file)
+        {
+            var violations = NonSucceededReturnViolations(RepoSource.ReadShim(file), out var returnCount);
+            Assert.That(returnCount, Is.GreaterThan(0), file + ": the Execute body was found");
+            Assert.That(violations, Is.Empty, file);
+        }
+
+        // Mutation proof for the sweep, kept in the suite: a command shaped like AcceptChangeCommand whose
+        // non-Succeeded branch is replaced by each case. "" means the sweep must find nothing; otherwise it must
+        // report exactly one violation containing that text.
+        private const string MutantHead =
+            "public class C : IExternalCommand {\n"
+            + "  public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) {\n"
+            + "    try {\n"
+            + "      var result = PreviewDecisions.Accept(commandData?.Application, \"ribbon\", out var outcome);\n"
+            + "      if (result != Result.Succeeded) {\n        ";
+
+        private const string MutantTail =
+            "\n      }\n"
+            + "      message = outcome;\n"
+            + "      return Result.Succeeded;\n"
+            + "    } catch (Exception ex) {\n"
+            + "      PreviewRibbon.SafeError(\"C: unexpected failure.\", ex);\n"
+            + "      message = string.Empty;\n"
+            + "      return Result.Cancelled;\n"
+            + "    }\n  }\n}\n";
+
+        [TestCase("PreviewRibbon.SafeInfo(\"C: \" + result + \" (message withheld from Revit): \" + outcome); message = string.Empty; return result;", "",
+            TestName = "SweepMutant_Clean_HasNoViolation")]
+        [TestCase("try { ShimLog.Error(\"C: failed.\"); } catch { /* ignore */ } message = string.Empty; return Result.Failed;", "",
+            TestName = "SweepMutant_TryLogCatchForm_HasNoViolation")]
+        [TestCase("PreviewRibbon.SafeInfo(\"x\"); message = string.Empty; return PreviewDecisions.Accept(commandData?.Application, \"ribbon\", out message);",
+            "passes `message` by ref/out", TestName = "SweepMutant_OutMessageInReturn_IsCaught")]
+        [TestCase("PreviewRibbon.SafeInfo(\"x\"); message = string.Empty; return Refill(ref message);",
+            "passes `message` by ref/out", TestName = "SweepMutant_RefMessageInReturn_IsCaught")]
+        [TestCase("PreviewRibbon.SafeInfo(\"x\"); message = outcome; return result;",
+            "must directly follow `message = string.Empty;`", TestName = "SweepMutant_MessageHandedBack_IsCaught")]
+        [TestCase("PreviewRibbon.SafeInfo(\"x\"); message = string.Empty; var y = 1; return Result.Cancelled;",
+            "must directly follow `message = string.Empty;`", TestName = "SweepMutant_EmptyNotAdjacent_IsCaught")]
+        [TestCase("message = string.Empty; return result;",
+            "must log its reason", TestName = "SweepMutant_NoLog_IsCaught")]
+        [TestCase("// ShimLog.Info(\"a comment is not a log call\");\n        message = string.Empty; return result;",
+            "must log its reason", TestName = "SweepMutant_LogOnlyInAComment_IsCaught")]
+        [TestCase("PreviewRibbon.SafeInfo(\"x\"); var z = 2; message = string.Empty; return result;",
+            "must log its reason", TestName = "SweepMutant_LogNotAdjacent_IsCaught")]
+        public void NonSucceededReturnViolations_CatchesEachMutant(string branch, string expected)
+        {
+            var violations = NonSucceededReturnViolations(MutantHead + branch + MutantTail, out var returnCount);
+
+            Assert.That(returnCount, Is.EqualTo(3), "the mutant's Execute body was found with its three returns");
+            if (expected.Length == 0)
+            {
+                Assert.That(violations, Is.Empty);
+            }
+            else
+            {
+                Assert.That(violations, Has.Count.EqualTo(1));
+                Assert.That(violations[0], Does.Contain(expected));
+            }
+        }
+
+        [Test]
+        public void NonSucceededReturnViolations_ReportsAMissingExecuteBody()
+        {
+            var violations = NonSucceededReturnViolations("public class C { public Result Run() { return Result.Failed; } }", out var returnCount);
+
+            Assert.That(returnCount, Is.EqualTo(0));
+            Assert.That(violations, Has.Count.EqualTo(1));
+            Assert.That(violations[0], Does.Contain("no balanced"));
+        }
+
+        /// <summary>
+        /// The sweep behind <see cref="ShimCommands_NeverHandRevitAMessageOnANonSucceededReturn"/>, pure and
+        /// file-system free so it can also be run on a mutant copy of a command outside the repo. Takes the raw
+        /// source (comments are blanked here); returns one line per violation, empty when the file is clean.
+        /// </summary>
+        internal static List<string> NonSucceededReturnViolations(string source, out int returnCount)
+        {
+            var violations = new List<string>();
+            returnCount = 0;
+
+            var body = ExecuteBody(ShimCode.Strip(source));
+            if (body == null)
+            {
+                violations.Add("no balanced `public Result Execute(ExternalCommandData, ref string message, ElementSet) {` body");
+                return violations;
+            }
+
+            var returns = Regex.Matches(body, @"\breturn\s+([^;]+);");
+            returnCount = returns.Count;
+
+            foreach (Match ret in returns)
+            {
+                var expression = ret.Groups[1].Value;
+                if (Regex.IsMatch(expression, @"^Result\.Succeeded$"))
+                {
+                    continue;
+                }
+
+                // A return expression that takes `message` by ref/out can refill it after the empty assignment.
+                if (Regex.IsMatch(expression, @"\b(?:ref|out)\s+message\b"))
+                {
+                    violations.Add("`" + ret.Value + "` passes `message` by ref/out, so it can refill it after it was emptied");
+                }
+
+                var before = body.Substring(0, ret.Index);
+                if (!Regex.IsMatch(before, EmptyMessageRefusal + @"\s*\z"))
+                {
+                    violations.Add("`" + ret.Value + "` must directly follow `message = string.Empty;`");
+                }
+
+                // The withheld reason must still reach the shim log: the statement right before the empty
+                // message is a log call (bare, or the `try { log } catch { }` form), or the empty message is
+                // the first statement of the TryAllow refusal block, whose SECURITY line TryAllow writes.
+                else if (!Regex.IsMatch(before, ReasonLoggedBeforeEmptyMessage))
+                {
+                    violations.Add("`" + ret.Value + "` must log its reason right before `message = string.Empty;`");
+                }
+            }
+
+            return violations;
+        }
+
+        private const string ReasonLoggedBeforeEmptyMessage =
+            @"(?:(?:ShimLog\.(?:Info|Error)|PreviewRibbon\.Safe(?:Info|Error))\([^;]*\);(?:\s*\}\s*catch\s*\{\s*\})?"
+            + @"|HumanCommandContext\.TryAllow\([^;{}]*out\s+var\s+refusal\s*\)\s*\)\s*\{)\s*"
+            + EmptyMessageRefusal + @"\s*\z";
+
+        [Test]
+        public void PreviewCommands_PassThroughOnlyANonSucceededResult_WithTheMessageWithheld()
+        {
+            foreach (var file in new[] { "AcceptChangeCommand.cs", "RejectChangeCommand.cs", "NextOptionCommand.cs", "PrevOptionCommand.cs" })
+            {
+                var code = Code(file);
+                var shape = @"if\s*\(\s*result\s*!=\s*Result\.Succeeded\s*\)\s*\{\s*PreviewRibbon\.SafeInfo\([^;]*outcome\);\s*"
+                    + EmptyMessageRefusal + @"\s*return\s+result;\s*\}\s*message\s*=\s*outcome;\s*return\s+Result\.Succeeded;";
+                Assert.That(Regex.Matches(code, shape).Count, Is.EqualTo(1), file + ": log the withheld outcome, empty message, pass the result through");
+                Assert.That(Regex.Matches(code, @"message\s*=\s*outcome;").Count, Is.EqualTo(1), file + ": the outcome reaches Revit only on Succeeded");
+            }
+        }
+
+        // The Execute method's body, braces matched on code whose comments are blanked and whose string literals
+        // are emptied (an interpolation hole's braces must not count). Null when there is no balanced body.
+        private static string? ExecuteBody(string code)
+        {
+            var noStrings = Regex.Replace(code,
+                @"(?:\$@|@\$|@)""(?:""""|[^""])*""|""(?:\\.|[^""\\\r\n])*""|'(?:\\.|[^'\\])'", "\"\"", RegexOptions.Singleline);
+            var entry = Regex.Match(noStrings, ExecuteEntry);
+            if (!entry.Success)
+            {
+                return null;
+            }
+
+            var start = entry.Index + entry.Length;
+            var depth = 1;
+            for (var i = start; i < noStrings.Length; i++)
+            {
+                if (noStrings[i] == '{')
+                {
+                    depth++;
+                }
+                else if (noStrings[i] == '}' && --depth == 0)
+                {
+                    return noStrings.Substring(start, i - start);
+                }
+            }
+
+            return null;
         }
 
         // Every shim-wide caller of each raise primitive (comments blanked; each primitive's own declaration
