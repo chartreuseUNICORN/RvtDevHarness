@@ -301,12 +301,15 @@ namespace RvtDevHarness.Tests.Unit
 
         // Every shim-wide caller of each raise primitive (comments blanked; each primitive's own declaration
         // excluded). A new caller anywhere - including the epoch-free openers RestoreGateState and
-        // SaveSyncGuardState.Set - must be added here by a human-reviewed change.
-        [TestCase(@"TransactionGate\.Open\(", "OpenTransactionGateCommand.cs=1")]
-        [TestCase(@"SaveSyncGuard\.Allow\(", "AllowSaveAndSyncCommand.cs=1")]
-        [TestCase(@"(?<!void\s+)IssueReplayPermit\(", "PreviewDecisions.cs=1")]
-        [TestCase(@"(?<!void\s+)RestoreGateState\(", "RailSnapshot.cs=1")]
-        [TestCase(@"SaveSyncGuardState\.Set\(", "RailSnapshot.cs=1;SaveSyncGuard.cs=2")]
+        // SaveSyncGuardState.Set - must be added here by a human-reviewed change. WP-1.10d: the patterns name the
+        // MEMBER, not a call - no `\(` - and allow whitespace and line breaks around the dot, so a method group
+        // (`Action a = TransactionGate.Open;`), `Open ();` and a broken-line call are all counted (audit Y4, Y7,
+        // Y7b, Y10). The unqualified forms are covered by the owner-file pins and the `using static` pin below.
+        [TestCase(@"\bTransactionGate\s*\.\s*Open\b", "OpenTransactionGateCommand.cs=1")]
+        [TestCase(@"\bSaveSyncGuard\s*\.\s*Allow\b", "AllowSaveAndSyncCommand.cs=1")]
+        [TestCase(@"(?<!void\s+)\bIssueReplayPermit\b", "PreviewDecisions.cs=1")]
+        [TestCase(@"(?<!void\s+)\bRestoreGateState\b", "RailSnapshot.cs=1")]
+        [TestCase(@"\bSaveSyncGuardState\s*\.\s*Set\b", "RailSnapshot.cs=1;SaveSyncGuard.cs=2")]
         public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
         {
             var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -329,6 +332,127 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(callers, Is.EqualTo(want), primitive);
         }
 
+        // ---- WP-1.10d (audit WP-1.10c F1/F2/F3) ----
+
+        // F3: the comment stripper must read the interpolated-verbatim forms as strings. If it does not, a crafted
+        // literal such as @$"\" ends one quote early and a following /* ... */ pair hides a real call (audit Y12).
+        [TestCase(@"var p = @$""\""; var q = "" /* ""; X.Open(); var r = "" */ "";")]
+        [TestCase(@"var p = $@""\""; var q = "" /* ""; X.Open(); var r = "" */ "";")]
+        public void ShimCodeStrip_ReadsTheInterpolatedVerbatimForms_SoACraftedLiteralCannotHideACall(string source)
+        {
+            Assert.That(ShimCode.Strip(source), Does.Contain("X.Open();"), "the call sits between two string literals, not inside a comment");
+        }
+
+        [Test]
+        public void ShimCodeStrip_StillBlanksRealComments_AndKeepsLiterals()
+        {
+            var stripped = ShimCode.Strip("A.B(); // C.D();\n/* E.F(); */ G.H(); var s = \"// not a comment\"; var v = @\"/* nor this */\";");
+
+            Assert.That(stripped, Does.Contain("A.B();").And.Contain("G.H();"));
+            Assert.That(stripped, Does.Not.Contain("C.D").And.Not.Contain("E.F"));
+            Assert.That(stripped, Does.Contain("// not a comment").And.Contain("/* nor this */"));
+        }
+
+        // F3 backstop: no `@$"` anywhere in the shim, and `$@"` only at its one known site (an interpolated log
+        // line, comment-free). Raw text on purpose: this pin must not depend on the stripper it backs up.
+        [Test]
+        public void InterpolatedVerbatimLiterals_AppearOnlyAtTheKnownSite_ShimWide()
+        {
+            var sites = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                var count = Regex.Matches(RepoSource.ReadShim(file), @"@\$""|\$@""").Count;
+                if (count > 0)
+                {
+                    sites[file] = count;
+                }
+            }
+
+            Assert.That(sites, Is.EqualTo(new SortedDictionary<string, int>(StringComparer.Ordinal) { ["PipeServer.cs"] = 1 }));
+            Assert.That(Regex.Matches(RepoSource.ReadShim("PipeServer.cs"), @"@\$"""), Is.Empty, "the reversed form is not used at all");
+        }
+
+        // F1: the owner files name their own raise primitive exactly once, at the declaration (comments blanked;
+        // none of these files carries the word in a string literal, so literals need no blanking). A second hit
+        // is an unqualified call from inside the owner, which the qualified shim-wide patterns cannot see (Y1, Y3).
+        [Test]
+        public void RaisePrimitives_OwnerFiles_NameThemOnlyAtTheDeclaration()
+        {
+            Assert.That(Regex.Matches(Code("TransactionGate.cs"), @"\bOpen\b").Count, Is.EqualTo(1), "TransactionGate.Open: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("SaveSyncGuard.cs"), @"\bAllow\b").Count, Is.EqualTo(1), "SaveSyncGuard.Allow: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("SaveSyncGuardState.cs"), @"\bSet\b").Count, Is.EqualTo(1), "SaveSyncGuardState.Set: the declaration, no self-call");
+        }
+
+        // F1: `using static` would let a file call Open()/Allow()/Set() unqualified, so none of the qualified
+        // member-name patterns above could see it (Y6).
+        private const string UsingStaticOnAnOwner =
+            @"using\s+static\s+(?:[\w:]+\s*\.\s*)*(?:TransactionGate|SaveSyncGuard|SaveSyncGuardState)\b";
+
+        [Test]
+        public void NoShimFile_UsesStaticOnARaisePrimitiveOwner()
+        {
+            Assert.That(Regex.IsMatch("using static RvtDevHarness.Shim.TransactionGate;", UsingStaticOnAnOwner), Is.True, "the pattern sees the qualified form");
+            Assert.That(Regex.IsMatch("using static SaveSyncGuardState;", UsingStaticOnAnOwner), Is.True, "and the unqualified one");
+            Assert.That(Regex.IsMatch("using static RvtDevHarness.Shim.TransactionGateX;", UsingStaticOnAnOwner), Is.False, "but not a longer name");
+
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                Assert.That(Regex.Matches(Code(file), UsingStaticOnAnOwner).Count, Is.EqualTo(0), file);
+            }
+        }
+
+        // F1 residual (WP-1.10d follow-up): a using-alias renames the owner (`using Gate = ...TransactionGate;
+        // Gate.Open();`), which none of the member-name patterns can see (audit Y16).
+        private const string UsingAliasOfAnOwner =
+            @"using\s+\w+\s*=\s*(?:[\w:]+\s*\.\s*)*(?:TransactionGate|SaveSyncGuard|SaveSyncGuardState)\b\s*;";
+
+        [Test]
+        public void NoShimFile_AliasesARaisePrimitiveOwner()
+        {
+            Assert.That(Regex.IsMatch("using Gate = RvtDevHarness.Shim.TransactionGate;", UsingAliasOfAnOwner), Is.True, "the pattern sees the qualified form");
+            Assert.That(Regex.IsMatch("using G = SaveSyncGuardState;", UsingAliasOfAnOwner), Is.True, "and the bare one");
+            Assert.That(Regex.IsMatch("using G = global::RvtDevHarness.Shim.SaveSyncGuard ;", UsingAliasOfAnOwner), Is.True, "and a global:: one");
+            Assert.That(Regex.IsMatch("using Gate = RvtDevHarness.Shim.TransactionGateX;", UsingAliasOfAnOwner), Is.False, "but not a longer name");
+
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                Assert.That(Regex.Matches(Code(file), UsingAliasOfAnOwner).Count, Is.EqualTo(0), file);
+            }
+        }
+
+        // F2: the real entry of Accept's ribbon command. A statement ahead of the Accept call (audit Y8) would run
+        // for a posted invocation before PreviewDecisions.Accept ever reaches its guard.
+        [Test]
+        public void AcceptCommand_AcceptIsTheFirstStatementInTheTry()
+        {
+            var code = Code("AcceptChangeCommand.cs");
+            var sequence = ExecuteEntry + @"try\s*\{\s*var\s+result\s*=\s*PreviewDecisions\.Accept\(\s*commandData\?\.Application\s*,";
+
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1), "Execute { try { var result = PreviewDecisions.Accept(commandData?.Application, ...");
+        }
+
+        // F2: each guarded command class is exactly `class X : IExternalCommand { Execute(...) {...} }` - so no
+        // instance constructor, no static constructor and no field initializer exists to run before the guard
+        // (Y9, Y14), and no partial declaration can add one elsewhere. The explicit constructor-shape check is the
+        // same fact stated twice, on purpose, so a failure message names the cause.
+        [TestCase("OpenTransactionGateCommand.cs", "OpenTransactionGateCommand", "Succeeded", 3)]
+        [TestCase("AllowSaveAndSyncCommand.cs", "AllowSaveAndSyncCommand", "Succeeded", 3)]
+        [TestCase("AcceptChangeCommand.cs", "AcceptChangeCommand", "Cancelled", 4)]
+        public void GuardedCommands_HaveNoMemberButExecute(string file, string className, string lastResult, int closingBraces)
+        {
+            var code = Code(file);
+
+            Assert.That(Regex.Matches(code, @"(?<![\w.])" + className + @"\s*\(").Count, Is.EqualTo(0), "no instance, static or primary constructor, no destructor");
+            Assert.That(Regex.Matches(code, @"\bclass\b").Count, Is.EqualTo(1), "one type in the file");
+            Assert.That(Regex.Matches(code, @"\bpartial\b").Count, Is.EqualTo(0), "no partial declaration to add members from elsewhere");
+
+            var head = @"\bpublic\s+class\s+" + className + @"\s*:\s*IExternalCommand\s*\{\s*" + ExecuteEntry;
+            Assert.That(Regex.Matches(code, head).Count, Is.EqualTo(1), "nothing (field, property, constructor) between the class brace and Execute");
+
+            var tail = @"return\s+Result\." + lastResult + @";\s*" + string.Concat(Enumerable.Repeat(@"\}\s*", closingBraces)) + @"\z";
+            Assert.That(Regex.Matches(code, tail).Count, Is.EqualTo(1), "nothing after Execute but the closing braces of method, class and namespace");
+        }
+
         // ---- helpers ----
 
         private static string Between(string code, string startPattern, string endPattern)
@@ -344,12 +468,13 @@ namespace RvtDevHarness.Tests.Unit
     /// <summary>
     /// Shim sources with comments blanked (string and char literals kept), so a source pin cannot be satisfied
     /// or broken by prose. Not a C# parser: enough for the files these pins read (no nested quotes in
-    /// interpolated holes).
+    /// interpolated holes). Verbatim strings are read in all three spellings (<c>@"</c>, <c>$@"</c>, <c>@$"</c>);
+    /// the plain branch already covers <c>$"</c>.
     /// </summary>
     internal static class ShimCode
     {
         private static readonly Regex Tokens = new Regex(
-            @"@""(?:""""|[^""])*""|""(?:\\.|[^""\\\r\n])*""|'(?:\\.|[^'\\])'|//[^\r\n]*|/\*.*?\*/",
+            @"(?:\$@|@\$|@)""(?:""""|[^""])*""|""(?:\\.|[^""\\\r\n])*""|'(?:\\.|[^'\\])'|//[^\r\n]*|/\*.*?\*/",
             RegexOptions.Singleline);
 
         internal static string Strip(string text) =>
