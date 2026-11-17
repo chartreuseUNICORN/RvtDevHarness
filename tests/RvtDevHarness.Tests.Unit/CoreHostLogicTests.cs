@@ -268,6 +268,159 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(CoreHostLogic.CheckContract(-1), Is.Not.Null);
         }
 
+        // ---------------------------------------------------------------- pinned-core message (WP-1.15)
+
+        [TestCase(0)]
+        [TestCase(-1)]
+        public void CorePinnedMessage_ZeroOrNegative_IsNull(int count)
+        {
+            Assert.That(CoreHostLogic.CorePinnedMessage(count), Is.Null);
+        }
+
+        [TestCase(1)]
+        [TestCase(7)]
+        public void CorePinnedMessage_Positive_NamesCoreOnly_AndIsNotStaleCodeClaim(int count)
+        {
+            var message = CoreHostLogic.CorePinnedMessage(count);
+
+            Assert.That(message, Is.Not.Null);
+            Assert.That(message, Does.Contain(count + " unloaded CORE load context(s)"));
+            Assert.That(message, Does.Contain("CORE"));
+            Assert.That(message, Does.Contain("retained memory"));
+            Assert.That(message, Does.Contain("H1-E3"));
+            Assert.That(message, Does.Contain("not stale code"));
+            Assert.That(message, Does.Not.Contain("stale code risk"));
+            Assert.That(message, Does.Not.Contain("stale harness code"));
+            Assert.That(message, Does.Contain("Snippet and impl contexts are not counted here"));
+        }
+
+        [TestCase(1)]
+        [TestCase(7)]
+        public void CorePinnedMessage_DoesNotOverclaimTheHolderOrTheCore(int count)
+        {
+            var message = CoreHostLogic.CorePinnedMessage(count);
+
+            Assert.That(message, Is.Not.Null);
+            // A reload-core core pinned too (E3-X1 variant V2), so it is not only the startup core.
+            Assert.That(message, Does.Not.Contain("startup core"));
+            // E3-X3 is still pending, so the message must not tell the operator the harness is cleared.
+            Assert.That(message, Does.Not.Contain("no reference to release"));
+            Assert.That(message, Does.Contain("a core that was current during a document event"));
+            // E3-X1 ruled out one candidate (the core's app-event subscription); it did not clear the harness.
+            Assert.That(message, Does.Contain("E3-X1 ruled out the core's app-event subscription (E3-X3 pending)"));
+            Assert.That(message, Does.Not.Contain("found no harness-side holder"));
+        }
+
+        [Test]
+        public void CorePinnedMessage_IsAsciiOnly()
+        {
+            foreach (var ch in CoreHostLogic.CorePinnedMessage(3)!)
+            {
+                Assert.That((int)ch, Is.LessThan(128), "ASCII only: '" + ch + "'");
+            }
+        }
+
+        // Source pins: how CoreHost USES the count (the live R25 behaviour needs a human, section 7.5).
+
+        [Test]
+        public void CoreHost_CountsCoreContextsOnly()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            Assert.That(RepoSource.Count(text, @"LoaderAlc\.CountAliveUnloadedCoreContexts\(\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"LoaderAlc\.CountAliveUnloadedContexts"), Is.EqualTo(0),
+                "CoreHost must never read the total (it includes snippet/impl contexts)");
+            Assert.That(RepoSource.Count(text, @"CoreHostLogic\.CorePinnedMessage\(alcLeaks\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"stale code risk"), Is.EqualTo(0));
+            Assert.That(RepoSource.Count(text, @"unloaded load context\(s\)"), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void CoreHost_CoreOnlyCountReachesEveryConsumer()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            // The helper returns the core-only counter result unchanged (no arithmetic on it).
+            Assert.That(RepoSource.Count(text, @"return LoaderAlc\.CountAliveUnloadedCoreContexts\(\);"), Is.EqualTo(1));
+            // The count is stored, reported in the reload summary and returned in the response as-is.
+            Assert.That(RepoSource.Count(text, @"_alcLeaks = alcLeaks;"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"\[""alcLeaks""\] = \(long\)alcLeaks,"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"AlcLeaks = alcLeaks,"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void CoreHost_StatusConsumer_ReadsTheStoredCount()
+        {
+            // The fifth consumer: status/ping.coreAlcLeaks reads CoreHost.AlcLeaks, which returns the stored count.
+            var coreHost = RepoSource.ReadShim("CoreHost.cs");
+            var shimApp = RepoSource.ReadShim("ShimApp.cs");
+
+            Assert.That(RepoSource.Count(coreHost, @"get \{ lock \(_gate\) \{ return _alcLeaks; \} \}"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(shimApp, @"CoreAlcLeaks = _coreHost\?\.AlcLeaks \?\? 0,"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void CoreHost_AlcLeaksSummary_SaysCoreContextsOnly()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            Assert.That(
+                RepoSource.Count(text, @"Alive-but-unloaded CORE load contexts measured after the last swap \(net8 only; 0 on net48\)"),
+                Is.EqualTo(1));
+        }
+
+        [Test]
+        public void CoreHost_CountsAfterTheOldCoreIsDisposed_ThenBuildsTheMessage()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            var dispose = text.IndexOf(@"DisposeQuietly(oldImpl, ""previous core"")", StringComparison.Ordinal);
+            var count = text.IndexOf("var alcLeaks = CountAliveUnloadedCoreContexts();", StringComparison.Ordinal);
+            var message = text.IndexOf("CorePinnedMessage(", StringComparison.Ordinal);
+
+            Assert.That(dispose, Is.GreaterThanOrEqualTo(0));
+            Assert.That(count, Is.GreaterThan(dispose), "the count must come AFTER the old context is disposed");
+            Assert.That(message, Is.GreaterThan(count));
+        }
+
+        [Test]
+        public void CoreHost_LogsTheMessageItBuilt()
+        {
+            var text = RepoSource.ReadShim("CoreHost.cs");
+
+            Assert.That(
+                RepoSource.Count(text, @"var pinned = CoreHostLogic\.CorePinnedMessage\(alcLeaks\);\s*if \(pinned != null\)\s*\{\s*SafeError\(pinned, null\);"),
+                Is.EqualTo(1));
+        }
+
+        [Test]
+        public void ImplLoader_TagsOnlyTheCoreEntryAsCore()
+        {
+            var text = RepoSource.ReadShim("ImplLoader.cs");
+
+            Assert.That(RepoSource.Count(text, @"new LoaderAlc\(dllPath, log, coreEntry\)"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"coreEntry \? \(Func<int>\)LoaderAlc\.CountAliveUnloadedCoreContexts"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"new LoaderAlc\(dllBytes, pdbBytes, originalDllPath, log\)"), Is.EqualTo(1),
+                "replay is never tagged core");
+        }
+
+        [Test]
+        public void LoaderAlc_HasOneTaggingPoint()
+        {
+            var text = RepoSource.ReadShim("LoaderAlc.cs");
+
+            Assert.That(RepoSource.Count(text, @"_isCore \? UnloadedCoreContexts : UnloadedContexts"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void ContractVersion_StaysThree()
+        {
+            // The WP-1.15 spec names HarnessContract.cs, but the constant lives in Protocol\Messages.cs.
+            var text = File.ReadAllText(Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Protocol", "Messages.cs"));
+
+            Assert.That(RepoSource.Count(text, @"ContractVersion\s*=\s*3\b"), Is.EqualTo(1));
+        }
+
         // ---------------------------------------------------------------- status sanitising
 
         [Test]

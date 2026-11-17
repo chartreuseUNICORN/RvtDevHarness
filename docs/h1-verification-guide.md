@@ -1262,10 +1262,13 @@ Find-Log -SinceMark -SimpleMatch -Pattern 'core started'
 "bad lines: $(@(Find-Log -SinceMark -Pattern 'SubscribeAppEvents ignored|app-event subscription failed|kernel already holds').Count)"
 ```
 
-Expected (1.6a H1-b, 1.6b (c)): each OK with `alcLeaks: 0` (R25: `coreAlcLeaks` stays 0); the new core's `core
-started` lines; no `SubscribeAppEvents ignored`, no `app-event subscription failed`, no "kernel already holds 8"
-line. Read `alcLeaks` from each `status` `Core:` line. Note: the skill says a steady 1 is healthy for impl loads on
-net8; the audit expects 0 for the core. Record the number you see.
+Expected (1.6a H1-b, 1.6b (c)): each OK; the new core's `core started` lines; no `SubscribeAppEvents ignored`, no
+`app-event subscription failed`, no "kernel already holds 8" line. Since WP-1.15 `alcLeaks` counts unloaded CORE
+load contexts only (snippet and impl contexts are not counted), so 0 is expected unless a Revit document event
+arrived while a core was current (open item H1-E3, R25). Read `alcLeaks` from each `status` `Core:` line; `status`
+`coreAlcLeaks` must equal the `reload-core` summary's `alcLeaks`. A non-zero count logs `CoreHost: N unloaded CORE
+load context(s) still alive after the core swap. Requests route only to the current core, so a pinned old core is
+retained memory, not stale code. ...` (no "stale code risk" wording). Record the number you see.
 
 Record: §9.8 H1-E3, the two exit codes, the two `alcLeaks` values, the bad-line count.
 

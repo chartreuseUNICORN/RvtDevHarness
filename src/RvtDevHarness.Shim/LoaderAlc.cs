@@ -24,9 +24,10 @@ namespace RvtDevHarness.Shim
     ///
     /// The "fresh ALC per invocation, never a long-lived swapped one" rule now has ONE deliberate exception:
     /// the harness CORE, which is long-lived by construction (the kernel holds its <c>IHarnessCore</c> until
-    /// the next reload). That exception is what makes <see cref="CountAliveUnloadedContexts"/> load-bearing
-    /// rather than informational — the core host surfaces it after every swap, because a pinned OLD core is
-    /// stale harness code, not merely retained memory. Impls keep the original rule unchanged.
+    /// the next reload). The core host surfaces <see cref="CountAliveUnloadedCoreContexts"/> after every
+    /// swap. Requests route only to the CURRENT core, so a pinned OLD core is retained memory, not stale
+    /// code (live E3-X1, 2026-11-16: the pin was not the harness's); the core-only figure exists so snippet
+    /// and impl contexts do not inflate that report. Impls keep the original rule unchanged.
     /// </summary>
     public sealed class LoaderAlc : IDisposable
     {
@@ -38,7 +39,14 @@ namespace RvtDevHarness.Shim
         private static readonly object RegistryGate = new object();
         private static readonly List<WeakReference> UnloadedContexts = new List<WeakReference>();
 
+        /// <summary>
+        /// The same registry, for CORE contexts only (same <see cref="RegistryGate"/>). A context lives in
+        /// exactly one of the two lists, chosen once in <see cref="Dispose"/> by <c>_isCore</c>.
+        /// </summary>
+        private static readonly List<WeakReference> UnloadedCoreContexts = new List<WeakReference>();
+
         private readonly Action<string, Exception?>? _log;
+        private readonly bool _isCore;
         private ImplAlc? _context;
         private readonly string? _priorImplDir;
         private bool _disposed;
@@ -68,14 +76,16 @@ namespace RvtDevHarness.Shim
         /// Creates a fresh collectible ALC named after the target, stream-loads the target DLL (+ its .pdb
         /// if present) into it with ZERO file locks, and sets <see cref="LoaderNet48.ImplDirEnvVar"/> to the
         /// target's directory for the load's duration. Throws if the target does not exist or cannot be
-        /// loaded (the caller maps this to a load-failed error).
+        /// loaded (the caller maps this to a load-failed error). <paramref name="isCore"/> is REQUIRED (no
+        /// default) so a future caller cannot silently under-report: true only for the harness core.
         /// </summary>
-        public LoaderAlc(string targetDllPath, Action<string, Exception?>? log = null)
+        public LoaderAlc(string targetDllPath, Action<string, Exception?>? log, bool isCore)
         {
             if (string.IsNullOrEmpty(targetDllPath)) throw new ArgumentException("Target DLL path is required.", nameof(targetDllPath));
             if (!File.Exists(targetDllPath)) throw new FileNotFoundException("Impl assembly not found.", targetDllPath);
 
             _log = log;
+            _isCore = isCore;
 
             var full = Path.GetFullPath(targetDllPath);
             ImplDir = Path.GetDirectoryName(full) ?? string.Empty;
@@ -203,17 +213,32 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Prunes dead entries from the unloaded-context registry and returns how many unloaded contexts are
-        /// still alive (the <c>alcLeaks</c> number reported in the run result). A non-zero count is a logged
-        /// warning, never a failure — it flags delayed collection / accumulating memory across a long
-        /// session, not stale code.
+        /// Prunes dead entries from BOTH unloaded-context registries and returns how many unloaded contexts
+        /// (core + snippet + impl + replay together) are still alive (the per-run <c>alcLeaks</c> number
+        /// reported in a run result). Informational: a non-zero count flags delayed collection /
+        /// accumulating memory across a long session, never stale code.
         /// </summary>
         public static int CountAliveUnloadedContexts()
         {
             lock (RegistryGate)
             {
                 UnloadedContexts.RemoveAll(w => !w.IsAlive);
-                return UnloadedContexts.Count;
+                UnloadedCoreContexts.RemoveAll(w => !w.IsAlive);
+                return UnloadedContexts.Count + UnloadedCoreContexts.Count;
+            }
+        }
+
+        /// <summary>
+        /// Like <see cref="CountAliveUnloadedContexts"/> but counts only unloaded CORE contexts (the figure
+        /// <c>CoreHost</c> reports after a swap). Prunes both lists so neither grows unobserved.
+        /// </summary>
+        public static int CountAliveUnloadedCoreContexts()
+        {
+            lock (RegistryGate)
+            {
+                UnloadedContexts.RemoveAll(w => !w.IsAlive);
+                UnloadedCoreContexts.RemoveAll(w => !w.IsAlive);
+                return UnloadedCoreContexts.Count;
             }
         }
 
@@ -261,7 +286,7 @@ namespace RvtDevHarness.Shim
 
             lock (RegistryGate)
             {
-                UnloadedContexts.Add(weak);
+                (_isCore ? UnloadedCoreContexts : UnloadedContexts).Add(weak);
             }
 
             if (weak.IsAlive)

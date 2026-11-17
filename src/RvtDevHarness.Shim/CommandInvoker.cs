@@ -165,6 +165,7 @@ namespace RvtDevHarness.Shim
                 // Tamper check: hot-loaded code can reflect into this assembly and lift either rail for
                 // the rest of the session. Anything it changed is put back and logged at Error.
                 tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                HumanCommandContext.MarkHarnessActivity();
                 PythonBridge.RestoreHostSlot(hostSlot, "run/query/eval");
             }
 
@@ -267,6 +268,7 @@ namespace RvtDevHarness.Shim
             finally
             {
                 tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                HumanCommandContext.MarkHarnessActivity();
                 PythonBridge.RestoreHostSlot(hostSlot, "preview");
             }
 
@@ -352,6 +354,7 @@ namespace RvtDevHarness.Shim
             finally
             {
                 tampered = RailSnapshot.RestoreIfChanged(rails, fullClassName);
+                HumanCommandContext.MarkHarnessActivity();
                 PythonBridge.RestoreHostSlot(hostSlot, "replay");
             }
 

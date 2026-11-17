@@ -317,6 +317,30 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
+        /// The log line for "unloaded CORE load contexts are still alive after a core swap"; <c>null</c> when
+        /// <paramref name="aliveCoreContexts"/> is zero or negative. Requests route only to the current core,
+        /// so a pinned old core is retained memory, not stale code; the text says so and points at the open
+        /// H1-E3 item without claiming more than live E3-X1 proved (it ruled out the core's app-event
+        /// subscription, not the harness as a whole; a reload-core core can pin too; E3-X3 is pending).
+        /// Pure: no I/O, no throw, ASCII only.
+        /// </summary>
+        public static string? CorePinnedMessage(int aliveCoreContexts)
+        {
+            if (aliveCoreContexts <= 0)
+            {
+                return null;
+            }
+
+            return "CoreHost: " + aliveCoreContexts.ToString(CultureInfo.InvariantCulture) +
+                " unloaded CORE load context(s) still alive after the core swap. " +
+                "Requests route only to the current core, so a pinned old core is retained memory, not stale code. " +
+                "Snippet and impl contexts are not counted here. " +
+                "Known open item H1-E3 (docs\\agent-loop-design.md): Revit itself, or another add-in, " +
+                "can hold a core that was current during a document event; " +
+                "E3-X1 ruled out the core's app-event subscription (E3-X3 pending).";
+        }
+
+        /// <summary>
         /// A defensive copy of the core's status bag for <c>ping.coreStatus</c>. The result contains ONLY
         /// fresh <see cref="Dictionary{TKey,TValue}"/>/<see cref="List{T}"/> instances and
         /// string/bool/long/double/int/null leaves — never an instance the core handed over.

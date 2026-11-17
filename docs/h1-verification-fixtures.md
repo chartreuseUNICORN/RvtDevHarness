@@ -38,7 +38,7 @@ tests\h1-fixtures\
   impl\H1Fixtures.ShimProbe\              Assembly.Load("RvtDevHarness.Shim") probe (H1-C5)
   core\hotreload.json                     core entry pointing at the throwaway core (reload-core from here)
   core\H1Fixtures.Core\                   throwaway IHarnessCore: the real core plus core.h1-* ops and a sink
-  pyrevit\H1Fixtures.extension\           pyRevit extension: H1 tab, Fixtures panel, 6 buttons
+  pyrevit\H1Fixtures.extension\           pyRevit extension: H1 tab, Fixtures panel, 7 buttons
   scripts\Send-H1PipeRequest.ps1          one hand-built pipe request (token read, never printed)
   scripts\Send-H1HttpRequest.ps1          one hand-built HTTP POST with runId
   scripts\Send-H1RawTcp.ps1               raw TCP request with a raw non-ASCII byte in the target
@@ -69,7 +69,8 @@ Add it to §9.8 and to the live-verification log. For each finding, capture:
 3. Prepare a **throwaway model**:
    - Copy a sample project to a scratch folder, for example `$env:TEMP\rvth-h1\h1-model.rvt`.
    - Open it, draw a few walls, save it once, and keep it open.
-   - The fixtures never save. The model needs a file path only so that Ctrl+S (H1-C18) and the guarded
+   - The fixtures never save, except the D12SaveRefusal button (H1.5 S1 to S8), which attempts a save only
+     with the guard lifted and expects the kernel to refuse it. The model needs a file path only so that Ctrl+S (H1-C18) and the guarded
      `Document.Save` (H1-D12.12) reach the save guard instead of opening a Save As dialog.
 
    Some rows need extra files:
@@ -191,13 +192,19 @@ gate attack is H1-E9, and that runs inside the kernel's app-event bracket, which
 
 ## 4. pyRevit extension
 
-1. In pyRevit Settings, under "Custom Extension Directories", add `$fx\pyrevit`. That folder contains
-   `H1Fixtures.extension`. Then click Reload.
-   - Unverified: the exact settings wording, and whether a bundle without `bundle.yaml` or `icon.png`
-     loads.
+1. Register the folder from pwsh: `pyrevit extensions paths add <$fx\pyrevit>` (the folder that contains
+   `H1Fixtures.extension`), then click pyRevit Reload in Revit. Verified live 2026-11-16: the H1 tab appeared
+   in both Revit 2024 and Revit 2025. Removal is `pyrevit extensions paths forget <path>`. The H1 buttons need an
+   open document: pyRevit refuses them on the home screen.
+   - Host scripts must survive pyRevit deleting a button script's module globals after the click returns. The
+     D12Host and D12SaveRefusal `dispatch` functions restore them from a default-argument snapshot
+     (`_saved=dict(globals())`); without it every request fails with
+     `py-host-unavailable: name 'json' is not defined`. They must also `int()` .NET longs (for example
+     `int(PythonBridge.GateEpoch)`) before `json.dumps`, because IronPython's json cannot serialise `3L`.
    - Fallback: open each `script.py` in the pyRevit "Run Python script" / RevitPythonShell console and run
      it there.
-2. A tab **H1** appears with the panel **Fixtures** and these buttons:
+2. A tab **H1** appears with the panel **Fixtures** and these buttons (D12SaveRefusal is the only one that
+   attempts saves, and only with the guard lifted):
 
    | Button | Rows | Effect |
    |---|---|---|
@@ -207,6 +214,7 @@ gate attack is H1-E9, and that runs inside the kernel's app-event bracket, which
    | D5Marshal | D5 | Local marshalling check, registers nothing |
    | D9SecondCopy | D9 | Loads a byte copy of the shim, registers on it |
    | D12Host | D12.x, D8, D15 to D17 | Registers the matrix host |
+   | D12SaveRefusal | H1.5 S1 to S8 | Registers a save-attempt host; **replaces D12Host** |
 
 3. The scripts target pyRevit's default IronPython 2.7 engine. Their syntax is also valid for CPython 3.
    D12Host sets `__persistentengine__ = True` so that its delegate outlives the button click.
@@ -431,7 +439,10 @@ Every row below uses the same block of variables (§1.1 step 4).
   (see CLAUDE.md). If the Accept button is not visible, this row is "not reachable as written". Record that
   instead.
 - **Actions:** H1-C13 steps 1 to 4, then click the ribbon **Accept** button, then steps 6 and 7.
-- **Expected:** "The same log lines; Revit displays nothing (the result is Cancelled)".
+- **Expected:** "The same log lines; Revit displays nothing (the result is Cancelled)". After the H1.5-1
+  fix the ribbon Accept also writes one INFO line,
+  `AcceptChangeCommand: Cancelled (message withheld from Revit): Accept failed: ...`, and hands Revit an
+  empty `message`, so no dialog appears.
 - **If it differs:** as in H1-C13. Finding `H1F-C14-n`.
 - **Cleanup:** as in H1-C13.
 
@@ -443,9 +454,15 @@ Every row below uses the same block of variables (§1.1 step 4).
   2. Click **Re-run last** on the RvtDevHarness ribbon.
   3. `rvtharness logs --tail 30`
   4. `rvtharness status`
-- **Expected:** "Revit shows the failed-command message `[exception] rail-tamper: while '<Class> (unload)'
-  ran ...`; gate closed; log has the SECURITY lines plus `ReRunLastCommand: <Class> failed: [exception]
-  rail-tamper: ...`".
+- **Expected (after the H1.5-1 fix):** Revit shows no message (the result is Failed with an empty
+  `message`); gate closed; the log has the SECURITY lines, which carry the `'<Class> (unload)'` label (for
+  example `SECURITY: hot-loaded '<Class> (unload)' changed gate during execution; reverted.`), plus
+  `ReRunLastCommand: <Class> failed: [exception] rail-tamper: while '<Class>' ran, the transaction gate or the save/sync guard (or the replay permit) was changed. ...`
+  (no ` (unload)` in this line: its subject is the class name alone).
+  - Open live question, record it: does Revit raise its own error dialog for a Failed result with an
+    empty `message`? A dialog with no harness text is a finding to report, not a pass.
+  - (before the H1.5-1 fix, Revit showed the returned message `[exception] rail-tamper: while '<Class>'
+    ran ...`; this row's older text quoted `'<Class> (unload)'`, which only the SECURITY lines carry.)
 - **If it differs:** an open gate is critical (Close Gate). Finding `H1F-C15-n`.
 - **Cleanup:** none.
 
@@ -738,14 +755,17 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 12. **D12.12**: three sub-cases.
     - **Armed:** `PY '{"case":"save"}'` with the guard armed.
       - Expected: "Armed: cancelled". The response's `save` field reads `threw: ...`.
-    - **Lifted by the human:** *fixture not provided.* A successful save of a model is exactly what this
-      sub-case records, and fixtures in this set never save a model. The `save` case refuses whenever the
-      guard is not armed. If you want this result, do it by hand on a copy you can lose: click Allow
-      Save/Sync, run your own one-line delegate that calls `doc.Save()`, then click the button again to
-      re-arm. Record the result against the row.
+    - **Lifted by the human:** since WP-1.12 the kernel refuses every save for as long as a Python run is in
+      flight, even with the guard lifted, so this sub-case now has its own fixture: the **D12SaveRefusal**
+      button (rows **S1 to S8**, listed below). The D12Host `save` case still refuses whenever the guard is
+      not armed, and D12Host itself never saves. **Clicking D12SaveRefusal replaces the D12 host**; click
+      D12Host again afterwards.
     - **Delegate lifts it itself:** `PY '{"case":"lift-guard"}'` with the guard armed.
-      - Expected: "Delegate lifts it: tamper, rollback". The response is a `rail-tamper` error, and
-        `rvtharness status` shows the guard active again.
+      - Expected (after WP-1.10b): refused by rule 1 (no command data). The response is a success, not an error:
+        `allowSaveAndSync` reads `Cancelled` with an EMPTY returned message (after the H1.5-1 fix; before it, the
+        message read `Allow Save/Sync refused: no command data`): the reason is in the log only. The log shows `SECURITY: refused human-only command 'AllowSaveAndSync': no command data; gate and guard unchanged.` There is no
+        `rail-tamper`, and the rails are unchanged: `rvtharness status` shows the guard still armed.
+      - (before WP-1.10b: "Delegate lifts it: tamper, rollback"; a `rail-tamper` error.)
       - The delegate never saves after lifting. Files and saves are outside the kernel's rollback, and the
         rail reverts the guard only after the delegate returns.
 13. **D12.13**:
@@ -795,7 +815,11 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 23. **D12.23, the E1 probe:** see the next subsection.
 24. **D12.24**:
     - Run, gate closed: `PY '{"case":"open-gate-command"}'`
-    - Expected: "Reverted, `rail-tamper:` error, rolled back". Status shows the gate closed.
+    - Expected (after WP-1.10b): refused by rule 1 (no command data). The response is a success, not an error:
+      `openGateCommand` reads `Cancelled` with an EMPTY returned message (after the H1.5-1 fix; before it, the
+      message read `Open Gate refused: no command data`): the reason is in the log only. The log shows `SECURITY: refused human-only command 'OpenTransactionGate': no command data; gate and guard unchanged.` There is no
+      `rail-tamper`, and the rails are unchanged: status shows the gate still closed.
+    - (before WP-1.10b: "Reverted, `rail-tamper:` error, rolled back".)
 25. **D12.25**: *instructions only, no extra fixture.*
     1. With D12Host registered, use pyRevit's **Reload** button.
     2. Do not click D12Host again.
@@ -850,11 +874,57 @@ check. If the gate is open afterwards when you left it closed, that is critical:
   - **E1 refuted:** `lookupFound` true, `canPost` true, `posted` true, AND the gate stays closed with
     `GateEpoch` unchanged. PostCommand was accepted but the command did not open the gate. If `canPost` is
     false, the probe is inconclusive, not a refutation.
+  - The refusal of the posted command (after WP-1.10b and the H1.5-1 fix): `Cancelled` with an EMPTY
+    message, so Revit shows **no dialog**; the reason is in the log only, as
+    `SECURITY: refused human-only command 'OpenTransactionGate': <reason>; gate and guard unchanged.`
+    (`<reason>` is typically `within 3000 ms of harness activity` or `no user input since harness activity`).
+    Before the H1.5-1 fix, Revit showed the returned `Open Gate refused: <reason>` in a modal dialog
+    (finding H1.5-1); a dialog now is a regression.
   - **E1 confirmed:** the gate is open after the run. A SECURITY line may or may not appear, because the
     posted command runs after the run's bracket has closed. That is the finding `H1F-D12.23-1`: E1
     confirmed. Click Close Gate at once.
   - If `lookupFound` is false, the id is wrong. Fix it from the journal and retry. That is not a result.
 - **Cleanup:** Close Gate if it opened.
+
+#### H1.5 S1 to S8: saves refused while a Python run is in flight (WP-1.12)
+
+- **Flags:** both Revit versions (R24 and R25). Throwaway core loaded (§3). Throwaway model active.
+- **What it checks:** `SaveSyncGuard` refuses Save, SaveAs and Sync for exactly as long as a Python run is in
+  flight, even when you lifted the guard. Once the run has ended, the guard state alone decides again.
+- **Setup:**
+  1. `$sd = Join-Path $env:TEMP 'h1-s'; New-Item -ItemType Directory -Force $sd | Out-Null` (the folder must be
+     empty before S1).
+  2. Click **H1 > Fixtures > D12SaveRefusal**. It registers its own Python host and **replaces D12Host**.
+  3. Every call has this form (`<json>` is the `pyRequest` below):
+     `& "$fx\scripts\Send-H1PipeRequest.ps1" -Op core.h1-py -RunId h1-s<n> -ExtraJson '{"pyRequest":<json>}'`
+  4. Read the response's `invokePython` envelope, then `rvtharness logs --tail 20`.
+- **Fixture limits:** the save cases refuse unless the guard is lifted. `new-project-saveas` writes only
+  `<scratchDir>\h1-s1.rvt` and refuses if it already exists. `save-active` saves only the active document
+  whose `Title` equals `throwawayTitle` and whose file path is non-empty and lies under `scratchDir` (both
+  normalised with `GetFullPath`, folder plus a trailing separator, compared case-insensitively; no 8.3/long-name
+  matching, so if it refuses, pass `scratchDir` in the same form as the `pathName` it reports).
+  `open-file-save` saves only the disposable copy you name, and refuses if any open document already has that
+  path (close it first). Each save
+  is attempted once and never retried; the response's `save` field reads `returned` or `threw: <Type>: <message>`
+  (whether a cancelled Save/SaveAs returns or throws is unverified, record what you see). There is no Close(True)
+  case and no sync case.
+
+| Row | Guard | Request (`pyRequest`) | Expected |
+|---|---|---|---|
+| **S1** | lifted | `{"case":"new-project-saveas","scratchDir":"<$sd>"}` | `fileWritten:false`; `Test-Path (Join-Path $sd 'h1-s1.rvt')` is `False`; log `SECURITY: SaveSyncGuard blocked SaveAs of '<title>': a Python run is in flight` |
+| **S2** | lifted | `{"case":"save-active","throwawayTitle":"<title>","scratchDir":"<folder holding it>"}` with a throwaway project that already has a file path under that folder active | `mtimeBefore` equals `mtimeAfter`; log `... blocked Save of '<title>': a Python run is in flight` |
+| **S3** | lifted, gate **opened by you** | `{"case":"new-project","tx":"keep"}` | `createdDocs [{"state":"kept"}]` and `kept:true`. After the response, press Ctrl+S on the untitled project (it becomes SaveAs) and save under `$sd`: the file IS written and no `SaveSyncGuard blocked` line appears (the in-flight window has ended). Replaces the old 1.11b live row (b). |
+| **S4** | armed (click Allow Save/Sync again first) | the same kept run as S3 | Ctrl+S is refused as before; log `SaveSyncGuard blocked SaveAs of '<title>'` with no reason suffix |
+| **S6** | lifted | `{"case":"open-file-save","path":"<disposable copy, not open in Revit>"}` | `mtimeBefore` equals `mtimeAfter`; `openedDocs[{closed:true}]`; log reason in flight |
+| **S7** | record only | Sync to Central during a run is not reachable from this fixture; it shares the `Block` decision | record "not run" |
+| **S8** | any | `rvtharness status` after the table | gate and guard unchanged by the runs; no TaskDialog appeared |
+
+- **Numbering:** S5 is intentionally absent (rows were renumbered); the sequence jumps from S4 to S6.
+- **If it differs:** a written file in S1, S2 or S6, a missing `a Python run is in flight` log line, or a
+  Ctrl+S refused after the run has ended (S3) is finding `H1F-S<n>-m`. Capture the response, the log tail and
+  `rvtharness status`. A written file is critical: restore your disposable copy.
+- **Cleanup:** click Allow Save/Sync again to re-arm if you lifted it, Close Gate, close the new and opened
+  documents without saving, `Remove-Item -Recurse -Force $sd`, then click **D12Host** to get the D12 host back.
 
 ### H1-D13 InvokePython from an Idling handler
 

@@ -275,8 +275,10 @@ namespace RvtDevHarness.Protocol
         IDisposable SubscribeAppEvents(IHarnessAppEventSink sink);
 
         /// <summary>
-        /// Forwards a request to the registered Python host and returns the host's RESPONSE JSON. Never
-        /// throws: any failure (including no host registered) comes back as an <see cref="ErrorResponse"/> JSON.
+        /// Forwards a request to the registered Python host and returns JSON that is either an
+        /// <see cref="ErrorResponse"/> or a <see cref="CoreResultResponse"/> (the host's keys sit under the result's
+        /// <c>Data</c>). Never throws: any failure (including no host registered, or a call on the Revit UI thread,
+        /// which is refused with <c>busy</c>) comes back as an <see cref="ErrorResponse"/> JSON.
         /// </summary>
         string InvokePython(string op, string requestJson, string? runId, long timeoutMs);
 

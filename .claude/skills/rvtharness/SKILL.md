@@ -268,7 +268,10 @@ already there, or call `revit_preview_clear` first if the proposal is now obsole
 Both states are read-only visible in `rvtharness status` (`Gate: OPEN|CLOSED`, `Save/Sync guard:
 ON|OFF`) and in `GET /ping`. `status` also prints the core line: `Core: loaded  <assembly>  stamp …
 contract vN  alcLeaks N` when a core is loaded, or `Core: none (run rvtharness reload-core)` when none
-is. The decision is made on the loaded **type**, never on the request, so
+is. `alcLeaks` counts unloaded **core** load contexts that are still alive after a swap (snippet and impl
+contexts are not counted; `status`/`ping` `coreAlcLeaks` is the same number). A value above 0 on Revit 2025
+after a document event is the open H1-E3 item: retained memory, not stale code (requests route only to the
+current core), logged as `CoreHost: N unloaded CORE load context(s) still alive after the core swap`. The decision is made on the loaded **type**, never on the request, so
 sending a mutating command as a "query" does not bypass the gate — and a type that IS marked as a
 query runs inside a rolled-back sandbox transaction while the gate is closed, so marking code as a
 query buys read access only. Note the assembly is still loaded before the gate decides (the marker
@@ -303,7 +306,7 @@ Never ask to lift the save guard unless the human's stated goal is to persist th
 | 8 | transaction gate closed | nothing ran. Ask the human to click **Open Gate**; rerun. Do not rewrite the code as a "query" to get around it |
 | 9 | core contract mismatch | the core was built against a different Protocol contract than the running shim expects — reinstall the shim (`rvtharness install-shim`) |
 | 10 | unauthorized: the session token was missing, unreadable or rejected | nothing ran. Almost always the CLI and the installed shim are different builds, or Revit was not restarted after `install-shim`. Tell the human to run `rvtharness install-shim` with Revit closed and restart Revit. Never look for, print, copy or pass the token yourself. A v1 CLI shows this as exit 1 with `Error [unauthorized]` (it predates exit 10) |
-| 11 | no Python host registered | not produced until the pyRevit bridge ships; treat as "feature unavailable" |
+| 11 | `py-host-unavailable` (`ExitCodes.PyHostUnavailable`) | produced only when a core calls `IHarnessKernel.InvokePython` while the Python bridge is not live, no host is registered, or the host threw. The shipped core, CLI verbs and MCP tools never call `InvokePython`, so a consumer does not see exit 11 through them today, and registering a pyRevit host does not enable Python runs from the agent. If it appears anyway, report it verbatim to the human; retry once only if the message says pyRevit was reloading; otherwise do not retry |
 
 ## HTTP transport (for tools other than the CLI)
 

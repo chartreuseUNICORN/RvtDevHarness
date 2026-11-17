@@ -188,8 +188,13 @@ namespace RvtDevHarness.Shim
         /// </summary>
         internal static string FirstRegistrationLine(Registration current)
         {
+            // Re-sanitised here as well as at store time: the stored fields are private but reachable by
+            // NonPublic reflection, and a log line must never trust them (WP-1.13, 1.9b N1).
+            var identity = current.Identity;
+            var engine = Sanitize(identity.Engine, MaxEngineLength);
+            var path = Sanitize(identity.ExtensionPath, MaxExtensionPathLength);
             return "SECURITY: Python host registered (generation " + current.Generation + "): '" +
-                   current.Identity.Engine + "|" + current.Identity.ExtensionPath + "'; the identity is self-asserted.";
+                   engine + "|" + path + "'; the identity is self-asserted.";
         }
 
         /// <summary>
@@ -226,8 +231,10 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// Makes a self-asserted string safe to store and log on one line: null becomes <c>""</c>; trimmed;
-        /// truncated to <paramref name="maxLength"/> (re-trimmed at the cut); every char below U+0020, U+007F,
-        /// U+0085, U+2028 and U+2029 becomes <c>'_'</c>. Ordinal, no culture, no regex. Idempotent.
+        /// truncated to <paramref name="maxLength"/> (re-trimmed at the cut); every C0 control (below U+0020),
+        /// U+007F, every C1 control (U+0080-U+009F), U+2028, U+2029 and the bidi controls (U+200E, U+200F,
+        /// U+202A-U+202E, U+2066-U+2069) becomes <c>'_'</c>. Ordinal, no culture, no regex. Idempotent (mapped
+        /// chars are not whitespace, so a leading or trailing one becomes <c>'_'</c> rather than being trimmed).
         /// </summary>
         internal static string Sanitize(string? value, int maxLength)
         {
@@ -247,7 +254,7 @@ namespace RvtDevHarness.Shim
             for (var i = 0; i < text.Length; i++)
             {
                 var c = text[i];
-                if (c < 0x20 || c == 0x7F || c == 0x85 || c == 0x2028 || c == 0x2029)
+                if (IsUnsafeChar(c))
                 {
                     mapped ??= new StringBuilder(text);
                     mapped[i] = '_';
@@ -257,18 +264,31 @@ namespace RvtDevHarness.Shim
             return mapped == null ? text : mapped.ToString();
         }
 
+        private static bool IsUnsafeChar(char c)
+        {
+            return c < 0x20 || c == 0x7F ||
+                   (c >= 0x80 && c <= 0x9F) ||
+                   c == 0x2028 || c == 0x2029 ||
+                   c == 0x200E || c == 0x200F ||
+                   (c >= 0x202A && c <= 0x202E) ||
+                   (c >= 0x2066 && c <= 0x2069);
+        }
+
         /// <summary>
         /// The SECURITY line for a replacement (plan: every replacement is logged SECURITY). Built only from
-        /// sanitised identity fields, so it is always exactly one log line. The wording distinguishes the
-        /// benign same-identity case (a pyRevit Reload) from a different extension taking over.
+        /// sanitised identity fields (re-sanitised here, see <see cref="FirstRegistrationLine"/>), so it is
+        /// always exactly one log line. The wording distinguishes a repeated identity (self-asserted, never
+        /// proof) from a different one.
         /// </summary>
         internal static string ReplacementLine(Registration previous, Registration next, bool sameIdentity)
         {
+            var was = previous.Identity;
+            var now = next.Identity;
             return "SECURITY: Python host REPLACED (generation " + previous.Generation + " -> " + next.Generation +
-                   "): was '" + previous.Identity.Engine + "|" + previous.Identity.ExtensionPath +
-                   "', now '" + next.Identity.Engine + "|" + next.Identity.ExtensionPath + "'; " +
+                   "): was '" + Sanitize(was.Engine, MaxEngineLength) + "|" + Sanitize(was.ExtensionPath, MaxExtensionPathLength) +
+                   "', now '" + Sanitize(now.Engine, MaxEngineLength) + "|" + Sanitize(now.ExtensionPath, MaxExtensionPathLength) + "'; " +
                    (sameIdentity
-                       ? "same identity (expected after a pyRevit Reload)."
+                       ? "same identity (the identity is self-asserted: this is not proof that the same extension registered)."
                        : "DIFFERENT identity - an extension other than the previous host registered itself.");
         }
     }

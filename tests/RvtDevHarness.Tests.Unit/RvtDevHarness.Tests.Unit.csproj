@@ -126,6 +126,11 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\RailSnapshot.cs">
       <Link>Linked\RailSnapshot.cs</Link>
     </Compile>
+    <!-- WP-1.10a: the Revit-free decision behind the human-only ribbon commands (harness-activity stamps,
+         3000 ms window, user-input rule). Touches no Revit types; its Win32 calls are OS DllImports. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HumanCommandContext.cs">
+      <Link>Linked\HumanCommandContext.cs</Link>
+    </Compile>
     <!-- WP-1.6a: the Revit-free app-event relay (owner-scoped sinks, rail-bracketed delivery). -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\AppEventRelay.cs">
       <Link>Linked\AppEventRelay.cs</Link>

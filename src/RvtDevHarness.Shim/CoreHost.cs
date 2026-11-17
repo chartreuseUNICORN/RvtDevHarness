@@ -91,7 +91,10 @@ namespace RvtDevHarness.Shim
             get { lock (_gate) { return _contractVersion; } }
         }
 
-        /// <summary>Alive-but-unloaded load contexts measured after the last swap (net8 only; 0 on net48).</summary>
+        /// <summary>
+        /// Alive-but-unloaded CORE load contexts measured after the last swap (net8 only; 0 on net48).
+        /// Snippet, impl and replay contexts are not counted.
+        /// </summary>
         public int AlcLeaks
         {
             get { lock (_gate) { return _alcLeaks; } }
@@ -527,24 +530,24 @@ namespace RvtDevHarness.Shim
             AppEventRelayState.Relay.RevokeOwner(oldOwner);
 
             // PINNING (net8): every reference to the old core must be gone before the old context is
-            // unloaded, or the unload leaves stale harness code alive. The kernel's own field is already
-            // repointed above; this drops the local.
+            // unloaded, or the unload leaves a harness-held reference to the old core alive.
+            // The kernel's own field is already repointed above; this drops the local.
             oldCore = null;
             DisposeQuietly(oldImpl, "previous core");
             oldImpl = null;
 
-            var alcLeaks = CountAliveUnloadedContexts();
+            // Core contexts only (WP-1.15): snippet/impl contexts are not a core pin, and counting them
+            // inflated this figure. The count must stay AFTER the dispose above.
+            var alcLeaks = CountAliveUnloadedCoreContexts();
             lock (_gate)
             {
                 _alcLeaks = alcLeaks;
             }
 
-            if (alcLeaks > 0)
+            var pinned = CoreHostLogic.CorePinnedMessage(alcLeaks);
+            if (pinned != null)
             {
-                SafeError(
-                    "CoreHost: " + alcLeaks + " unloaded load context(s) still alive after the core swap — a pinned old core " +
-                    "= stale code risk, not just memory. Restart Revit if behaviour looks stale.",
-                    null);
+                SafeError(pinned, null);
             }
 
             TryWriteLastCoreRecord(dllPath, stamp);
@@ -642,12 +645,12 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        private static int CountAliveUnloadedContexts()
+        private static int CountAliveUnloadedCoreContexts()
         {
 #if NET
             try
             {
-                return LoaderAlc.CountAliveUnloadedContexts();
+                return LoaderAlc.CountAliveUnloadedCoreContexts();
             }
             catch (Exception)
             {

@@ -39,11 +39,17 @@ namespace RvtDevHarness.Shim
         /// Runs <paramref name="host"/>'s dispatch delegate for <paramref name="op"/> inside the kernel's groups
         /// and returns either an <see cref="ErrorResponse"/> (every one carries <paramref name="runId"/>) or a
         /// <see cref="CoreResultResponse"/> whose <c>Data</c> is the host's JSON object merged with the kernel's
-        /// <c>tx_count/txNames/delta/openedDocs/kept</c>. Never throws.
+        /// <c>tx_count/txNames/delta/openedDocs/kept</c>. Never throws. WP-1.12: for exactly as long as this call runs,
+        /// the save guard refuses every save-type event (whatever its lift state); the flag is ended in a finally,
+        /// so every path out of this method, a caught exception included, clears it. WP-1.12 A1 (audit N1): the
+        /// run-in-flight depth is read before the Begin and after the End; a difference is logged SECURITY and
+        /// nothing is restored (detection only). This body is straight-line on purpose (no branch of any kind).
         /// </summary>
         internal static PipeResponse Run(UIApplication uiApp, PythonHostRegistry.Registration host,
                                          string op, string requestJson, string? runId, bool keepRequested)
         {
+            var depthBefore = SaveSyncGuard.PythonRunDepth;
+            SaveSyncGuard.BeginPythonRun();
             try
             {
                 return RunCore(uiApp, host, op, requestJson, runId, keepRequested);
@@ -56,6 +62,11 @@ namespace RvtDevHarness.Shim
                 return Error(ErrorCodes.Exception,
                              "python sandbox failed unexpectedly; any document groups it had started were ended as logged - inspect the model and 'rvtharness logs'",
                              runId);
+            }
+            finally
+            {
+                SaveSyncGuard.EndPythonRun();
+                SafeErrorWhenSet(PySandboxDecision.DepthChangedMessage(depthBefore, SaveSyncGuard.PythonRunDepth));
             }
         }
 
@@ -175,11 +186,12 @@ namespace RvtDevHarness.Shim
             var added = NewSets(n);
             var modified = NewSets(n);
             var deleted = NewSets(n);
-            var txNames = new List<string>();
+            var txNames = new PyTxNameSet();
             var txCount = 0;
             var capturing = false;
             var opened = new List<Document>();
             var openedTitles = new List<string>();
+            var created = new PyCreatedDocSet<Document>();
 
             void OnChanged(object? sender, DocumentChangedEventArgs e)
             {
@@ -207,10 +219,7 @@ namespace RvtDevHarness.Shim
                     {
                         foreach (var name in names)
                         {
-                            if (!string.IsNullOrEmpty(name) && !txNames.Contains(name))
-                            {
-                                txNames.Add(name);
-                            }
+                            txNames.Add(name);
                         }
                     }
 
@@ -232,9 +241,10 @@ namespace RvtDevHarness.Shim
                         return;
                     }
 
+                    // Every Document handed out is a fresh wrapper, so the same document must be matched by Equals.
                     foreach (var known in opened)
                     {
-                        if (ReferenceEquals(known, d))
+                        if (SameDocumentByEquals(known, d))
                         {
                             return;
                         }
@@ -249,10 +259,33 @@ namespace RvtDevHarness.Shim
                 }
             }
 
+            void OnCreated(object? sender, DocumentCreatedEventArgs e)
+            {
+                try
+                {
+                    var d = e?.Document;
+                    if (d == null)
+                    {
+                        created.MarkIncomplete();
+                        SafeError("python sandbox: a DocumentCreated event carried no document; a document the run created may stay open.");
+                        return;
+                    }
+
+                    created.Add(d, TitleOrNull(d));
+                }
+                catch (Exception ex)
+                {
+                    created.MarkIncomplete();
+                    SafeError("python sandbox: the DocumentCreated handler failed; a document the run created may stay open.", ex);
+                }
+            }
+
             var changedHandler = new EventHandler<DocumentChangedEventArgs>(OnChanged);
             var openedHandler = new EventHandler<DocumentOpenedEventArgs>(OnOpened);
+            var createdHandler = new EventHandler<DocumentCreatedEventArgs>(OnCreated);
             var changedSubscribed = false;
             var openedSubscribed = false;
+            var createdSubscribed = false;
 
             var groups = new List<TransactionGroup>();
             var groupTitles = new List<string>();
@@ -274,6 +307,8 @@ namespace RvtDevHarness.Shim
                     changedSubscribed = true;
                     app.DocumentOpened += openedHandler;
                     openedSubscribed = true;
+                    app.DocumentCreated += createdHandler;
+                    createdSubscribed = true;
                 }
                 catch (Exception ex)
                 {
@@ -387,6 +422,18 @@ namespace RvtDevHarness.Shim
                     }
                 }
 
+                if (createdSubscribed)
+                {
+                    try
+                    {
+                        app.DocumentCreated -= createdHandler;
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeError("python sandbox: could not unsubscribe the DocumentCreated handler.", ex);
+                    }
+                }
+
                 foreach (var group in groups)
                 {
                     SafeDispose(group);
@@ -402,7 +449,14 @@ namespace RvtDevHarness.Shim
                 deltas.Add(new PyDocDelta(titles[i], Sorted(added[i]), Sorted(modified[i]), Sorted(deleted[i])));
             }
 
-            var kept = verdict == PyVerdict.Keep && finalized.KeepFailed == null && finalized.Unconfirmed == null;
+            var kept = PySandboxDecision.IsKept(verdict, finalized.KeepFailed != null, finalized.Unconfirmed != null);
+
+            // Documents the run created have no group, so closing them (unsaved) is their rollback; decided only now.
+            var createdDocs = CloseCreated(uiApp, created, openAtStart, kept);
+
+            // Every error answer below names how many created documents are still open (amendment A1, F3) and whether
+            // a creation may have gone untracked (amendment A2, N-R3); the success answer reports both in its keys.
+            var createdNote = PySandboxDecision.CreatedErrorNote(createdDocs, created.Incomplete);
             sw.Stop();
 
             // ---- 10. One line. Never the request, the host's response, its exception text or its identity. ---
@@ -415,36 +469,45 @@ namespace RvtDevHarness.Shim
                 }
             }
 
+            var createdKeptCount = 0;
+            var createdLeftOpenCount = 0;
+            foreach (var c in createdDocs)
+            {
+                if (c.State == PyCreatedState.Kept)
+                {
+                    createdKeptCount++;
+                }
+                else if (c.State == PyCreatedState.LeftOpen)
+                {
+                    createdLeftOpenCount++;
+                }
+            }
+
             SafeInfo("python sandbox: '" + label + "' run '" + logRunId + "' host generation " + generation +
                      ": " + reason + " -> " + (kept ? "kept" : verdict == PyVerdict.Keep ? "KEEP FAILED" : "rolled back") +
                      "; groups " + groups.Count + ", tx " + txCount + ", opened " + openedDocs.Count +
-                     " (closed " + closedCount + ") in " + sw.ElapsedMilliseconds + " ms.");
+                     " (closed " + closedCount + "); created " + createdDocs.Count + " (kept " + createdKeptCount +
+                     ", left open " + createdLeftOpenCount + ") in " + sw.ElapsedMilliseconds + " ms.");
 
             // ---- 9. The answer -------------------------------------------------------------------------------
-            if (finalized.Unconfirmed != null)
+            switch (PySandboxDecision.SelectAnswer(finalized.Unconfirmed != null, finalized.KeepFailed != null, railsTampered, hostFailed, hostEx != null))
             {
-                return Error(ErrorCodes.Exception, UnconfirmedMessage(finalized.Unconfirmed), runId);
-            }
+                case PyAnswer.Unconfirmed:
+                    return Error(ErrorCodes.Exception, UnconfirmedMessage(finalized.Unconfirmed!) + createdNote, runId);
 
-            if (finalized.KeepFailed != null)
-            {
-                return Error(ErrorCodes.Exception,
-                             "python sandbox: keep was approved but assimilating '" + finalized.KeepFailed +
-                             "' did not complete; other documents were finalized as logged - inspect the model",
-                             runId);
-            }
+                case PyAnswer.KeepFailed:
+                    return Error(ErrorCodes.Exception,
+                                 "python sandbox: keep was approved but assimilating '" + finalized.KeepFailed +
+                                 "' did not complete; other documents were finalized as logged - inspect the model" + createdNote,
+                                 runId);
 
-            if (railsTampered)
-            {
-                return Error(RailTamper.ErrorCode,
-                             RailTamper.Message(label, null) +
-                             " For this Python run the document transaction groups were rolled back; files, saves and static state are outside that rollback.",
-                             runId);
-            }
+                case PyAnswer.RailTamper:
+                    return Error(RailTamper.ErrorCode,
+                                 RailTamper.Message(label, null) +
+                                 " For this Python run the document transaction groups were rolled back; files, saves and static state are outside that rollback." + createdNote,
+                                 runId);
 
-            if (hostFailed)
-            {
-                if (hostEx != null)
+                case PyAnswer.HostThrew when hostEx != null:
                 {
                     var typeName = RunScope.Sanitize(SafeTypeName(hostEx)) ?? "Exception";
                     SafeError("python sandbox: the Python host threw " + typeName + " during '" + label + "'; the run was rolled back.");
@@ -452,21 +515,28 @@ namespace RvtDevHarness.Shim
                     {
                         Code = ErrorCodes.PyHostUnavailable,
                         Message = "the Python host failed (" + typeName + ": " + RailTamper.SanitizeQuoted(SafeMessage(hostEx)) +
-                                  "); the run was rolled back. If pyRevit was just reloaded, retry once it finished.",
-                        Stack = SafeToString(hostEx),
+                                  "); the run was rolled back. If pyRevit was just reloaded, retry once it finished." + createdNote,
+                        Stack = PySandboxDecision.SanitizeStack(SafeToString(hostEx)),
                         RunId = runId,
                     };
                 }
 
-                return Error(ErrorCodes.Exception,
-                             "the Python host returned a response that is not a JSON object; the run was rolled back",
-                             runId);
+                case PyAnswer.HostNotObject:
+                    return Error(ErrorCodes.Exception,
+                                 "the Python host returned a response that is not a JSON object; the run was rolled back" + createdNote,
+                                 runId);
+
+                case PyAnswer.Success:
+                    break;
+
+                default:
+                    return Error(ErrorCodes.Exception, "python sandbox: unexpected answer state" + createdNote, runId);
             }
 
             string data;
             try
             {
-                data = PySandboxDecision.Merge(hostObj!, txCount, txNames, deltas, openedDocs, kept);
+                data = PySandboxDecision.Merge(hostObj!, txCount, txNames.Names, deltas, openedDocs, kept, txNames.Truncated, createdDocs, created.Incomplete);
             }
             catch (Exception ex)
             {
@@ -474,7 +544,7 @@ namespace RvtDevHarness.Shim
                 SafeError("python sandbox: merging the kernel's keys into the host's response failed.", ex);
                 return Error(ErrorCodes.Exception,
                              "python sandbox: the result could not be built; the run's changes were " +
-                             (kept ? "KEPT" : "rolled back") + " - inspect the model",
+                             (kept ? "KEPT" : "rolled back") + " - inspect the model" + createdNote,
                              runId);
             }
 
@@ -505,31 +575,12 @@ namespace RvtDevHarness.Shim
         {
             string? unconfirmed = null;
             string? keepFailed = null;
-            var keep = verdict == PyVerdict.Keep;
-
-            if (keep)
+            var plan = PySandboxDecision.PlanFinalize(verdict, groups.Count, i => GroupStillStarted(groups[i], titles[i]));
+            var keep = plan.Keep;
+            if (plan.KeepFailedIndex >= 0)
             {
-                for (var i = 0; i < groups.Count; i++)
-                {
-                    bool stillStarted;
-                    try
-                    {
-                        stillStarted = groups[i].HasStarted() && groups[i].GetStatus() == TransactionStatus.Started;
-                    }
-                    catch (Exception ex)
-                    {
-                        SafeError("python sandbox: could not read the status of the group on '" + titles[i] + "'.", ex);
-                        stillStarted = false;
-                    }
-
-                    if (!stillStarted)
-                    {
-                        SafeError("python sandbox: the group on '" + titles[i] + "' is no longer Started; keep is withdrawn and every group is rolled back.");
-                        keepFailed = titles[i];
-                        keep = false;
-                        break;
-                    }
-                }
+                SafeError("python sandbox: the group on '" + titles[plan.KeepFailedIndex] + "' is no longer Started; keep is withdrawn and every group is rolled back.");
+                keepFailed = titles[plan.KeepFailedIndex];
             }
 
             for (var i = groups.Count - 1; i >= 0; i--)
@@ -570,6 +621,20 @@ namespace RvtDevHarness.Shim
             }
 
             return new Finalized(unconfirmed, keepFailed);
+        }
+
+        /// <summary>True only when the group is still Started. A failure to read the status is logged and answers false (fail closed).</summary>
+        private static bool GroupStillStarted(TransactionGroup group, string title)
+        {
+            try
+            {
+                return group.HasStarted() && group.GetStatus() == TransactionStatus.Started;
+            }
+            catch (Exception ex)
+            {
+                SafeError("python sandbox: could not read the status of the group on '" + title + "'.", ex);
+                return false;
+            }
         }
 
         /// <summary>
@@ -661,6 +726,123 @@ namespace RvtDevHarness.Shim
             return result;
         }
 
+        /// <summary>
+        /// Handles every document the run created (WP-1.11b), AFTER the keep decision: a kept run leaves them open
+        /// (unsaved, state kept); otherwise each is closed without saving unless it is the active document or its
+        /// active-ness cannot be read (never closed, reported as left open). A document that was already open
+        /// before the run is not the run's document: it is never closed and not reported (only logged). A close
+        /// counts only when Revit returned true, nothing threw and the document is invalid afterwards; anything
+        /// unproven is reported left open and logged as SECURITY. Nothing here saves. One failure never skips the
+        /// rest. Never throws.
+        /// </summary>
+        private static List<PyCreatedDoc> CloseCreated(UIApplication? uiApp, PyCreatedDocSet<Document> created,
+                                                        List<Document> openAtStart, bool kept)
+        {
+            var result = new List<PyCreatedDoc>(created.Count);
+            for (var k = 0; k < created.Count; k++)
+            {
+                var title = "(untitled document)";
+                try
+                {
+                    var d = created.DocAt(k);
+
+                    bool knownInvalid;
+                    try
+                    {
+                        knownInvalid = !d.IsValidObject;
+                    }
+                    catch
+                    {
+                        knownInvalid = false;
+                    }
+
+                    // The title is read BEFORE any close attempt; an unreadable one falls back to the event's title.
+                    title = PySandboxDecision.PickTitle(TitleOrNull(d), created.EventTitleAt(k));
+
+                    // Amendments A1 (N1) and A2 (F4, N-R1): the human's own document is never closed by the harness. It
+                    // is matched by Equals only (P14-6), never by title or path, and the skip is logged as SECURITY;
+                    // it is not reported in the answer because it is not the run's document.
+                    if (PySandboxDecision.AnyMatches(openAtStart, s => OpenAtStartMatch(s, d)))
+                    {
+                        SafeError("SECURITY: python sandbox: '" + title + "' raised DocumentCreated during the run but was open before it; the harness left it open and did not report it.");
+                        continue;
+                    }
+
+                    // Amendment A1 (N3): a successful read with no active document (Revit's home screen) means the
+                    // document is not active. A failed read, or no UIApplication at all, is unknown: such a document
+                    // is never closed.
+                    bool activeOrUnknown;
+                    try
+                    {
+                        if (uiApp == null)
+                        {
+                            activeOrUnknown = true;
+                        }
+                        else
+                        {
+                            var active = uiApp.ActiveUIDocument?.Document;
+                            activeOrUnknown = active != null && active.Equals(d);
+                        }
+                    }
+                    catch
+                    {
+                        activeOrUnknown = true;
+                    }
+
+                    var action = PySandboxDecision.DecideCreated(kept, knownInvalid, activeOrUnknown);
+                    var closeReturned = false;
+                    var closeThrew = false;
+                    var stillValid = false;
+                    switch (action)
+                    {
+                        case PyCreatedAction.Close:
+                            try
+                            {
+                                closeReturned = d.Close(false);
+                            }
+                            catch (Exception ex)
+                            {
+                                closeThrew = true;
+                                SafeError("python sandbox: closing '" + title + "' (created by the run) threw.", ex);
+                            }
+
+                            try
+                            {
+                                stillValid = d.IsValidObject;
+                            }
+                            catch
+                            {
+                                stillValid = true;
+                            }
+
+                            break;
+
+                        default:
+                            break;
+                    }
+
+                    var state = PySandboxDecision.CreatedOutcome(action, closeReturned, closeThrew, stillValid);
+                    result.Add(new PyCreatedDoc(title, state));
+
+                    if (state == PyCreatedState.LeftOpen)
+                    {
+                        SafeError("SECURITY: python sandbox: '" + title + "' was created by the run and is still open; the harness did not save it.");
+                    }
+                    else if (state == PyCreatedState.Kept)
+                    {
+                        SafeInfo("python sandbox: '" + title + "' was created by the run and stays open, unsaved (the run was kept).");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SafeError("SECURITY: python sandbox: handling a document the run created failed; '" + title + "' may still be open and unsaved.", ex);
+                    result.Add(new PyCreatedDoc(title, PyCreatedState.LeftOpen));
+                }
+            }
+
+            return result;
+        }
+
         private static string UnconfirmedMessage(string title) =>
             "python sandbox: the rollback of '" + title +
             "' was not confirmed; its changes may still be in the document (SECURITY logged)";
@@ -681,6 +863,37 @@ namespace RvtDevHarness.Shim
             }
 
             return -1;
+        }
+
+        /// <summary>True when both documents are non-null and Equal. A failure answers false (the caller then tracks both, which only costs a second close).</summary>
+        private static bool SameDocumentByEquals(Document? a, Document? b)
+        {
+            try
+            {
+                return a != null && b != null && a.Equals(b);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// The open-at-start guard's comparison for a created document (WP-1.12, N-A2-1): true when
+        /// <paramref name="known"/> is non-null and Equal to <paramref name="candidate"/>. An unreadable comparison
+        /// (it threw) answers true: the document is then left open, never closed. Unlike the dedupe helper above,
+        /// which answers false on a failure (only a second, harmless close of the run's own document is at stake there).
+        /// </summary>
+        private static bool OpenAtStartMatch(Document? known, Document? candidate)
+        {
+            try
+            {
+                return known != null && known.Equals(candidate);
+            }
+            catch
+            {
+                return true;
+            }
         }
 
         /// <summary>Copy of <c>PreviewSandbox.IsSameDocument</c>: reference, Equals, then Title+PathName. A failure answers false.</summary>
@@ -765,6 +978,20 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>The document title sanitised like <see cref="SafeTitle"/>, or null when it is empty or cannot be read.</summary>
+        private static string? TitleOrNull(Document d)
+        {
+            try
+            {
+                var t = PythonHostRegistry.Sanitize(d.Title, MaxTitleLength);
+                return t.Length == 0 ? null : t;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static string SafeTypeName(Exception ex)
         {
             try
@@ -834,6 +1061,15 @@ namespace RvtDevHarness.Shim
             catch
             {
                 // The sandbox must never depend on logging succeeding.
+            }
+        }
+
+        /// <summary>Logs <paramref name="message"/> as an error when there is one (WP-1.12 A1: keeps the branch out of <c>Run</c>). Never throws.</summary>
+        private static void SafeErrorWhenSet(string? message)
+        {
+            if (message != null)
+            {
+                SafeError(message);
             }
         }
     }

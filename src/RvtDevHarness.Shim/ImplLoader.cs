@@ -150,10 +150,13 @@ namespace RvtDevHarness.Shim
         {
             CheckPath(dllPath, coreEntry, log);
 #if NET
-            var alc = new LoaderAlc(dllPath, log);
+            // The core tag is chosen by which static method the kernel called (LoadCore), never by a name or path.
+            var alc = new LoaderAlc(dllPath, log, coreEntry);
             // No global resolve hook on this path (the collectible ALC resolves for itself), so detaching
             // is a no-op that exists only to keep the facade #if-free for callers.
-            return new LoadedImpl(alc.LoadedAssembly, alc.ImplDir, alc, LoaderAlc.CountAliveUnloadedContexts, () => { }, alc.DllBytes, alc.PdbBytes);
+            return new LoadedImpl(alc.LoadedAssembly, alc.ImplDir, alc,
+                coreEntry ? (Func<int>)LoaderAlc.CountAliveUnloadedCoreContexts : LoaderAlc.CountAliveUnloadedContexts,
+                () => { }, alc.DllBytes, alc.PdbBytes);
 #else
             var net48 = new LoaderNet48(dllPath, log);
             return new LoadedImpl(net48.LoadedAssembly, net48.TempDir, net48, () => 0, net48.DetachResolveHook, net48.DllBytes, net48.PdbBytes);

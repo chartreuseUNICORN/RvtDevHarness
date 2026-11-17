@@ -30,8 +30,11 @@ namespace RvtDevHarness.Shim
     /// accepting one change must not leave the session more permissive than the human left it.
     ///
     /// No dialogs, ever (a modal here would block the UI thread and time out every in-flight request): every
-    /// refusal is one INFO log line plus the <c>message</c> the caller surfaces (Revit's own status area for
-    /// a ribbon click, the log alone for an options-bar click).
+    /// refusal is one log line (SECURITY for a run-posted Accept, INFO otherwise; a failure is an ERROR line)
+    /// plus the <c>message</c> out parameter. That text never reaches Revit on a non-Succeeded result: Revit
+    /// shows a non-empty command <c>message</c> in a modal dialog on Cancelled/Failed (H1.5-1), so the ribbon
+    /// commands log it and hand Revit an empty one, and the options bar logs it too. Only a Succeeded
+    /// outcome's text is handed to Revit.
     ///
     /// The <c>origin</c> argument is LOG-ONLY ("ribbon" or "options-bar"). It is never a permission input and
     /// no rail decision is ever made from it — both surfaces are equally human, and both are equally refused
@@ -50,6 +53,15 @@ namespace RvtDevHarness.Shim
 
             try
             {
+                // A run can post the Accept command (design §8.1 E1). Asked before anything else, so a refused
+                // Accept neither reads nor consumes the human's pending change and issues no replay permit.
+                if (!HumanCommandContext.TryAllow("AcceptChange", uiApp != null,
+                        HarnessEventHandlerState.Handler?.IsBusy == true, out var refusal))
+                {
+                    message = "Accept refused: " + refusal;
+                    return Result.Cancelled;
+                }
+
                 var store = PendingChangeState.Store;
 
                 // (a) A request holding the single work-item slot may be mid-transaction on this document.
@@ -302,6 +314,9 @@ namespace RvtDevHarness.Shim
                 // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) AFTER the replay's
                 // own bracket restored the rails, so it runs inside a bracket of its own (WP-1.4e). Never throws.
                 unloadTampered = RailSnapshot.DisposeBracketed(impl, option.ClassName + " (unload)");
+
+                // On R25 the impl's Unloading handler runs inside that dispose, after Replay's own stamp.
+                HumanCommandContext.MarkHarnessActivity();
             }
 
             var result = outcome ?? InvokeOutcome.Error(ErrorCodes.Exception, "the replay produced no outcome");
