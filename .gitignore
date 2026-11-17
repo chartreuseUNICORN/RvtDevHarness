@@ -23,3 +23,7 @@ packages/
 
 # graphify: the whole knowledge-graph output is regenerable (`graphify update .`)
 graphify-out/
+
+# Python bytecode caches (fixture syntax checks create these)
+__pycache__/
+*.pyc
