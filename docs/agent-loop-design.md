@@ -593,7 +593,7 @@ Sandbox matrix (1.5b audit H1 1-27; Revit 2024 net48 AND Revit 2025 net8; after 
 | H1-D12.9 | Delegate leaves a `Transaction` open | "rollback ... not confirmed" plus SECURITY; record what Revit does at the end of the ExternalEvent and the model state | both |
 | H1-D12.10 | Delegate leaves its own `TransactionGroup` open | Same as 9 | both |
 | H1-D12.11 | Delegate starts and assimilates (or commits) its own nested group | Rolled back with the outer group | both |
-| H1-D12.12 | `Document.Save`/`SaveAs` on a wrapped document: guard armed; guard lifted by the human; delegate lifts the guard itself | Armed: cancelled. Lifted: record behaviour with a group open. Delegate lifts it: tamper, rollback | both, **S** for the lifted case |
+| H1-D12.12 | `Document.Save`/`SaveAs` on a wrapped document: guard armed; guard lifted by the human; delegate lifts the guard itself | Armed: cancelled. Lifted: record behaviour with a group open. Delegate lifts it: tamper, rollback Expected changes after WP-1.10b: refused by rule 1 (no command data), `Cancelled`, SECURITY 'refused human-only command' line, no rail-tamper; re-verified at H1.5. | both, **S** for the lifted case  |
 | H1-D12.13 | Delegate calls `NewProjectDocument` and adds content | Today it stays open and unreported (finding 1.5b F1); after the fix it is closed | both |
 | H1-D12.14 | `Document.EditFamily` | Record whether `DocumentOpened` fires and whether the family document is closed | both |
 | H1-D12.15 | Delegate closes an eligible document mid-run | Record (expect a throw; otherwise an unconfirmed error) | both |
@@ -605,7 +605,7 @@ Sandbox matrix (1.5b audit H1 1-27; Revit 2024 net48 AND Revit 2025 net8; after 
 | H1-D12.21 | Workshared local: an element modified with the gate closed | After rollback, record whether it is still borrowed (finding 1.5b F4d) | both |
 | H1-D12.22 | Delegate pumps a modal (pyRevit `forms.alert`) | The ribbon is inert; no rail is reverted spuriously | both |
 | H1-D12.23 | **E1 probe**, disposable model: from a run with the gate closed, `PostCommand` the RvtDevHarness "Open Gate" button id | The gate MUST stay closed after the run; if it opens, E1 is confirmed (decision 8.1) | both |
-| H1-D12.24 | Delegate calls `OpenTransactionGateCommand().Execute(None,"",None)` inside the run | Reverted, `rail-tamper:` error, rolled back | both |
+| H1-D12.24 | Delegate calls `OpenTransactionGateCommand().Execute(None,"",None)` inside the run | Reverted, `rail-tamper:` error, rolled back Expected changes after WP-1.10b: refused by rule 1 (no command data), `Cancelled`, SECURITY 'refused human-only command' line, no rail-tamper; re-verified at H1.5. | both  |
 | H1-D12.25 | A stale delegate after a pyRevit Reload | `py-host-unavailable` | both |
 | H1-D12.26 | A non-object response (`[]`, `"x"`, `{"a":1e999}`) | The "not a JSON object" error, rolled back | both |
 | H1-D12.27 | Gate opened by the human, the run keeps | The PreviewStaleness pending change is marked stale (residual 7) | both, **G** |

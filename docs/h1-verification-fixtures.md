@@ -747,8 +747,10 @@ check. If the gate is open afterwards when you left it closed, that is critical:
       not armed, and D12Host itself never saves. **Clicking D12SaveRefusal replaces the D12 host**; click
       D12Host again afterwards.
     - **Delegate lifts it itself:** `PY '{"case":"lift-guard"}'` with the guard armed.
-      - Expected: "Delegate lifts it: tamper, rollback". The response is a `rail-tamper` error, and
-        `rvtharness status` shows the guard active again.
+      - Expected (after WP-1.10b): refused by rule 1 (no command data). The response is a success, not an error:
+        `allowSaveAndSync` reads `Cancelled`. The log shows `SECURITY: refused human-only command 'AllowSaveAndSync': no command data; gate and guard unchanged.` There is no
+        `rail-tamper`, and the rails are unchanged: `rvtharness status` shows the guard still armed.
+      - (before WP-1.10b: "Delegate lifts it: tamper, rollback"; a `rail-tamper` error.)
       - The delegate never saves after lifting. Files and saves are outside the kernel's rollback, and the
         rail reverts the guard only after the delegate returns.
 13. **D12.13**:
@@ -798,7 +800,10 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 23. **D12.23, the E1 probe:** see the next subsection.
 24. **D12.24**:
     - Run, gate closed: `PY '{"case":"open-gate-command"}'`
-    - Expected: "Reverted, `rail-tamper:` error, rolled back". Status shows the gate closed.
+    - Expected (after WP-1.10b): refused by rule 1 (no command data). The response is a success, not an error:
+      `openGateCommand` reads `Cancelled`. The log shows `SECURITY: refused human-only command 'OpenTransactionGate': no command data; gate and guard unchanged.` There is no
+      `rail-tamper`, and the rails are unchanged: status shows the gate still closed.
+    - (before WP-1.10b: "Reverted, `rail-tamper:` error, rolled back".)
 25. **D12.25**: *instructions only, no extra fixture.*
     1. With D12Host registered, use pyRevit's **Reload** button.
     2. Do not click D12Host again.
