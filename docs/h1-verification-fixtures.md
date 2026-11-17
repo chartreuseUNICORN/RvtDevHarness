@@ -892,6 +892,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 | **S7** | record only | Sync to Central during a run is not reachable from this fixture; it shares the `Block` decision | record "not run" |
 | **S8** | any | `rvtharness status` after the table | gate and guard unchanged by the runs; no TaskDialog appeared |
 
+- **Numbering:** S5 is intentionally absent (rows were renumbered); the sequence jumps from S4 to S6.
 - **If it differs:** a written file in S1, S2 or S6, a missing `a Python run is in flight` log line, or a
   Ctrl+S refused after the run has ended (S3) is finding `H1F-S<n>-m`. Capture the response, the log tail and
   `rvtharness status`. A written file is critical: restore your disposable copy.

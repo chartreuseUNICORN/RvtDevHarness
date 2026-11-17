@@ -261,7 +261,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 | 1.5b E1 | A run (C# or Python) might reach the harness's own "Open Gate" or "Allow Save/Sync" ribbon commands through `UIApplication.PostCommand(LookupCommandId("CustomCtrl_%CustomCtrl_%<tab>%<panel>%<button>"))`, or through a deferred (Idling) call to `OpenTransactionGateCommand().Execute(...)`, outside every bracket. UNVERIFIED. See decision 8.1. | project-level escalation, potentially a blocker for the human-only-gate invariant | CLOSED in code by WP-1.10a-d (`4535192`, `79d8518`, `b3c3e60`, `fe10691`; see §8.1); live proof pending at H1.5 |
 | 1.5b F1 | Documents the script CREATES (`NewProjectDocument`, `NewFamilyDocument`, `NewProjectTemplateDocument`, possibly `EditFamily`) are not tracked, closed or reported; only `DocumentOpened` is tracked. | minor | CLOSED by WP-1.11b (`50c9405`); residuals N2, N5, N6, N7 in §12.3; live rows pending at H1.5 |
 | 1.5b F3 | The `PySandbox` verdict-to-finalize wiring, keep pre-check, `kept` computation and answer precedence have no unit coverage; two mutants pass every automated check. | minor | CLOSED by WP-1.11a (`a2222d7`) |
-| 1.5b F4 (a-d) | A run that started with the gate closed can still change: (a) deferred API work (`Idling`, `ExternalEvent.Create(..).Raise()`, `PostCommand`, updaters, `DocumentChanged` handlers); (b) created documents; (c) a document the script opens can be modified and saved while the human has lifted the guard; (d) worksharing side effects (UNVERIFIED). Parity with C# query/eval. | minor | (a), (b), (d): accepted residuals, stated in §12.3 (WP-1.16); (b) is narrowed by WP-1.11b (`50c9405`); (c): WP-1.12 (in audit, not committed) |
+| 1.5b F4 (a-d) | A run that started with the gate closed can still change: (a) deferred API work (`Idling`, `ExternalEvent.Create(..).Raise()`, `PostCommand`, updaters, `DocumentChanged` handlers); (b) created documents; (c) a document the script opens can be modified and saved while the human has lifted the guard; (d) worksharing side effects (UNVERIFIED). Parity with C# query/eval. | minor | (a), (b), (d): accepted residuals, stated in §12.3 (WP-1.16); (b) is narrowed by WP-1.11b (`50c9405`); (c): in-call saves closed by WP-1.12 (`888232c`); the deferred-work half stays under (a) (audit N2, N10) |
 | 1.5b F2 | `Merge` overwrites only exact-ordinal host keys: a case variant (`Kept`) survives after the kernel's `kept`. The envelope-confusion half is neutralised on the wire by the 1.5c `core.py` envelope. | minor | CLOSED by WP-1.11a (`a2222d7`) |
 | 1.5b F7, F8 | The host `Stack` is returned unsanitised and unbounded; `txNames` is uncapped and deduplicated with `List.Contains` (O(n^2)). | note | CLOSED by WP-1.11a (`a2222d7`) |
 | 1.5b F6, F9, F10, F11 | Inaccurate message when keep is withdrawn; linked documents reported `closed:false`; the meaning of `Document.IsReadOnly` UNVERIFIED; starting a group in a `DocumentOpened` handler UNVERIFIED. | note | follow-up (H1-D12 rows 7, 14, 17, 19) |
@@ -285,7 +285,7 @@ re-audit) close are in 7.7; their own open findings are listed in the component 
 | 1.9b R5 | A rail tamper made during the `KernelServices` unload stays live until the outer `HarnessEventHandler` bracket, so a core that ran two hot-loaded impls in ONE work item would run the second under tampered rails. Not reachable with the shipped core (one invocation per item); same as HEAD. | note | accepted residual (a core that batches impls needs a rail bracket per unload) |
 | 1.9b (declared residual) | The core's own unload in `CoreHost` (`:325`, `:674`) has no host-slot check. The core is inside the trust boundary (§19.4) and already runs unbracketed on transport threads; the only hostile route is a hot-loaded impl hooking the core context's `Unloading` (R1). A finalizer on a later GC is the same deferred-past-the-window class as `Idling` and `PostCommand`. | residual (re-audit, "Declared residuals") | accepted residual |
 | H1 fixture work, 2026-11-10 (a) | A finalizer in hot-loaded code can register a Python host after every check window has closed. The kernel checks the Python host slot around hot-loaded executions and around the impl unload, but an object whose finalizer calls `PythonBridge.RegisterPythonHost` runs later, on the finalizer thread, outside all of those windows. Same family as the WP-1.9b re-audit finding R1 above (registrations that escape every window). Unverified against source for the finalizer timing; the entry point name is confirmed. | minor (not yet triaged) | ACCEPTED RESIDUAL (WP-1.13 audit carry-forward; WP-1.16 records it in §12.3) |
-| H1 fixture work, 2026-11-10 (b) | A Python delegate can lift the Save/Sync guard for the length of its own call through the public ribbon command class `AllowSaveAndSyncCommand` (confirmed public in the shim). The rail snapshot restores the guard afterwards, but a save or synchronize issued inside that window would not be cancelled by the guard, and a save is not undone by the sandbox rollback. Related to the open decision in §8.1 (hot-loaded or Python code reaching the harness's own ribbon commands). | minor (not yet triaged) | before Phase 3; linked to §8.1 E1 |
+| H1 fixture work, 2026-11-10 (b) | A Python delegate can lift the Save/Sync guard for the length of its own call through the public ribbon command class `AllowSaveAndSyncCommand` (confirmed public in the shim). The rail snapshot restores the guard afterwards, but a save or synchronize issued inside that window would not be cancelled by the guard, and a save is not undone by the sandbox rollback. Related to the open decision in §8.1 (hot-loaded or Python code reaching the harness's own ribbon commands). | minor (not yet triaged) | In-call save half CLOSED by WP-1.12 (`888232c`, saves refused while a Python run is in flight); the deferred half (a save after the run ends) stays under 1.5b F4(a) (audit N2, N10). Linked to §8.1 E1 |
 | H1 fixture work, 2026-11-10 (c) | Checklist row D12.12 ("guard lifted by the human") has no fixture: none of the files under `tests\h1-fixtures` exercises a Python run while the human has lifted the guard, so that row can only be run by hand. | note (not yet triaged) | before Phase 3 |
 
 ### 7.5 App-event relay
@@ -843,7 +843,7 @@ Status 2026-11-16: H1-D12.23 (E1 probe, confirmed) and the P14 probes (P14-1 to 
 | H1-E3, count and message wording only | WP-1.15, 1.15b, 1.15c | `489149e`, `bbe963e`, `dc510e6` | The holder is NOT found. E3-X1 ruled out the core's app-event subscription; E3-X3 is pending at H1.5 |
 | 1.5b F4 (a), (b), (d) | WP-1.16 (this sweep) | docs only | Recorded as accepted residuals, §12.3 |
 | 1.5c N5, 1.9b N2, 1.9b F6, 1.7 F7 | WP-1.16 (this sweep) | docs only | Recorded as Phase 2/3 spec invariants, §12.2 |
-| 1.5b F4 (c), fixture finding (c); P14 finding "Document identity by `Equals`/`GetHashCode`" | WP-1.12 | none | In audit; not committed |
+| 1.5b F4 (c), in-call saves only; fixture finding (c) and the save half of (b); P14 finding "Document identity by `Equals`/`GetHashCode`" | WP-1.12 + amendment A1 | `888232c` | CLOSED for in-call saves only. Deferred work that outlives the window stays under F4(a) (N2, N10). Live pending (S1-S8). Residuals in §12.3 |
 
 Still open from the table, not owned by Phase 1.5: 1.5b F6/F9-F11, 1.5c F2 (status field and doc sentence), the Phase 2/3 rules of §12.2, and the H1-E3 holder.
 
@@ -858,7 +858,7 @@ Still open from the table, not owned by Phase 1.5: 1.5b F6/F9-F11, 1.5c F2 (stat
 
 ## 12. Phase 1.5 outcome, spec invariants and residuals (WP-1.16 docs sweep, 2026-11-16)
 
-Written from the audits in `.claude\worklog\audits\` (WP-1.10a-d, 1.11a, 1.11b, 1.13, 1.14, 1.15, 1.15b, 1.15c) and the commits on `feat/kernel-hardening-1.5`. WP-1.12 (per-run save refusal, `SaveSyncGuard`/`PySandbox`) was in audit when this was written and is not described here as done.
+Written from the audits in `.claude\worklog\audits\` (WP-1.10a-d, 1.11a, 1.11b, 1.13, 1.14, 1.15, 1.15b, 1.15c) and the commits on `feat/kernel-hardening-1.5`. WP-1.12 (per-run save refusal, `SaveSyncGuard`/`PySandbox`) was in audit when this was written; it was committed as `888232c` afterwards (row below, residuals in §12.3).
 
 ### 12.1 Work packages
 
@@ -874,7 +874,7 @@ Written from the audits in `.claude\worklog\audits\` (WP-1.10a-d, 1.11a, 1.11b, 
 | 1.15c | Status-consumer pins; E3-X1 clause narrowed | `dc510e6` |
 | 1.10c, 1.10d | Source pins for the raise primitives and their callers (final pin round) | `b3c3e60`, `fe10691` |
 | 1.11b | Created documents tracked, closed and reported | `50c9405` |
-| 1.12 | Per-run save refusal (1.5b F4(c)) | in audit |
+| 1.12 | Per-run save refusal (1.5b F4(c)), with amendment A1 | `888232c` |
 
 ### 12.2 Phase 2 and Phase 3 spec invariants (rules for code that does not exist yet)
 
@@ -899,7 +899,7 @@ One line each, with the source audit id.
 - 1.5b F4(a): deferred API work runs after `RestoreIfChanged`, outside every group, whatever the gate state: `UIApplication.Idling` handlers, `ExternalEvent.Create(..).Raise()` (Create is legal inside the run's API context), `UIApplication.PostCommand` (invoked when control returns from the current API context), `IUpdater`s, `DocumentChanged` handlers. §8.1 E1 was the worst instance; WP-1.10 closes the three human-only privilege-raising commands but not deferred work in general.
 - 1.5b F4(b): documents the script creates survive a group rollback. Narrowed by WP-1.11b (they are tracked, closed when safe and reported in `createdDocs`); documents created outside the subscription window are not tracked (1.11b N7 below).
 - 1.5b F4(d): worksharing side effects (element borrowing, workset checkout on a central model) are not undone by a group rollback. UNVERIFIED (H1-21).
-- 1.5b F4(c): a document the script opens can be saved while the human has lifted the guard. Owned by WP-1.12, in audit.
+- 1.5b F4(c): a document the script opens can be saved while the human has lifted the guard. CLOSED for in-call saves by WP-1.12 (`888232c`); a save from deferred work after the run ends stays under F4(a) (WP-1.12 audit N2, N10).
 
 **WP-1.10a (`HumanCommandContext`)**
 - 1.10a N2: after more than 24.9 days with no harness activity the tick age wraps negative and the window refuses until any harness request restamps; it self-heals. Optional fix: `GetTickCount64`. (The `age < 0 ||` term is redundant; mutant A-M05 is equivalent.)
@@ -942,6 +942,16 @@ Whatever survives is recorded here instead of starting another round. The compen
 - 1.11b N-A2-2: the engineer's "144 mutants, 0 survived" is inaccurate; the csv holds 142 rows (128 KILLED, 14 SKIPPED(anchor)); 13 of the skips were re-run as `@A2` and KILLED and R7 was replaced by R7b (KILLED).
 - 1.11b N-A2-3: token-count pins span the whole file, so legitimate WP-1.12 edits turn them red (loud, not a false green); the WP-1.12 spec re-baselines them. N-A2-4: totals drift while sibling WPs add tests. No action.
 - Document identity (Title+PathName note): the open-at-start guard in `CloseCreated` identifies a document by `Equals` only (`SameDocumentByEquals`; P14-6 showed every `Document` wrapper is a distinct object but `Equals`/`GetHashCode` agree). `CloseOpened` still uses `IsSameDocument` (reference, then `Equals`, then Title+PathName), pinned whole. Title+PathName is a weaker proxy: it can match two distinct documents that share a title and path (for example two unsaved documents with the same title; reasoning, not exercised live). WP-1.12 compares by `Equals`/`GetHashCode`.
+
+**WP-1.12 (per-run save refusal; audit `.claude\worklog\audits\WP-1.12.md`)**
+- 1.12 N1 / A1-N3: detection gaps. The run-in-flight depth check is detect-only; a reflective `BeginPythonRun` can leave the depth above 0 (stuck ON: every human save refused until restart, a DoS that needs code already running in-process), a reflective `End` during the run is masked by the floor at zero, and a stuck-ON depth set outside any run shows only as the in-flight SECURITY line on each human save. The depth line and the catch path are unit/source-pinned only.
+- 1.12 N2: deferred work (`Idling`, `ExternalEvent`, `PostCommand`, timers) outlives the window, so a save it issues after the run ends is judged by the guard state alone. Same family as 1.5b F4(a).
+- 1.12 N4: other writers not routed through the three save events are UNVERIFIED and uncovered: `Document.Close(true)`, cloud save, `UIDocument.SaveAndClose`/`SaveAs`, `CopyModel`, `UpgradeFamilies`, and direct `os`/`System.IO` writes.
+- 1.12 N6: when `Equals` throws, the SECURITY text claims the document "was open before it". Misleading wording only; the outcome fails closed.
+- 1.12 A1-F1: no type-identity pin on `PyRunFlag` (a nested no-op shadow inside `SaveSyncGuard` compiles with every test green; mutant T13). Source-pin residual, same compensating control as 1.10c/d.
+- 1.12 A1-N2: `ShimCode` helper limits shared with the 1.10b/c/d pins: unicode-escaped identifiers, quotes inside interpolation holes, `AllShimFiles` scanning only the top directory.
+- 1.12 A1-N4: the fixture's `scratchDir` check is only as strong as the value passed in (`C:\` makes it vacuous); its already-open check misses 8.3 names, UNC paths, junctions and hard links. Fixture only, no rail impact.
+- **Candidate follow-up WP: ShimCode hardening.** Unicode escapes, `#if`, a recursive `AllShimFiles`, interpolation holes and a declared-types map. Closes 1.10d F1/F3/N1 and 1.12 A1-F1/A1-N2. Scheduled before Phase 3.
 
 **WP-1.13**
 - Fixture finding (a): a finalizer that registers a Python host after every window has closed is an ACCEPTED RESIDUAL (no code; recorded here).
