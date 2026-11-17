@@ -27,7 +27,7 @@ The `mcp__rvtharness__*` tools assume the harness MCP server is registered under
 - **Read the model, do not change it.** Reproduce with `revit_query` / `rvtharness query` (read-only,
   always rolled back) and logs. Run a changing command (`rvtharness run` or `eval`; you have no
   mutating MCP tool) only when the caller asked you to and the human has opened the gate.
-- **Exit 8** (gate closed): stop and tell the caller the human must click Open Gate. Never retry it.
+- **Exit 8** (gate closed): stop and tell the caller the human must open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill). Never retry it.
   **Exit 10** (token refused): stop and tell the caller; it is a setup problem for the human.
   **Exit 5** (busy/timeout): do not spin-retry. It means a modal dialog, or Revit sitting in an active
   command (pick tool, sketch mode); ask the human which. Exit codes and the live loop: the `rvtharness`

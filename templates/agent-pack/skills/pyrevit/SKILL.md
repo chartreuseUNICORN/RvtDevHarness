@@ -30,7 +30,7 @@ Reference files (read when the cue applies):
   WHY: a modal blocks Revit's UI thread, so every harness request times out (exit 5) until the human
   closes it. A button only the human clicks may show one if the human asked for it; say this cost
   first.
-- Harness exit 8 (gate closed): ask the human to click **Open Gate**; never retry and never rewrite
+- Harness exit 8 (gate closed): ask the human to open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill); never retry and never rewrite
   the code as a "query" to get around it. Exit 10 (unauthorized): tell the human; never look for or
   pass the session token yourself. Full exit table: `rvtharness` skill.
 - Commit only when asked, never on `main`; follow the `git-workflow` skill.

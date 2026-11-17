@@ -16,7 +16,7 @@ trust the canary, not behaviour. Setup of the harness and of this repo:
 - The human starts and closes Revit, approves the unsigned-add-in security dialog, opens the gate
   and lifts the save guard. **Never launch, kill or restart Revit; never attach a debugger, dump or
   profiler tool to it** (a `dotnet-dump collect` once hung Revit and Windows closed it). Ask instead.
-- **Exit 8 (gate closed): stop and ask the human to click Open Gate. Never retry, and never rewrite
+- **Exit 8 (gate closed): stop and ask the human to open the gate on the RvtDevHarness ribbon (the "Open Gate" button on older harness builds; on newer builds the gate toggle, which reads "Gate CLOSED" until one click opens it). Never retry, and never rewrite
   the code as a `query` to get around it.**
 - **Exit 10 (unauthorized): a session-token problem. Tell the human; never look for, print, copy or
   pass the token yourself.**
@@ -127,7 +127,7 @@ Nothing persists until the human clicks **Accept** on the harness options bar un
 
 | Rail | Default | Changed by | Effect |
 |---|---|---|---|
-| Transaction gate | CLOSED at every Revit start | human only: ribbon **Open Gate** / **Close Gate** | any hot-loaded type not marked `[HarnessQuery]` is refused with exit 8: `run`, `reload-run`, `eval`, and the ribbon **Re-run last** (refused with Revit's own "command failed" dialog) |
+| Transaction gate | CLOSED at every Revit start | human only: the ribbon gate control: the **Open Gate** / **Close Gate** buttons on older builds, or the single toggle ("Gate CLOSED" / "Gate OPEN", one click flips it) on newer builds | any hot-loaded type not marked `[HarnessQuery]` is refused with exit 8: `run`, `reload-run`, `eval`, and the ribbon **Re-run last** (refused with Revit's own "command failed" dialog) |
 | Save/Sync guard | ON | human only: ribbon **Allow Save/Sync** (until Revit restarts) | `Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled and logged `SaveSyncGuard blocked ...` |
 
 The gate decides on the loaded TYPE, not on the verb, so sending a mutating command as a query does
@@ -150,7 +150,7 @@ goal is to persist the model.
 | 5 | busy or ExternalEvent timeout | do NOT spin-retry. Two causes: a modal dialog is open, OR Revit is in an active command awaiting input (pick tool, sketch mode). Ask the human to close the dialog, or click the drawing area and press Esc. The abandoned item is skipped safely; the next run is clean |
 | 6 | stale load: canary mismatch | results are VOID. Rebuild and rerun; if persistent, the human restarts Revit |
 | 7 | usage/config error, ambiguous session, or preflight refusal | fix the invocation: bad name, unresolved `{token}`, forbidden token, or 2+ sessions needing `--pid`/`--revit-version` |
-| 8 | transaction gate closed | nothing ran. Ask the human to click **Open Gate**. Never retry first |
+| 8 | transaction gate closed | nothing ran. Ask the human to open the gate on the RvtDevHarness ribbon (see the gate rail above). Never retry first |
 | 9 | core contract mismatch | the harness's own parts disagree: the human reinstalls the shim (harness repo) with Revit closed |
 | 10 | unauthorized (session token missing or rejected) | nothing ran. Tell the human: usually CLI and shim are different builds, or Revit was not restarted after a shim install. Never touch the token |
 | 11 | `py-host-unavailable` | not reachable through the shipped CLI verbs or MCP tools today (see below). If it appears, report it verbatim to the human; retry once only if the message says pyRevit was reloading; otherwise do not retry |

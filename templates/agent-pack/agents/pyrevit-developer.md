@@ -30,7 +30,7 @@ describes, read-only verbs only (`status`, `query`, `logs`).
   dialogs), hooks and `startup.py` included; report in the pyRevit output window. WHY: a modal blocks
   Revit's UI thread and every harness call times out (exit 5). A button only the human clicks may
   show one if the human asked for it; state that cost first. The rule's owner: `rvtharness`.
-- **Exit 8** (gate closed): ask the human to click **Open Gate**; never retry, never rephrase the code to
+- **Exit 8** (gate closed): ask the human to open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill); never retry, never rephrase the code to
   dodge the gate. **Exit 10** (unauthorized): tell the human to fix the harness install; never look for,
   print or pass the session token. **Exit 11** and why the harness does not run Python for you: the
   `rvtharness` skill ("Exit 11 in full"); the human clicks the button.

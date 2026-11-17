@@ -157,7 +157,7 @@ dependencies, net48 vs net8), `revit-test` (in-Revit tests), `pyrevit` (pyRevit 
 Safety rails (never weaken):
 - The human owns Revit: the agent never starts, kills or restarts it, and never attaches a debugger,
   dump tool or profiler to it.
-- Exit 8 = transaction gate closed: ask the human to click Open Gate; never retry. Exit 10 = session
+- Exit 8 = transaction gate closed: ask the human to open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill); never retry. Exit 10 = session
   token refused: tell the human.
 - Never call Save, SaveAs or SynchronizeWithCentral.
 - No modal dialog (TaskDialog, MessageBox, pyRevit forms.alert, modal WPF) on any path an agent runs.

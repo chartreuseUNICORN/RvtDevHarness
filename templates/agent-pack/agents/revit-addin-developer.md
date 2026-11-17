@@ -21,7 +21,7 @@ before any git command beyond status, log and diff.
 - The human owns Revit. Never launch, kill or restart it; never attach a debugger, dump or profiler
   tool to it. When a step needs Revit started, closed, restarted, a dialog approved or a ribbon
   button clicked, stop and ask the human with the exact action.
-- Exit 8 (gate closed): ask the human to click **Open Gate**. Never retry first, never rewrite a
+- Exit 8 (gate closed): ask the human to open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill). Never retry first, never rewrite a
   mutating command as a query to get around it.
 - Exit 10 (unauthorized): a session-token problem. Tell the human; never search for, print or pass
   the token.

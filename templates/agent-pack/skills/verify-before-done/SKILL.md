@@ -31,7 +31,7 @@ Done means all three legs, each with fresh evidence:
      human: what to do, and what they should see.
 
 The live-session loop, gates and exit codes: the `rvtharness` skill. Exit 8 means the transaction gate
-is closed: ask the human to click Open Gate, and do not retry until they say it is open. Exit 10 means
+is closed: ask the human to open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill), and do not retry until they say it is open. Exit 10 means
 the session token was refused: tell the human. Neither is a test failure, and neither is "done".
 
 ## The gate before a claim
