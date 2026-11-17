@@ -306,7 +306,7 @@ Never ask to lift the save guard unless the human's stated goal is to persist th
 | 8 | transaction gate closed | nothing ran. Ask the human to click **Open Gate**; rerun. Do not rewrite the code as a "query" to get around it |
 | 9 | core contract mismatch | the core was built against a different Protocol contract than the running shim expects — reinstall the shim (`rvtharness install-shim`) |
 | 10 | unauthorized: the session token was missing, unreadable or rejected | nothing ran. Almost always the CLI and the installed shim are different builds, or Revit was not restarted after `install-shim`. Tell the human to run `rvtharness install-shim` with Revit closed and restart Revit. Never look for, print, copy or pass the token yourself. A v1 CLI shows this as exit 1 with `Error [unauthorized]` (it predates exit 10) |
-| 11 | no Python host registered | not produced until the pyRevit bridge ships; treat as "feature unavailable" |
+| 11 | `py-host-unavailable` (`ExitCodes.PyHostUnavailable`) | produced only when a core calls `IHarnessKernel.InvokePython` while the Python bridge is not live, no host is registered, or the host threw. The shipped core, CLI verbs and MCP tools never call `InvokePython`, so a consumer does not see exit 11 through them today, and registering a pyRevit host does not enable Python runs from the agent. If it appears anyway, report it verbatim to the human; retry once only if the message says pyRevit was reloading; otherwise do not retry |
 
 ## HTTP transport (for tools other than the CLI)
 
