@@ -41,7 +41,7 @@ trust the canary, not behaviour. Setup of the harness and of this repo:
 
 ```powershell
 rvtharness status                    # always safe: sessions, gate, guard, core, pending change
-rvtharness query  '<C# expression>'  # read model state as JSON; never gated, always rolled back
+rvtharness query  '<C# expression>'  # read model state as JSON; never gated, cannot change the model
 rvtharness eval   '<C# statements>' --transaction 'name'   # change the model; GATED
 rvtharness preview '<C# statements>' --transaction 'name' --label 'L'  # dry run; human Accepts
 rvtharness reload-run <name>         # build -> hot-load -> run a hotreload.json command -> canary
@@ -73,8 +73,10 @@ null: guard it), `result` (`object`). Default usings: `System`, `System.Linq`,
 `Dictionary<string, object>`, a `List<Dictionary<string, object>>` (one row per element), a scalar or
 a string; it prints as JSON. Return counts and invariants rather than dumping whole element lists.
 
-- `query`: an expression (no `;`, no `return`) is returned directly; statements must `return` or set
-  `result`. It runs inside a harness-owned transaction that is always rolled back. The CLI refuses
+- `query`: an expression (no `;` anywhere, even inside a string literal, and no `return`) is returned
+  directly; statements, or an expression containing `;`, must `return` or set `result` (`return "a; b";`).
+  With the gate closed it runs inside a harness-owned transaction that is always rolled back; with the
+  gate open it has no transaction at all and any model change throws `ModificationOutsideTransactionException`. The CLI refuses
   (exit 7) query text containing `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(`,
   `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`, `GetMethod(`, `Invoke(` or `dynamic`. Need any of
   those? It is an `eval`.
@@ -122,6 +124,11 @@ Nothing persists until the human clicks **Accept** on the harness options bar un
   3D view when the human switches views; Accept then refuses it. Ask for Accept/Reject before
   anything else, and never clear or re-preview between asking the human to look and their answer.
 - A throwaway model needs at least one element (a wall) before a preview is worth checking.
+- If a mutating snippet throws AFTER it changed the model, the real exception is masked as
+  `SEHException (0x80004005)` with `IDirectContext3DServerBridge.getBoundingBox_` in the stack, on the
+  preview and the `eval --transaction` paths (root cause not established). The overlay is not broken; the
+  snippet threw, and nothing is committed. Bisect the steps with the recipe in
+  `references/troubleshooting.md`.
 
 ## Gates
 
