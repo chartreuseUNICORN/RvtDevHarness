@@ -181,6 +181,8 @@ HTTP — nothing MCP-shaped runs inside Revit. This repo's own `.mcp.json` wires
 Claude Code. Run `rvtharness install-mcp --print-config` for the Claude Desktop/Code config snippets.
 Use `install-mcp --config-only` when a Claude Code or Claude Desktop session already has the bridge
 open, since the running exe is locked and a redeploy would otherwise be refused.
+Step-by-step client setup (Claude Desktop config, `mcp.json` repo allow-list, per-session steps,
+troubleshooting): [CONNECTIONS.md](CONNECTIONS.md).
 Full architecture, security notes, and the live-verification log: design doc §20. Operational details
 (tool→verb table, ribbon labels, client wiring): the `rvtharness` skill's "MCP" section.
 
