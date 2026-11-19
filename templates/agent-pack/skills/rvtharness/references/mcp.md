@@ -46,6 +46,11 @@ lines).
 `stdoutTail` holds its last 4096 characters and `truncated` is true. React to `exitCode` with the
 table in SKILL.md.
 
+Known issue: when `revit_eval` previews (`previewed:true`), `changeSetId` and `state` can come back as
+empty strings even though the preview succeeded (the CLI JSON inside `stdout` has `"state":"awaiting-human"`
+and a real `changeSetId`). Read them from the JSON line in `stdout`, or call `harness_status` and read
+`pendingChange`.
+
 ## Size and time limits
 
 - A long call (`revit_run` with a rebuild, `harness_test`) can exceed the client's own tool timeout.

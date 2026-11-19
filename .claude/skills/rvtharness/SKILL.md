@@ -149,13 +149,24 @@ Snippet contract (in scope inside the generated method):
   Keep outputs small and structured — you are reading them back as text.
 
 `query` — read-only. An expression (no `;`, no `return`) is returned directly:
-`rvtharness query "doc == null ? \"no document\" : doc.Title"`. Statements work too if they `return`
+`rvtharness query "doc == null ? \"no document\" : doc.Title"`. The check is textual: a `;` anywhere,
+even inside a string literal, makes the CLI wrap the text as statements, so `"a" + "; b"` fails with
+`CS1002: ; expected` — write it as `return "a" + "; b";`. Statements work too if they `return`
 or set `result`. The generated type is marked `[HarnessQuery]`, so the gate does not apply — instead
-the shim runs it inside its own transaction on the active document and **always rolls it back**, so a
+while the gate is closed the shim runs it inside its own transaction on the active document and **always rolls it back**, so a
 query cannot change the model even by accident (a nested `Transaction.Start()` fails; no document open
 → no sandbox needed). The CLI refuses (exit 7) any query text containing `Transaction`,
 `SubTransaction`, `TransactionGroup`, `.Delete(`, `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`, or
 reflection (`GetMethod(`, `Invoke(`, `dynamic`) — if you need any of those, it is an `eval`.
+
+The sandbox depends on the gate (verified live, Revit 2024, 2026-11-18). With the gate **closed** the
+query runs inside the shim-owned transaction that is always rolled back, so element-creating code in a
+query works and is discarded (a `Wall.Create` succeeded and the wall count was unchanged afterwards).
+With the gate **open** there is no sandbox transaction: a model change throws
+`ModificationOutsideTransactionException` ("Modifying is forbidden because the document has no open
+transaction") and `doc.Regenerate()` throws `InvalidOperationException`. Either way a query cannot change
+the model; to probe mutating code with the gate open, use the `eval` recipe under "Debugging a mutating
+snippet that fails".
 
 `eval` — may modify the model; **gated**. `--transaction "name"` wraps the body in
 `using (var t = new Transaction(doc, name)) { t.Start(); … t.Commit(); }` (fails if no document) and
@@ -257,6 +268,36 @@ builds). **Preview never returns exit 8**: it does not consult the gate at all, 
 whole point of calling `revit_preview`/a closed-gate `revit_eval`. Re-running the same snippet doubles
 the pending options rather than fixing anything; ask the human to Accept or Reject the one that is
 already there, or call `revit_preview_clear` first if the proposal is now obsolete.
+
+### Debugging a mutating snippet that fails
+
+When a mutating snippet throws AFTER it has already changed the model, the real exception is replaced by
+`System.Runtime.InteropServices.SEHException (0x80004005): External component has thrown an exception.`
+with a stack of `at _CxxThrowException(...)` / `at Autodesk.Revit.Proxy.DB.DirectContext3D.IDirectContext3DServerBridge.getBoundingBox_(...)`.
+Seen on the preview path (gate closed, or `preview:true`) and on the apply path (`eval --transaction` with
+the gate open); reproduced with a snippet that creates one wall and then throws
+`InvalidOperationException`. The same exception thrown BEFORE any model change comes back correctly as the
+managed exception with a useful stack. Root cause not established. The DirectContext3D frame does NOT mean
+the preview overlay is broken — the snippet threw. Nothing is committed in that case (the transaction rolls
+back). To find the real error, bisect the body step by step:
+
+- **Gate closed:** run the body as a `revit_query` / `rvtharness query`, each step in its own try/catch
+  that appends to a `List<object>`, and `return` the list. The sandbox rolls everything back. The query
+  preflight forbids `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection, so the
+  probe must not contain them.
+- **Gate open:** run `revit_eval` / `rvtharness eval` WITHOUT `--transaction`, open your own
+  `using (var t = new Transaction(doc, "probe")) { t.Start(); ...steps...; t.RollBack(); }` and set
+  `result = log;`. Nothing persists.
+
+```csharp
+var log = new List<object>();
+Action<string, Action> step = (name, a) => { try { a(); log.Add(name + ": ok"); } catch (Exception e) { log.Add(name + ": " + e.GetType().Name + " " + e.Message); } };
+step("create wall", () => { /* first modifying call */ });
+step("next step", () => { /* ... */ });
+return log;   // in the eval variant: result = log;
+```
+
+Once the failing step is fixed, run the real change once with `--transaction` (or as a preview).
 
 ## Gates — what the shim refuses, and who can change it
 
@@ -503,10 +544,20 @@ character); when `stdout` itself was cut, `stdoutTail` holds its last 4096 chara
 removes a pending set; build/reload/test change files, not the model) and `revit_preview_clear` is also
 `idempotentHint: true`; all eleven are `openWorldHint: false`.
 
+Known issue (observed 2026-11-18): when `revit_eval` previews (`previewed:true`), `structuredContent.changeSetId`
+and `state` can come back as empty strings even though the preview succeeded (the CLI JSON inside `stdout` had
+`"state":"awaiting-human"` and a real `changeSetId`). The cause is in `src\RvtDevHarness.Mcp\PreviewToolShaping.cs`
+(the summary parse returns null and lines ~211-214 default to empty); not fixed yet. Until it is, read
+`state`/`changeSetId` from the JSON line in `stdout`, or call `harness_status` and read `pendingChange`.
+
 ## Troubleshooting
 
 | Symptom | Cause / action |
 |---|---|
+| `SEHException` ("External component has thrown an exception") with `IDirectContext3DServerBridge.getBoundingBox_` in the stack | Not a preview-overlay fault: a mutating snippet threw after already changing the model and the real exception was masked. Root cause not established. Bisect with the recipe in "Debugging a mutating snippet that fails". |
+| `CS1002: ; expected` on a one-line `query` | A `;` anywhere in the text (even inside a string literal) makes the CLI wrap it as statements. Write `return <expr>;`. |
+| `ModificationOutsideTransactionException` inside a `query` | Gate is open, so the query has no sandbox transaction. A query cannot modify; use the `eval` probe recipe (own `Transaction`, `RollBack()`) or run the change with `eval --transaction`. |
+| `revit_eval` `previewed:true` but empty `changeSetId`/`state` | Known MCP shaping issue (`PreviewToolShaping.cs`). Read `state`/`changeSetId` from the JSON line in `stdout`, or `harness_status` → `pendingChange`. |
 | exit 8 on `eval`/`run` | Gate closed (default). Human clicks **Open Gate** on the RvtDevHarness ribbon; rerun. |
 | `query` exit 7 "forbidden token" | Preflight refused `Transaction`/`Save`/… in a query. If you need to modify, it is an `eval`. |
 | CLI: `Unknown argument '<snippet>'` on `query`/`eval` | The bare positional snippet (or `--file`) must be the first argument after the verb — flags come after it: `rvtharness eval "<snippet>" --transaction "name"`, not `--transaction "name" "<snippet>"`. Two flags (e.g. `--transaction` and `--file`) can still be ordered freely relative to each other. |

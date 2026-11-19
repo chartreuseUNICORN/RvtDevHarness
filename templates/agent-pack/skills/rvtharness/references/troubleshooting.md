@@ -5,6 +5,10 @@ Revit restart, shim install or ribbon click is a request to the human.
 
 | Symptom | Cause and action |
 |---|---|
+| `SEHException` ("External component has thrown an exception") with `IDirectContext3DServerBridge.getBoundingBox_` in the stack | Not a preview-overlay fault: a mutating snippet threw after already changing the model and the real exception was masked (root cause not established; nothing is committed). The same exception thrown before any model change comes back as the managed exception. Bisect with the recipe below the table. |
+| `CS1002: ; expected` on a one-line `query` | A `;` anywhere in the text, even inside a string literal, makes the CLI wrap it as statements. Write `return <expr>;`. |
+| `ModificationOutsideTransactionException` inside a `query` | The gate is open, so the query has no sandbox transaction (closed gate: it runs in a transaction that is always rolled back). A query cannot modify either way; use the probe recipe below or `eval --transaction`. |
+| `revit_eval` `previewed:true` but empty `changeSetId`/`state` | Known MCP issue: the preview succeeded but the envelope fields can be empty. Read `state`/`changeSetId` from the JSON line in `stdout`, or `status` / `harness_status` and read `pendingChange`. |
 | exit 8 on `eval`/`run`/`reload-run` | Gate closed (the default after every Revit start). Ask the human to open the gate on the RvtDevHarness ribbon (see the `rvtharness` skill); then rerun once. |
 | `query` exit 7 "forbidden token" | Preflight refused `Transaction`, `.Delete(`, `Save`, reflection and so on. If you need to modify, it is an `eval`. |
 | `Unknown argument '<snippet>'` | The snippet (or `--file`) must come first after the verb; flags after it. |
@@ -24,3 +28,24 @@ Revit restart, shim install or ribbon click is a request to the human.
 | `alcLeaks` climbing on net8 | See "net48 versus net8 runs" in SKILL.md: judge growth; audit your code for statics, `this` handed out, or long-lived subscriptions. Never dump the Revit process to find the holder. |
 | MCP calls all fail "server is not active" | Human clicks **MCP Server** on the ribbon. If the button stays off, the repo is not in `allowedRepos` (human edits the harness `mcp.json`). |
 | exit 11 (`py-host-unavailable`) | Produced only when a harness core calls `InvokePython` while the Python bridge is not live, no host is registered, or the host threw. The shipped core, CLI verbs and MCP tools never make that call, so this should not appear; report it verbatim to the human; retry once only if the message says pyRevit was reloading; otherwise do not retry. Registering a pyRevit host does not enable agent-run Python. See "Exit 11 in full" in SKILL.md. |
+
+## Finding the real error behind an SEHException (bisect)
+
+Run the body one step at a time, each step in its own try/catch, logging
+`name + ": " + e.GetType().Name + " " + e.Message` to a `List<object>`:
+
+```csharp
+var log = new List<object>();
+Action<string, Action> step = (name, a) => { try { a(); log.Add(name + ": ok"); } catch (Exception e) { log.Add(name + ": " + e.GetType().Name + " " + e.Message); } };
+step("first change", () => { /* ... */ });
+return log;   // eval variant: result = log;
+```
+
+- Gate CLOSED: send it as a `query` (`revit_query`); the sandbox rolls everything back. The query
+  preflight forbids `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection, so
+  the probe must not contain them.
+- Gate OPEN: send it as an `eval` WITHOUT `--transaction`, wrapped in your own
+  `using (var t = new Transaction(doc, "probe")) { t.Start(); ...steps...; t.RollBack(); }` and end with
+  `result = log;`. Nothing persists.
+
+Once the failing step is fixed, run the real change once with `--transaction` (or as a preview).
