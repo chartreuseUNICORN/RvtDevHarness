@@ -553,7 +553,7 @@ namespace RvtDevHarness.Shim
     /// </summary>
     internal static class PreviewRibbon
     {
-        /// <summary>Takes the overlay down, redraws the active view and relabels the buttons.</summary>
+        /// <summary>Takes the overlay down, redraws the open views and relabels the buttons.</summary>
         internal static void ClearOverlayAndRefresh(UIApplication? uiApp)
         {
             try
@@ -565,11 +565,11 @@ namespace RvtDevHarness.Shim
                 SafeError("Preview ribbon: clearing the overlay failed.", ex);
             }
 
-            RefreshActiveView(uiApp);
+            RedrawOpenViews(uiApp);
             RefreshRibbon();
         }
 
-        /// <summary>Shows <paramref name="mesh"/> (null draws nothing), redraws the active view and relabels the buttons.</summary>
+        /// <summary>Shows <paramref name="mesh"/> (null draws nothing), redraws the open views and relabels the buttons.</summary>
         internal static void ShowOverlayAndRefresh(UIApplication? uiApp, PreviewMesh? mesh)
         {
             try
@@ -581,19 +581,23 @@ namespace RvtDevHarness.Shim
                 SafeError("Preview ribbon: setting the overlay mesh failed.", ex);
             }
 
-            RefreshActiveView(uiApp);
+            RedrawOpenViews(uiApp);
             RefreshRibbon();
         }
 
-        internal static void RefreshActiveView(UIApplication? uiApp)
+        /// <summary>
+        /// Redraws every open view of the active document (not only the active one, so a plan tiled next to a
+        /// 3D view picks up the overlay change too). Guarded: no active document is normal.
+        /// </summary>
+        internal static void RedrawOpenViews(UIApplication? uiApp)
         {
             try
             {
-                uiApp?.ActiveUIDocument?.RefreshActiveView();
+                uiApp?.ActiveUIDocument?.UpdateAllOpenViews();
             }
             catch (Exception ex)
             {
-                SafeError("Preview ribbon: RefreshActiveView failed; the overlay may not redraw until the next view change.", ex);
+                SafeError("Preview ribbon: UpdateAllOpenViews failed; the overlay may not redraw until the next view change.", ex);
             }
         }
 

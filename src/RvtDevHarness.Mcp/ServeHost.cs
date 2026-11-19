@@ -35,8 +35,9 @@ namespace RvtDevHarness.Mcp
         public const string ServerInstructions =
             "This server drives a live, human-owned Autodesk Revit session through the rvtharness dev harness: you can " +
             "build and hot-reload add-in code, read the model with revit_query, and change it with revit_eval or revit_run. " +
-            "Anything that can modify the model is behind a gate only the human can open by clicking \"Open Gate\" on the " +
-            "RvtDevHarness ribbon inside Revit - there is no way to open it from here, so on exit code 8 tell the user to " +
+            "Anything that can modify the model is behind a gate only the human can open by clicking the RvtDevHarness " +
+            "ribbon gate toggle inside Revit (it reads 'Gate CLOSED'; one click opens it) - there is no way to open it " +
+            "from here, so on exit code 8 tell the user to " +
             "open the gate instead of retrying. Every tool result carries structuredContent.exitCode with the rvtharness " +
             "CLI meaning (0 ok; 2 no Revit; 3 no shim; 5 busy/timeout; 7 usage or preflight refusal; 8 gate closed; 9 core " +
             "contract mismatch; 10 unauthorized - the session token was missing or rejected, so tell the user to update the " +

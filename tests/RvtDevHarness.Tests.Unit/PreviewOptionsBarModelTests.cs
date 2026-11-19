@@ -197,6 +197,60 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(model.Visible, Is.False);
         }
 
+        // ---- ribbon UI cleanup: prompting colour and the hidden-by-default fallback buttons ----
+
+        [Test]
+        public void PromptingAndIdleBackgrounds_AreTheSpecifiedColours()
+        {
+            Assert.That(PreviewOptionsBarModel.PromptingBackgroundRgb, Is.EqualTo(0x9BCCC7));
+            Assert.That(PreviewOptionsBarModel.IdleBackgroundRgb, Is.EqualTo(0xF0F0F0));
+        }
+
+        [TestCase(1)]
+        [TestCase(3)]
+        public void PendingChange_IsPrompting_AndPaintsTheStripTeal(int options)
+        {
+            var model = PreviewOptionsBarModel.From(PendingChangeStates.AwaitingHuman, options, 0, "north wall", 3, 1, 0);
+
+            Assert.That(model.IsPrompting, Is.True);
+            Assert.That(model.BackgroundRgb, Is.EqualTo(PreviewOptionsBarModel.PromptingBackgroundRgb));
+        }
+
+        [Test]
+        public void NothingPending_IsNotPrompting_AndKeepsTheIdleGrey()
+        {
+            var models = new List<PreviewOptionsBarModel>
+            {
+                PreviewOptionsBarModel.From((PendingChangeStore?)null),
+                PreviewOptionsBarModel.From(PendingChangeStates.AwaitingHuman, 0, -1, "x", 0, 0, 0),
+                PreviewOptionsBarModel.From(PendingChangeStates.Accepted, 2, 0, "x", 0, 0, 0),
+                PreviewOptionsBarModel.From(PendingChangeStates.Stale, 1, 0, "x", 0, 0, 0),
+                PreviewOptionsBarModel.From(null, 1, 0, "x", 0, 0, 0),
+            };
+
+            foreach (var model in models)
+            {
+                Assert.That(model.IsPrompting, Is.False);
+                Assert.That(model.BackgroundRgb, Is.EqualTo(PreviewOptionsBarModel.IdleBackgroundRgb));
+            }
+        }
+
+        // The four Accept/Reject/Prev/Next ribbon buttons are hidden by default: shown ONLY while a change is
+        // pending and the bar is not on screen showing it, so a pending change is never stranded and the human
+        // never has two decision surfaces at once.
+        [TestCase(true, false, true, TestName = "Fallback_PendingAndBarNotShowing_ShowsTheButtons")]
+        [TestCase(true, true, false, TestName = "Fallback_PendingAndBarShowing_HidesTheButtons")]
+        [TestCase(false, false, false, TestName = "Fallback_NothingPendingAndNoBar_HidesTheButtons")]
+        [TestCase(false, true, false, TestName = "Fallback_NothingPendingButBarStillUp_HidesTheButtons")]
+        public void FallbackButtons_ShowOnlyWhenPendingAndTheBarIsNotShowing(bool pending, bool barShowing, bool expected)
+        {
+            var model = pending
+                ? PreviewOptionsBarModel.From(PendingChangeStates.AwaitingHuman, 2, 0, "x", 1, 0, 0)
+                : PreviewOptionsBarModel.From(PendingChangeStates.None, 0, -1, null, 0, 0, 0);
+
+            Assert.That(model.ShowFallbackButtons(barShowing), Is.EqualTo(expected));
+        }
+
         [Test]
         public void StoreOverload_AgreesWithThePrimitiveOverloadAcrossAWholeLifecycle()
         {

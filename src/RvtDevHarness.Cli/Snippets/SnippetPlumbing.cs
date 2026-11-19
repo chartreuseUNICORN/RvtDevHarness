@@ -376,7 +376,7 @@ namespace RvtDevHarness.Cli.Snippets
                 }
                 if (e.Code == ErrorCodes.GateClosed)
                 {
-                    env.Out.WriteLine("Ask the human to click 'Open Gate' on the RvtDevHarness ribbon.");
+                    env.Out.WriteLine("Ask the human to click the RvtDevHarness ribbon gate toggle (it reads 'Gate CLOSED'; one click opens it).");
                 }
                 if (e.Code == ErrorCodes.NoCore)
                 {

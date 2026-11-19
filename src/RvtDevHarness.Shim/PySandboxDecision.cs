@@ -54,7 +54,11 @@ namespace RvtDevHarness.Shim
         /// <summary>The gate's open-epoch after the host returned.</summary>
         internal long EpochAtEnd { get; }
 
-        /// <summary><see cref="RailSnapshot.RestoreIfChanged"/> reported (and reverted) a rail change.</summary>
+        /// <summary>
+        /// <see cref="RailSnapshot.RestoreIfChanged"/> reported a rail change (reverted when toward more permissive,
+        /// kept when toward less). A gate closed mid-run is kept closed, so it also arrives as
+        /// <see cref="GateOpenAtEnd"/> false: either input alone forces a rollback.
+        /// </summary>
         internal bool RailsTampered { get; }
 
         /// <summary>The host threw, or returned something that is not a serialisable JSON object.</summary>
@@ -344,7 +348,7 @@ namespace RvtDevHarness.Shim
         /// <summary>The approved keep did not complete.</summary>
         KeepFailed,
 
-        /// <summary>A rail change was reverted.</summary>
+        /// <summary>A rail change was reported (reverted, or kept when less permissive).</summary>
         RailTamper,
 
         /// <summary>The host threw.</summary>
@@ -361,7 +365,7 @@ namespace RvtDevHarness.Shim
     /// <para>
     /// There is no loaded type and no read-only marker for Python, so the decision is made on kernel state alone:
     /// the gate as captured BEFORE the host ran, the gate and its epoch AFTER it returned, and whether the rail
-    /// bracket had to revert anything. The request's <c>tx</c> and a host failure can only turn a Keep into a
+    /// bracket reported anything (reverted or kept). The request's <c>tx</c> and a host failure can only turn a Keep into a
     /// Rollback; no op string, no Revit type and no value the host returns is an input. Pure.
     /// </para>
     /// </summary>
@@ -387,7 +391,7 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// Keep iff the request asked to keep, the gate was open at start AND at end, the open-epoch did not
-        /// move, no rail had to be reverted and the host did not fail. Anything else rolls back.
+        /// move, no rail change was reported (reverted or kept) and the host did not fail. Anything else rolls back.
         /// </summary>
         internal static PyVerdict Decide(PyDecisionInput i)
         {

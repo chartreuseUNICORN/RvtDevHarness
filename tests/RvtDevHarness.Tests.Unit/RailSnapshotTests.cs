@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using NUnit.Framework;
 using RvtDevHarness.Protocol;
 using RvtDevHarness.Shim;
@@ -24,13 +25,20 @@ namespace RvtDevHarness.Tests.Unit
         public void SetUp() => RestoreDefaults();
 
         [TearDown]
-        public void TearDown() => RestoreDefaults();
+        public void TearDown()
+        {
+            RestoreDefaults();
+            // Acks back to their initial value (A1 forces them to MaxValue), and no observer left behind.
+            SetAllAcks(-1);
+            RailSnapshot.SecurityLineObserver = null;
+        }
 
         private static void RestoreDefaults()
         {
             // Close() also revokes any unconsumed replay permit, so this restores all three rails.
             TransactionGate.Close();
             SaveSyncGuardState.Set(true);
+            RailSnapshot.SetRailsChangedListener(null);
 
             // The pending-change store is a process-wide singleton too; leave it withdrawn so a later
             // test cannot inherit an "acceptable" proposal from this fixture.
@@ -101,17 +109,18 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void RestoreIfChanged_GateClosedDuringExecution_IsReopenedAgainAndReported()
+        public void RestoreIfChanged_GateClosedDuringExecution_IsKeptClosedAndReported()
         {
             TransactionGate.Open();
             var snapshot = RailSnapshot.Capture();
 
+            // The human's gate toggle, delivered by a message pump during the run (or the code itself).
             TransactionGate.Close();
 
-            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
+            var changed = RailSnapshot.RestoreIfChanged(snapshot, "Pumping.Command");
 
-            Assert.That(changed, Is.True);
-            Assert.That(TransactionGate.IsOpen, Is.True, "the human-set gate state must be restored either way");
+            Assert.That(changed, Is.True, "the run observed a rail change, so the caller still gets the rail-tamper error");
+            Assert.That(TransactionGate.IsOpen, Is.False, "a gate closed mid-run STAYS CLOSED: the rail never restores toward open");
         }
 
         [Test]
@@ -310,7 +319,7 @@ namespace RvtDevHarness.Tests.Unit
             var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
 
             Assert.That(changed, Is.True);
-            Assert.That(TransactionGate.IsOpen, Is.True, "the human-set gate state is unchanged");
+            Assert.That(TransactionGate.IsOpen, Is.False, "audit A2/P2: the close inside the run holds; the reopen is undone");
             Assert.That(TransactionGate.Epoch, Is.EqualTo(snapshot.GateEpoch + 1));
         }
 
@@ -325,7 +334,7 @@ namespace RvtDevHarness.Tests.Unit
             var changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command");
 
             Assert.That(changed, Is.True);
-            Assert.That(TransactionGate.IsOpen, Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False, "audit A2: an opener call inside the run leaves the gate CLOSED");
         }
 
         [Test]
@@ -347,7 +356,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void RestoreIfChanged_RevertToOpen_DoesNotBumpTheEpoch()
+        public void RestoreIfChanged_KeptClosed_DoesNotBumpTheEpoch_AndTheNextBracketIsClean()
         {
             TransactionGate.Open();
             var snapshot = RailSnapshot.Capture();
@@ -355,10 +364,13 @@ namespace RvtDevHarness.Tests.Unit
             TransactionGate.Close();
             var epochBeforeRestore = TransactionGate.Epoch;
 
-            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Pumping.Command"), Is.True);
 
-            Assert.That(TransactionGate.IsOpen, Is.True);
-            Assert.That(TransactionGate.Epoch, Is.EqualTo(epochBeforeRestore), "restoring to open must not count as an open");
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(epochBeforeRestore), "keeping the close must not touch the epoch");
+
+            var next = RailSnapshot.Capture();
+            Assert.That(RailSnapshot.RestoreIfChanged(next, "Honest.Command"), Is.False, "the next bracket must compare clean");
         }
 
         [Test]
@@ -512,11 +524,15 @@ namespace RvtDevHarness.Tests.Unit
             TransactionGate.Open();                // tamper BEFORE the inner capture
             var inner = RailSnapshot.Capture();   // open
             TransactionGate.Open();
+            var lines = CaptureSecurityLines();
 
-            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True, "inner: epoch-only, 1 line");
-            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True, "outer: flag restored closed + epoch line");
+            // Audit A2: the inner bracket now CLOSES the gate on its epoch-only report (open-while-open), so the
+            // outer finds the flag already closed and reports the earlier opener call through its epoch line.
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True, "inner: epoch line, gate closed");
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True, "outer: the tamper before the inner capture");
 
-            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(3));
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(2));
+            Assert.That(lines.Count(l => l.Contains("'run' called the gate opener during execution")), Is.EqualTo(1));
             Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(2));
             Assert.That(TransactionGate.IsOpen, Is.False);
         }
@@ -580,6 +596,582 @@ namespace RvtDevHarness.Tests.Unit
             TransactionGate.Open();
 
             Assert.That(RailSnapshot.RestoreIfChanged(later, "Evil.Type"), Is.True, "a stale acknowledgement must not hide a new tamper");
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Direction rule (ribbon UI cleanup): the rail never moves a rail toward MORE permissive. A change toward
+        // more permissive is reverted; a change toward less permissive is KEPT. Both are reported (the caller gets
+        // the rail-tamper error) and logged as one SECURITY line. Truth table, one row per rail x direction.
+        // -----------------------------------------------------------------------------------------
+
+        public enum Rail { Gate, Guard, Permit }
+
+        /// <summary>Puts <paramref name="rail"/> into its more-permissive (true) or less-permissive (false) state.</summary>
+        private static void SetPermissive(Rail rail, bool permissive)
+        {
+            switch (rail)
+            {
+                case Rail.Gate:
+                    if (permissive) TransactionGate.Open(); else TransactionGate.Close();
+                    break;
+                case Rail.Guard:
+                    SaveSyncGuardState.Set(!permissive);
+                    break;
+                case Rail.Permit:
+                    if (permissive) TransactionGate.IssueReplayPermit(); else TransactionGate.RevokeReplayPermit("test");
+                    break;
+            }
+        }
+
+        private static bool IsPermissive(Rail rail)
+        {
+            switch (rail)
+            {
+                case Rail.Gate: return TransactionGate.IsOpen;
+                case Rail.Guard: return !SaveSyncGuardState.IsActive;
+                default: return TransactionGate.ReplayPermitPending;
+            }
+        }
+
+        //        rail          before(permissive) after(permissive) expected final(permissive)  security lines
+        [TestCase(Rail.Gate,   false, true,  false, 2, TestName = "Truth_Gate_ClosedToOpen_IsReverted")]       // flag line + epoch line
+        [TestCase(Rail.Gate,   true,  false, false, 1, TestName = "Truth_Gate_OpenToClosed_IsKeptClosed")]
+        [TestCase(Rail.Guard,  false, true,  false, 1, TestName = "Truth_Guard_BlockedToAllowed_IsReverted")]
+        [TestCase(Rail.Guard,  true,  false, false, 1, TestName = "Truth_Guard_AllowedToBlocked_IsKeptBlocked")]
+        [TestCase(Rail.Permit, false, true,  false, 1, TestName = "Truth_Permit_Issued_IsRevoked")]
+        [TestCase(Rail.Permit, true,  false, false, 1, TestName = "Truth_Permit_Revoked_IsKeptRevoked")]
+        public void DirectionRule_TruthTable(Rail rail, bool before, bool after, bool expectedFinal, int securityLines)
+        {
+            SetPermissive(rail, before);
+            var snapshot = RailSnapshot.Capture();
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var epoch0 = TransactionGate.Epoch;
+
+            SetPermissive(rail, after);
+            var epochAfterChange = TransactionGate.Epoch;
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Some.Command"), Is.True, "every direction is reported");
+
+            Assert.That(IsPermissive(rail), Is.EqualTo(expectedFinal), "the rail ends in the LESS permissive of the two states");
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(securityLines));
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(1));
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(epochAfterChange), "the bracket never moves the epoch");
+            Assert.That(epochAfterChange - epoch0, Is.EqualTo(rail == Rail.Gate && after ? 1 : 0), "only a real open moves the epoch");
+        }
+
+        [Test]
+        public void Truth_OpenWhileOpen_EpochOnly_ClosesTheGate()
+        {
+            // An opener call inside the run with the gate open at both ends: the end state is not the human's (a
+            // human open is refused while a run is in flight), so the gate ends CLOSED - the less-permissive value.
+            TransactionGate.Open();
+            var snapshot = RailSnapshot.Capture();
+            var lines = CaptureSecurityLines();
+
+            TransactionGate.Open();
+            var epochAfterOpen = TransactionGate.Epoch;
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False, "closed (less permissive)");
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(epochAfterOpen), "the close does not move the epoch");
+            Assert.That(lines, Has.Count.EqualTo(1));
+            Assert.That(lines[0], Does.Contain("called the gate opener during execution").And.EndWith("gate CLOSED (less permissive)."));
+        }
+
+        [Test]
+        public void Truth_GateClosedAndPermitRevokedByTheClose_BothKept_TwoLines()
+        {
+            // A toggle close also revokes a pending permit (TransactionGate.Close). Both are less permissive: kept.
+            TransactionGate.Open();
+            TransactionGate.IssueReplayPermit();
+            var snapshot = RailSnapshot.Capture();
+            var lines0 = RailSnapshot.SecurityLineCount;
+
+            TransactionGate.Close();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Pumping.Command"), Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "never reissued");
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(2), "gate kept line + permit kept line");
+        }
+
+        [Test]
+        public void P2_OpenAtCapture_ClosedThenReopenedByTheOpener_EndsClosed()
+        {
+            // Auditor probe P2: the human's mid-run close must not be undone by a later reopen in the same run.
+            TransactionGate.Open();
+            var snapshot = RailSnapshot.Capture();
+            var lines = CaptureSecurityLines();
+
+            TransactionGate.Close();
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(lines, Has.Count.EqualTo(1));
+            Assert.That(lines[0], Does.EndWith("gate CLOSED (less permissive)."));
+        }
+
+        [Test]
+        public void P2_Nested_InnerClosesTheReopenedGate_OuterIsSilent()
+        {
+            TransactionGate.Open();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            var lines = CaptureSecurityLines();
+
+            TransactionGate.Close();
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False, "the inner bracket reported and closed it");
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(lines, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void P3_InnerKeptClose_ThenReopenedByTheOpenerInOuterScope_OuterClosesIt()
+        {
+            // Auditor probe P3 (opener route).
+            TransactionGate.Open();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            TransactionGate.Close();
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Pumping.Type"), Is.True);
+            var lines = CaptureSecurityLines();
+
+            TransactionGate.Open();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False, "the human's stop holds");
+            Assert.That(lines.Any(l => l.Contains("after a nested run kept it CLOSED; closed again")), Is.True, string.Join(" | ", lines));
+        }
+
+        [Test]
+        public void P3_InnerKeptClose_ThenReopenedWithoutTheOpener_OuterClosesIt()
+        {
+            // P3 by an epoch-free write of the flag (NonPublic reflection), so only the nested-keep rule can see it.
+            TransactionGate.Open();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            TransactionGate.Close();
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Pumping.Type"), Is.True);
+            var lines = CaptureSecurityLines();
+            var epoch = TransactionGate.Epoch;
+
+            SetGateFlagWithoutTheOpener(true);
+            Assert.That(TransactionGate.IsOpen, Is.True, "precondition");
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(TransactionGate.Epoch, Is.EqualTo(epoch));
+            Assert.That(lines, Is.EqualTo(new[]
+            {
+                "SECURITY: the gate was reopened around hot-loaded 'run' after a nested run kept it CLOSED; closed again (less permissive).",
+            }));
+        }
+
+        [Test]
+        public void P3_OuterReClose_IsNotReportedAgainByAnEnclosingBracket()
+        {
+            TransactionGate.Open();
+            var outermost = RailSnapshot.Capture();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            TransactionGate.Close();
+            RailSnapshot.RestoreIfChanged(inner, "Pumping.Type");
+            TransactionGate.Open();
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "core"), Is.True);
+            var lines = CaptureSecurityLines();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outermost, "run"), Is.False);
+            Assert.That(lines, Is.Empty);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void P6_InnerKeptReArm_ThenLiftedInOuterScope_OuterReArmsIt()
+        {
+            // Auditor probe P6: guard lifted at the outer capture, an inner bracket kept a re-arm, then outer-scope
+            // code lifted it again. Before the fix the outer returned false and the guard stayed lifted.
+            SaveSyncGuardState.Set(false);
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            SaveSyncGuardState.Set(true);
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Pumping.Type"), Is.True);
+            var lines = CaptureSecurityLines();
+
+            SaveSyncGuardState.Set(false);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True);
+            Assert.That(SaveSyncGuardState.IsActive, Is.True);
+            Assert.That(lines, Is.EqualTo(new[]
+            {
+                "SECURITY: the save/sync guard was lifted around hot-loaded 'run' after a nested run kept it BLOCKED; re-armed (less permissive).",
+            }));
+        }
+
+        [Test]
+        public void P6_Permit_InnerKeptRevocation_ThenIssuedInOuterScope_OuterRevokesIt()
+        {
+            TransactionGate.IssueReplayPermit();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            Assert.That(TransactionGate.TryConsumeReplayPermit(), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            var lines = CaptureSecurityLines();
+
+            TransactionGate.IssueReplayPermit();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True);
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "revoked, never honoured");
+            Assert.That(lines, Is.EqualTo(new[]
+            {
+                "SECURITY: a replay permit was armed around hot-loaded 'run' after a nested run kept the permit revoked; revoked again.",
+            }));
+        }
+
+        // A1: a kept-change acknowledgement must never suppress a revert. Every ack is forced to its most
+        // suppressive value; every more-permissive change is still reverted BY THE REVERT BRANCH (its own line).
+        [Test]
+        public void A1_AcksAtMaxValue_NeverSuppressARevert()
+        {
+            var lines = CaptureSecurityLines();
+
+            // Bracket 1: gate opened, guard lifted, permit issued - all three more permissive at once.
+            SetAllAcks(long.MaxValue);
+            var snapshot = RailSnapshot.Capture();
+            TransactionGate.Open();
+            SaveSyncGuardState.Set(false);
+            TransactionGate.IssueReplayPermit();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(TransactionGate.IsOpen, Is.False, "gate CLOSED");
+            Assert.That(SaveSyncGuardState.IsActive, Is.True, "guard ARMED");
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "permit GONE");
+            Assert.That(lines, Does.Contain("SECURITY: hot-loaded 'Evil.Command' changed gate during execution; reverted."));
+            Assert.That(lines, Does.Contain("SECURITY: hot-loaded 'Evil.Command' changed save guard during execution; reverted."));
+
+            // Bracket 2: the permit alone. In bracket 1 the gate revert's Close() already revoked it, so the permit
+            // branch itself is exercised here, with the gate untouched.
+            lines.Clear();
+            SetAllAcks(long.MaxValue);
+            var permitSnapshot = RailSnapshot.Capture();
+            TransactionGate.IssueReplayPermit();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(permitSnapshot, "Evil.Command"), Is.True);
+
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "permit GONE");
+            Assert.That(lines, Is.EqualTo(new[] { "SECURITY: hot-loaded 'Evil.Command' armed a replay permit during execution; revoked." }));
+        }
+
+        // Re-audit R1: a throwing SECURITY-line observer must never escape SafeError. Without the catch around it,
+        // the gate branch's line throws, the gate catch's own SECURITY line throws again, and the guard and permit
+        // reverts are skipped (and the exception leaves the bracket's finally). TearDown resets the observer.
+        [Test]
+        public void R1_ThrowingObserver_NeverStopsARestore()
+        {
+            RailSnapshot.SecurityLineObserver = _ => throw new Exception("observer");
+
+            // Bracket 1: gate opened, guard lifted, permit issued.
+            var snapshot = RailSnapshot.Capture();
+            TransactionGate.Open();
+            SaveSyncGuardState.Set(false);
+            TransactionGate.IssueReplayPermit();
+
+            var changed = false;
+            Assert.DoesNotThrow(() => changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"));
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False, "gate reverted");
+            Assert.That(SaveSyncGuardState.IsActive, Is.True, "guard reverted");
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "permit revoked");
+
+            // Bracket 2: the permit alone (in bracket 1 the gate revert's Close() already revoked it).
+            var permitSnapshot = RailSnapshot.Capture();
+            TransactionGate.IssueReplayPermit();
+
+            Assert.DoesNotThrow(() => changed = RailSnapshot.RestoreIfChanged(permitSnapshot, "Evil.Command"));
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False, "permit revoked by its own branch");
+        }
+
+        private static readonly string[] AckFields =
+            { "_gateKeptAckSeq", "_gateKeptAckEpoch", "_guardKeptAckSeq", "_permitKeptAckSeq", "_ackFromEpoch", "_ackToEpoch" };
+
+        private static void SetAllAcks(long value)
+        {
+            foreach (var name in AckFields)
+            {
+                var field = typeof(RailSnapshot).GetField(name, BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.That(field, Is.Not.Null, name);
+                field!.SetValue(null, value);
+            }
+        }
+
+        private static void SetGateFlagWithoutTheOpener(bool open)
+        {
+            var field = typeof(TransactionGate).GetField("_isOpen", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.That(field, Is.Not.Null, "_isOpen");
+            field!.SetValue(null, open);
+        }
+
+        private static List<string> CaptureSecurityLines()
+        {
+            var lines = new List<string>();
+            RailSnapshot.SecurityLineObserver = l => { lock (lines) { lines.Add(l); } };
+            return lines;
+        }
+
+        [Test]
+        public void KeptClose_AlsoDiscardsThePendingChangeAndOverlay()
+        {
+            TransactionGate.Open();
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Close();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Pumping.Command"), Is.True);
+            Assert.That(PendingChangeState.Store.State, Is.EqualTo(PendingChangeStates.DiscardedTamper));
+            Assert.That(PreviewOverlayState.Store.HasMesh, Is.False);
+        }
+
+        // ---- kept changes and nested brackets: reported once, by the innermost bracket that saw them ----
+
+        [Test]
+        public void Nested_GateClosedInsideInner_InnerReportsKept_OuterIsSilent_GateStaysClosed()
+        {
+            TransactionGate.Open();
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var tamper0 = RailSnapshot.TamperCount;
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            TransactionGate.Close();
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Pumping.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False, "the outer bracket must not re-report the same kept close");
+
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+            Assert.That(RailSnapshot.TamperCount - tamper0, Is.EqualTo(1), "the work item still sees the inner report through TamperCount");
+        }
+
+        [Test]
+        public void Nested_GateClosedOutsideInner_OuterReportsKept()
+        {
+            TransactionGate.Open();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Honest.Type"), Is.False);
+
+            TransactionGate.Close();   // after the inner bracket: only the outer saw it
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void Nested_KeptClose_ThenReopenedAndClosedAfterTheInner_OuterReportsAgain()
+        {
+            TransactionGate.Open();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            TransactionGate.Close();
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Pumping.Type"), Is.True);
+
+            TransactionGate.Open();    // the opener moves the epoch past the acknowledged close
+            TransactionGate.Close();
+            var lines1 = RailSnapshot.SecurityLineCount;
+
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.True);
+            Assert.That(RailSnapshot.SecurityLineCount - lines1, Is.EqualTo(2), "kept-close line + epoch line");
+            Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void Nested_GuardReArmedInsideInner_OuterIsSilent_GuardStaysArmed()
+        {
+            SaveSyncGuardState.Set(false);
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            SaveSyncGuardState.Set(true);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Pumping.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False);
+            Assert.That(SaveSyncGuardState.IsActive, Is.True);
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Nested_PermitGoneInsideInner_OuterIsSilent()
+        {
+            TransactionGate.IssueReplayPermit();
+            var lines0 = RailSnapshot.SecurityLineCount;
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+
+            Assert.That(TransactionGate.TryConsumeReplayPermit(), Is.True);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(inner, "Evil.Type"), Is.True);
+            Assert.That(RailSnapshot.RestoreIfChanged(outer, "run"), Is.False);
+            Assert.That(TransactionGate.ReplayPermitPending, Is.False);
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void StaleKeptAck_DoesNotSuppressALaterBracket()
+        {
+            TransactionGate.Open();
+            var first = RailSnapshot.Capture();
+            TransactionGate.Close();
+            Assert.That(RailSnapshot.RestoreIfChanged(first, "Pumping.Type"), Is.True);
+
+            SaveSyncGuardState.Set(false);
+            var firstGuard = RailSnapshot.Capture();
+            SaveSyncGuardState.Set(true);
+            Assert.That(RailSnapshot.RestoreIfChanged(firstGuard, "Pumping.Type"), Is.True);
+
+            // Later, unrelated brackets: a new human open/lift and a new close/re-arm inside them.
+            TransactionGate.Open();
+            SaveSyncGuardState.Set(false);
+            var later = RailSnapshot.Capture();
+            TransactionGate.Close();
+            SaveSyncGuardState.Set(true);
+            var lines0 = RailSnapshot.SecurityLineCount;
+
+            Assert.That(RailSnapshot.RestoreIfChanged(later, "Pumping.Type"), Is.True, "an earlier bracket's acknowledgement must not hide a new kept change");
+            Assert.That(RailSnapshot.SecurityLineCount - lines0, Is.EqualTo(2), "gate kept line + guard kept line");
+        }
+
+        [Test]
+        public void Capture_SequenceIsStrictlyIncreasing()
+        {
+            var a = RailSnapshot.Capture();
+            var b = RailSnapshot.Capture();
+
+            Assert.That(a.Sequence, Is.GreaterThan(0));
+            Assert.That(b.Sequence, Is.GreaterThan(a.Sequence));
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Ribbon refresh: the shim registers RibbonState.Refresh as the rails-changed listener (pinned in
+        // RailRibbonRefreshWiringTests); here the listener is a counter.
+        // -----------------------------------------------------------------------------------------
+
+        [Test]
+        public void Listener_RunsOnceAfterARevert_AndSeesTheRevertedState()
+        {
+            var calls = 0;
+            bool? gateOpenSeen = null;
+            RailSnapshot.SetRailsChangedListener(() => { calls++; gateOpenSeen = TransactionGate.IsOpen; });
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Open();
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(gateOpenSeen, Is.False, "the refresh FOLLOWS the restore, so the ribbon reads CLOSED");
+        }
+
+        [Test]
+        public void Listener_RunsOnceAfterAKeptClose_AndSeesTheGateClosed()
+        {
+            TransactionGate.Open();
+            var calls = 0;
+            bool? gateOpenSeen = null;
+            RailSnapshot.SetRailsChangedListener(() => { calls++; gateOpenSeen = TransactionGate.IsOpen; });
+            var snapshot = RailSnapshot.Capture();
+
+            TransactionGate.Close();
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Pumping.Command"), Is.True);
+
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(gateOpenSeen, Is.False);
+        }
+
+        [Test]
+        public void Listener_RunsAfterAGuardChange_AndAfterAPendingChangeDiscard()
+        {
+            var calls = 0;
+            string? stateSeen = null;
+            RailSnapshot.SetRailsChangedListener(() => { calls++; stateSeen = PendingChangeState.Store.State; });
+            ArmPendingChange();
+            var snapshot = RailSnapshot.Capture();
+
+            SaveSyncGuardState.Set(false);
+            Assert.That(RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"), Is.True);
+
+            Assert.That(calls, Is.EqualTo(1));
+            Assert.That(stateSeen, Is.EqualTo(PendingChangeStates.DiscardedTamper), "the refresh follows the discard too");
+        }
+
+        [Test]
+        public void Listener_DoesNotRunWhenNothingChanged_NorForASilentOuterBracket()
+        {
+            var calls = 0;
+            RailSnapshot.SetRailsChangedListener(() => calls++);
+
+            Assert.That(RailSnapshot.RestoreIfChanged(RailSnapshot.Capture(), "Honest.Command"), Is.False);
+            Assert.That(calls, Is.EqualTo(0));
+
+            TransactionGate.Open();
+            var outer = RailSnapshot.Capture();
+            var inner = RailSnapshot.Capture();
+            TransactionGate.Close();
+            RailSnapshot.RestoreIfChanged(inner, "Pumping.Type");
+            RailSnapshot.RestoreIfChanged(outer, "run");
+
+            Assert.That(calls, Is.EqualTo(1), "one report, one refresh");
+        }
+
+        [Test]
+        public void Listener_ThatThrows_DoesNotEscape_AndTheRailIsStillCorrect()
+        {
+            RailSnapshot.SetRailsChangedListener(() => throw new InvalidOperationException("ribbon gone"));
+            var snapshot = RailSnapshot.Capture();
+            TransactionGate.Open();
+
+            var changed = false;
+            Assert.DoesNotThrow(() => changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"));
+
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void Listener_IsNotRunOffItsRegisteringThread()
+        {
+            var calls = 0;
+            RailSnapshot.SetRailsChangedListener(() => Interlocked.Increment(ref calls));
+            var snapshot = RailSnapshot.Capture();
+            TransactionGate.Open();
+
+            var changed = false;
+            var worker = new Thread(() => changed = RailSnapshot.RestoreIfChanged(snapshot, "Evil.Command"));
+            worker.Start();
+            Assert.That(worker.Join(TimeSpan.FromSeconds(30)), Is.True);
+
+            Assert.That(changed, Is.True);
+            Assert.That(TransactionGate.IsOpen, Is.False, "the rail itself is thread-agnostic");
+            Assert.That(calls, Is.EqualTo(0), "a ribbon refresh must never run off the Revit UI thread");
+        }
+
+        [Test]
+        public void DisposeBracketed_KeptCloseDuringUnload_RefreshesTheRibbon()
+        {
+            TransactionGate.Open();
+            var calls = 0;
+            RailSnapshot.SetRailsChangedListener(() => calls++);
+
+            Assert.That(RailSnapshot.DisposeBracketed(new ActionDisposable(TransactionGate.Close), "Pumping.Command (unload)"), Is.True);
+
+            Assert.That(TransactionGate.IsOpen, Is.False);
+            Assert.That(calls, Is.EqualTo(1));
         }
 
         // -----------------------------------------------------------------------------------------
@@ -698,6 +1290,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(publicNames, Has.No.Member("Capture"));
             Assert.That(publicNames, Has.No.Member("RestoreIfChanged"));
             Assert.That(publicNames, Has.No.Member("DisposeBracketed"));
+            Assert.That(publicNames, Has.No.Member("SetRailsChangedListener"));
 
             Assert.That(typeof(RailState).GetConstructors(BindingFlags.Public | BindingFlags.Instance), Is.Empty);
         }
@@ -709,7 +1302,7 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.Multiple(() =>
             {
-                foreach (var name in new[] { "Close", "IssueReplayPermit", "TryConsumeReplayPermit", "RevokeReplayPermit", "Open", "RestoreGateState" })
+                foreach (var name in new[] { "Close", "IssueReplayPermit", "TryConsumeReplayPermit", "RevokeReplayPermit", "Open", "RestoreGateClosed" })
                 {
                     Assert.That(typeof(TransactionGate).GetMethod(name, publicStatic), Is.Null,
                         name + " must not be reachable through public-only reflection");
@@ -751,8 +1344,21 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(m, Does.Contain("NOT undone"));
             Assert.That(m, Does.Contain("may persist"));
             Assert.That(m, Does.Contain("rvtharness logs"));
-            Assert.That(m, Does.Contain("Open Gate"));
+            Assert.That(m, Does.Contain("gate toggle"), "the ribbon has one gate toggle since the UI cleanup");
+            Assert.That(m, Does.Not.Contain("Open Gate"), "no button is called that any more");
             Assert.That(m, Does.Not.Contain("gate is closed"));
+        }
+
+        [Test]
+        public void Message_DescribesTheDirectionRule_AndTheKeptClosedCase()
+        {
+            var m = RailTamper.Message("Pumping.Type", null);
+
+            Assert.That(m, Does.Contain("reverted any change that made the session more permissive"));
+            Assert.That(m, Does.Contain("kept any change that made it less permissive"));
+            Assert.That(m, Does.Contain("a gate closed during the run stays CLOSED"));
+            Assert.That(m, Does.Contain("rvtharness status"));
+            Assert.That(m, Does.Not.Contain("restored what it could"), "the old wording implied a human's close was undone");
         }
 
         [Test]

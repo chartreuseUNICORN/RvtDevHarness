@@ -34,8 +34,11 @@ restart. Shim or Protocol changes still need the reinstall cycle below — only 
 - The human starts/stops Revit, approves the unsigned-add-in security dialog, **opens the gate**, and
   **lifts the save guard**. The agent NEVER starts or kills a Revit process, and never asks to except
   at a designed checkpoint. The agent cannot open the gate or lift the guard — there is no protocol
-  path, a `query` runs inside a shim-owned transaction that is always rolled back, and the shim reverts
-  (and logs as SECURITY) any gate/guard change made while hot-loaded code was running. Ask the human.
+  path, a `query` runs inside a shim-owned transaction that is always rolled back, and the shim logs as
+  SECURITY any gate/guard change made while hot-loaded code was running: it reverts a change toward more
+  permissive (gate opened, guard lifted) and keeps one toward less permissive (gate closed, guard re-armed
+  — a human's mid-run "stop" is never undone). Either way the run returns a `rail-tamper:` error. Ask
+  the human.
   The remaining trust boundary is the process itself: anything running as this user could already
   drive the pipe or load a DLL — never try to work around the rails from inside a snippet.
 - Hot loads (impl DLL rebuilds, snippets) never re-prompt the dialog. Only a **shim redeploy**
@@ -51,7 +54,7 @@ restart. Shim or Protocol changes still need the reinstall cycle below — only 
   exits 0.
 - When walking the human through ribbon steps (observed live, 2026-11-10): **Re-run last** goes through
   the gate, so with the gate closed it is refused and Revit shows its own command-failed dialog — ask
-  for Open Gate first when the step should succeed. A pending preview goes stale on any outside model
+  for the gate toggle to be clicked open first when the step should succeed. A pending preview goes stale on any outside model
   change, including a view switch that makes Revit create the default 3D view, so ask for Accept or
   Reject before anything else. `run` uses the configuration named in `hotreload.json`; against a
   different Revit version it loads that configuration's build (the repo's own `run` loaded the `Debug R24` sample into
@@ -172,7 +175,7 @@ snippet that fails".
 `using (var t = new Transaction(doc, name)) { t.Start(); … t.Commit(); }` (fails if no document) and
 returns `"ok"` unless you set `result`; otherwise manage transactions yourself. The CLI refuses
 `.Save(`, `.SaveAs(`, `SynchronizeWithCentral` outright (whitespace variants included). With the gate
-closed you get exit 8 and no code runs — ask the human to click **Open Gate**.
+closed you get exit 8 and no code runs — ask the human to click the RvtDevHarness ribbon **gate toggle** (it reads 'Gate CLOSED'; one click opens it).
 
 **Do not `return` from a `--transaction` snippet** (`eval` or `preview`). The wrapper emits your body
 before `t.Commit()`, so a `return` inside the body leaves before the commit and Revit rolls the change
@@ -303,8 +306,8 @@ Once the failing step is fixed, run the real change once with `--transaction` (o
 
 | Rail | Default | Who changes it | What you see |
 |---|---|---|---|
-| **Transaction gate** | CLOSED at every Revit start | Human: ribbon **Open Gate** / **Close Gate** (RvtDevHarness panel) | `gate-closed` error, exit **8**, for any hot-loaded type not marked `[HarnessQuery]` — from `run`, `reload-run`, `eval`, and the ribbon "Re-run last" alike. `query` is never gated. |
-| **Save/Sync guard** | ON (blocking) | Human: ribbon **Allow Save/Sync** (toggles; stays lifted until Revit restarts) | `Document.Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled by the shim and logged (`SaveSyncGuard blocked …` in `rvtharness logs`). Applies to everything in the session while armed. |
+| **Transaction gate** | CLOSED at every Revit start | Human: the ribbon **Gate** toggle (RvtDevHarness panel; reads `Gate CLOSED` with an empty circle or `Gate OPEN` with a green one; a click flips it) | `gate-closed` error, exit **8**, for any hot-loaded type not marked `[HarnessQuery]` — from `run`, `reload-run`, `eval`, and the ribbon "Re-run last" alike. `query` is never gated. |
+| **Save/Sync guard** | ON (blocking) | Human: ribbon **Save/Sync** toggle (toggles; stays lifted until Revit restarts) | `Document.Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled by the shim and logged (`SaveSyncGuard blocked …` in `rvtharness logs`). Applies to everything in the session while armed. |
 
 Both states are read-only visible in `rvtharness status` (`Gate: OPEN|CLOSED`, `Save/Sync guard:
 ON|OFF`) and in `GET /ping`. `status` also prints the core line: `Core: loaded  <assembly>  stamp …
@@ -344,7 +347,7 @@ Never ask to lift the save guard unless the human's stated goal is to persist th
 | 5 | busy or ExternalEvent timeout | a modal dialog is probably open in Revit — tell the human, don't spin-retry. After the modal closes the abandoned item is skipped safely; next run is clean |
 | 6 | stale impl load (canary mismatch) | the run did NOT execute the fresh build — treat results as void; rebuild and rerun; if persistent, human restarts Revit |
 | 7 | usage/config/ambiguous session, or a snippet refused by preflight | fix the invocation: bad name, unresolved `{token}`, unsupported year, forbidden token in the snippet, or 2+ sessions needing `--pid`/`--revit-version` |
-| 8 | transaction gate closed | nothing ran. Ask the human to click **Open Gate**; rerun. Do not rewrite the code as a "query" to get around it |
+| 8 | transaction gate closed | nothing ran. Ask the human to click the RvtDevHarness ribbon **gate toggle** (it reads 'Gate CLOSED'; one click opens it); rerun. Do not rewrite the code as a "query" to get around it |
 | 9 | core contract mismatch | the core was built against a different Protocol contract than the running shim expects — reinstall the shim (`rvtharness install-shim`) |
 | 10 | unauthorized: the session token was missing, unreadable or rejected | nothing ran. Almost always the CLI and the installed shim are different builds, or Revit was not restarted after `install-shim`. Tell the human to run `rvtharness install-shim` with Revit closed and restart Revit. Never look for, print, copy or pass the token yourself. A v1 CLI shows this as exit 1 with `Error [unauthorized]` (it predates exit 10) |
 | 11 | `py-host-unavailable` (`ExitCodes.PyHostUnavailable`) | produced only when a core calls `IHarnessKernel.InvokePython` while the Python bridge is not live, no host is registered, or the host threw. The shipped core, CLI verbs and MCP tools never call `InvokePython`, so a consumer does not see exit 11 through them today, and registering a pyRevit host does not enable Python runs from the agent. If it appears anyway, report it verbatim to the human; retry once only if the message says pyRevit was reloading; otherwise do not retry |
@@ -561,8 +564,9 @@ and `state` can come back as empty strings even though the preview succeeded (th
 | exit 8 on `eval`/`run` | Gate closed (default). Human clicks **Open Gate** on the RvtDevHarness ribbon; rerun. |
 | `query` exit 7 "forbidden token" | Preflight refused `Transaction`/`Save`/… in a query. If you need to modify, it is an `eval`. |
 | CLI: `Unknown argument '<snippet>'` on `query`/`eval` | The bare positional snippet (or `--file`) must be the first argument after the verb — flags come after it: `rvtharness eval "<snippet>" --transaction "name"`, not `--transaction "name" "<snippet>"`. Two flags (e.g. `--transaction` and `--file`) can still be ordered freely relative to each other. |
-| `SaveSyncGuard blocked Save of '…'` in logs | By design (API-invoked saves). Whether the same pre-events also block a human's own Ctrl+S is **unverified** — design §18 register item h; test it live once and record the answer here. Human clicks **Allow Save/Sync** if persisting is really the goal. |
-| `SECURITY: hot-loaded '…' changed gate/save guard` in logs | Snippet or command code tried to flip a rail from inside the process; the shim reverted it. Treat the snippet as hostile/buggy — never do this. |
+| `SaveSyncGuard blocked Save of '…'` in logs | By design (API-invoked saves). Whether the same pre-events also block a human's own Ctrl+S is **unverified** — design §18 register item h; test it live once and record the answer here. Human clicks the **Save/Sync** toggle if persisting is really the goal. |
+| `SECURITY: hot-loaded '…' changed gate/save guard` in logs | Snippet or command code tried to flip a rail toward more permissive from inside the process; the shim reverted it. Treat the snippet as hostile/buggy — never do this. |
+| `SECURITY: the gate was closed while hot-loaded '…' ran …; kept CLOSED` (or `guard was re-armed … kept BLOCKED`) in logs, `rail-tamper:` error | A change toward less permissive during the run — usually the human clicked the gate toggle or the guard button while your code pumped messages, or the code closed it itself. The shim keeps it (never reopens). Check `rvtharness status`; ask the human to reopen the gate only if the work should continue. |
 | exit 3 with Revit up: "no HTTP port" / `status` shows `http=none` | The **deployed** shim predates the HTTP listener, or it could not bind a loopback port (`rvtharness logs`: "HTTP listener could not bind"). If `http=none`, **restarting Revit does NOT help** — `status` says "not stale" because it compares the running shim with the *deployed* copy, not with the source on your branch. The fix is the human checkpoint: close ALL Revit → `rvtharness install-shim --revit-version V` → reopen → approve. Measured 2026-09-03: two restarts still showed `http=none` until install-shim ran. `Access is denied` bind error → design §18 (URL-ACL). |
 | First `query` takes long | NuGet restore of the scratch project (once per Revit version). Later runs are incremental. |
 | exit 5 out of nowhere | Modal dialog in Revit (even Options). Human closes it; rerun. |

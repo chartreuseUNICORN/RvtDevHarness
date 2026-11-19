@@ -287,7 +287,7 @@ Anything that outlives `Execute` leaks (net48: for the session; .NET 8: pins the
 | **5** | busy / `ExternalEvent` timeout (Revit likely parked on a modal dialog) |
 | **6** | stale impl load (freshness-canary mismatch) |
 | **7** | usage / config error, or ambiguous session (multiple sessions → pass `--pid`) |
-| **8** | transaction gate closed (a human must click Open Gate) |
+| **8** | transaction gate closed (a human must click the RvtDevHarness ribbon gate toggle; it reads 'Gate CLOSED' and one click opens it) |
 | **9** | core contract mismatch (reinstall the shim) |
 | **10** | unauthorized: session token missing or rejected - update the CLI and shim together |
 

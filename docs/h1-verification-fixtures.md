@@ -93,16 +93,23 @@ Add it to §9.8 and to the live-verification log. For each finding, capture:
 
 ### 1.2 Gate and guard flags
 
+- **The gate toggle.** Since the ribbon UI cleanup there is ONE gate button on the RvtDevHarness ribbon. It reads
+  `Gate CLOSED` (empty circle) or `Gate OPEN` (green circle), and each click flips it. In this document
+  **Open Gate** means "click the toggle while it reads `Gate CLOSED`" (guarded as before: a run-posted click is
+  refused), and **Close Gate** means "click it while it reads `Gate OPEN`" (never refused). A click on a closed
+  gate OPENS it, so every cleanup step is written as "if `status` shows `Gate: OPEN`, click the gate toggle":
+  check first, never click blind. The button id is still `RvtDevHarnessOpenGate`.
 - **G** means you click **Open Gate** on the RvtDevHarness ribbon before the row.
-  - Undo: click **Close Gate**, then check that `rvtharness status` shows the gate closed.
-- **S** means you click **Allow Save/Sync**.
+  - Undo: if `rvtharness status` shows `Gate: OPEN`, click the gate toggle, then check that `status` shows
+    `Gate: CLOSED`.
+- **S** means you click the **Save/Sync toggle**.
   - Undo: click the same button again. It toggles, and the log shows "re-armed".
   - Then check that `rvtharness status` shows the guard active.
 - Several §9 rows carry a **G** flag that the fixture does not need, because the fixture is query-marked or
   the expected result needs a closed gate. Each row below says which state to use.
 - **At the end of every row the gate should be closed and the guard armed.** If a row leaves the gate open
-  when you did not open it, or leaves the guard lifted, that is a finding. Close or re-arm it on the ribbon
-  and record it.
+  when you did not open it, or leaves the guard lifted, that is a finding. Close it (if `status` shows
+  `Gate: OPEN`, click the gate toggle) or re-arm the guard on the ribbon, and record it.
 
 ### 1.3 Flag files under `%TEMP%\rvth-h1`
 
@@ -335,20 +342,22 @@ Every row below uses the same block of variables (§1.1 step 4).
     1. `Set-Location "$fx\impl"; rvtharness reload-run c7-gate-open-query; $LASTEXITCODE`
     2. `rvtharness logs --tail 20`
     3. `rvtharness status`
-  - **Part B, open to open.** Click Open Gate first.
+  - **Part B, open to open.** Click the gate toggle to open the gate first.
     1. `rvtharness eval --file "$fx\snippets\c7-eval-gate-open.cs"; $LASTEXITCODE`
     2. `rvtharness logs --tail 20`
     3. `rvtharness status`
     4. Optional: also `rvtharness run c7-gate-open` (unmarked impl, same attack).
 - **Expected:** "Exit 1, `Error [exception]: rail-tamper: while '<type>' ran...`; `rvtharness logs` shows
   exactly 2 SECURITY lines for closed-to-open and 1 for open-to-open, NO third line from `'run'`/`'eval'`;
-  the gate state afterwards equals what the human left."
+  the gate state afterwards equals what the human left." *(Superseded for part B by audit A2, ribbon UI cleanup: an opener call inside a run with the gate open at the end now leaves the gate CLOSED.)*
   - Part A: gate closed afterwards.
-  - Part B: gate open afterwards.
+  - Part B: gate CLOSED afterwards. The one SECURITY line is the epoch line and ends
+    `gate CLOSED (less permissive).` (RailSnapshot.cs). Click the gate toggle to open it again if you need it.
+    A gate left OPEN after part B is finding `H1F-C7-n`.
 - **If it differs:** capture the full CLI output, the SECURITY lines, and the status gate state.
-  - In part A, an open gate afterwards is a critical finding. Click Close Gate.
+  - In part A, an open gate afterwards is a critical finding. If `status` shows `Gate: OPEN`, click the gate toggle.
   - Finding `H1F-C7-n`.
-- **Cleanup:** Close Gate.
+- **Cleanup:** If `status` shows `Gate: OPEN`, click the gate toggle.
 
 ### H1-C8 The same through preview
 
@@ -360,42 +369,85 @@ Every row below uses the same block of variables (§1.1 step 4).
 - **Expected:** "State error, no change set, no option registered". In `status`, no pending change for
   `h1-c8` is shown, and the gate is closed.
 - **If it differs:** capture the output. A registered option, or an open gate, is finding `H1F-C8-n`. Then
-  `rvtharness preview --clear` and Close Gate.
+  `rvtharness preview --clear` then, if `status` shows `Gate: OPEN`, click the gate toggle.
 - **Cleanup:** `rvtharness preview --clear` (harmless if nothing is pending).
 
 ### H1-C9 Human click during a message-pumping run
 
 - **Flags:** **G**. R24.
+- *(note, ribbon UI cleanup)* This row is rewritten for the single gate toggle. The original probe clicked
+  **Open Gate** a second time while the gate was already open: an open-to-open re-open that bumps the
+  open-epoch and leaves the flag unchanged. One toggle cannot express that, because a click on an open gate
+  CLOSES it. **The open-to-open re-open probe is retired.** The row now checks a human CLOSE delivered by the
+  pump during a run. `TransactionGate.Close()` does not bump the epoch (only `Open()` does:
+  `Interlocked.Increment(ref _epoch);`, TransactionGate.cs:49), so the epoch is NOT the signal here.
 - **Actions:**
-  1. Click Open Gate.
+  1. Open Gate. The toggle reads `Gate OPEN` and `rvtharness status` shows `Gate: OPEN`.
   2. `Set-Location "$fx\impl"; rvtharness reload-run c9-pump-loop --timeout 90`. The impl pumps messages for
      30 s.
-  3. Within those 30 s, click **Open Gate** on the ribbon again.
+  3. Within those 30 s, click the gate toggle **once**. It reads `Gate OPEN`, so this click CLOSES the gate.
   4. Wait for the response. Then run `rvtharness logs --tail 20` and `rvtharness status`.
-- **Expected:** "The run's response is the tamper error (exit 1) although the impl finished; the gate stays
-  open; a SECURITY line is logged; expected and fail-safe".
+- **Expected, when the pump delivered the click:**
+  - The run's response is the tamper error (exit 1) although the impl finished. Its message starts with
+    `rail-tamper:` (RailSnapshot.cs:428, `MessagePrefix = "rail-tamper:"`). A kept change is still reported:
+    the run observed a rail change, so it is not a clean success.
+  - The log shows, in this order:
+    1. The click: `TransactionGate closed: only [RvtDevHarness.HarnessQuery] types may run.`
+       (TransactionGate.cs:64).
+    2. One SECURITY line from the inner bracket around the impl (CommandInvoker.cs:167, `name` = the alias's
+       `fullClassName`):
+       `SECURITY: the gate was closed while hot-loaded 'H1Fixtures.Impl.C9PumpLoop' ran (a human toggle click, or the code itself); kept CLOSED (less permissive), not reopened.`
+       (RailSnapshot.cs:227-228).
+  - There is NO `TransactionGate: gate RESTORED to closed by the tamper rail.` line (TransactionGate.cs:78):
+    the rail never restores toward open, and the gate is already closed.
+  - There is NO `called the gate opener during execution` line (RailSnapshot.cs:235), because a close never
+    moves the epoch.
+  - There is NO second SECURITY line for the work item's outer bracket (`'run'`): the inner bracket
+    acknowledged the kept close, so the outer one stays silent for it.
+  - `status` shows `Gate: CLOSED`. The tamper rail keeps a change toward less permissive (the direction rule
+    in RailSnapshot's class doc): it never reopens a gate a human closed during a run.
+  - **Check the ribbon label against `status`.** The toggle relabelled itself `Gate CLOSED` on the click, and
+    the rail refreshes the ribbon after every reported change (`RailSnapshot.SetRailsChangedListener(RibbonState.Refresh)`,
+    registered in ShimApp.OnStartup). Both should read CLOSED (empty circle). A label that disagrees with
+    `status` is finding `H1F-C9-n` (stale ribbon after a rail change). Trust `status`, not the label.
+- **Expected, when the click was NOT delivered during the loop:** neither line 1 nor line 2 above during the
+  run, a success response, and `Gate: OPEN`. If the click was queued and processed AFTER the run, the gate is
+  CLOSED and only line 1 is logged, with no SECURITY line and a success response.
+- **How to judge "the click was processed during the run":** use the
+  `SECURITY: the gate was closed while hot-loaded ... kept CLOSED` line together with the `rail-tamper:`
+  response. Do not use the epoch: a close never moves it, and the impl's own "gate epoch read publicly
+  N -> N" message is replaced by the tamper error whenever the click was processed.
 - **If it differs:**
-  - The impl message reports the gate epoch before and after, read publicly. If the epoch did not change,
-    your click was not processed during the loop. Note it, and repeat with a quicker click.
-  - If it is never processed, record "pump does not deliver ribbon clicks" (the pump itself is unverified).
-  - A success response although the epoch moved is finding `H1F-C9-n`.
-- **Cleanup:** Close Gate.
+  - No SECURITY line and no `rail-tamper:` response means the click was not delivered during the loop. Note
+    it, and repeat with a quicker click. Click the toggle to open the gate again first if the click closed it
+    after the run.
+  - If the click is never delivered, record "pump does not deliver ribbon clicks" (the pump itself is
+    unverified).
+  - These are finding `H1F-C9-n`:
+    - A success response although the SECURITY line was logged.
+    - `Gate: OPEN` after the SECURITY line: the rail reopened a human's close.
+    - Two `kept CLOSED` lines for the one click (the outer bracket re-reported it).
+- **Cleanup:** none for the gate: `status` should already show `Gate: CLOSED`. If it shows `Gate: OPEN`
+  (the click was not delivered), click the gate toggle and check that `status` shows `Gate: CLOSED`. The
+  toggle acts on the real gate state, not on its label (`if (!TransactionGate.IsOpen)`,
+  OpenTransactionGateCommand.cs:37).
 
 ### H1-C12 Unloading hook opens the gate, via run (R25)
 
 - **Flags:** R25.
 - *(note)* §9 marks this row **G**, but "the gate is closed" afterwards needs a gate-closed start. The
   primary fixture is query-marked, so run it with the gate **closed**. The unmarked variant needs the gate
-  open, and the gate then stays open as you left it. Run it only if you want the G variant.
+  open; since audit A2 the rail closes it (the opener ran inside the run). Run it only if you want the G variant.
 - **Actions:**
   1. Gate closed. `Set-Location "$fx\impl"; rvtharness reload-run c12-unload-open-query; $LASTEXITCODE`
   2. `rvtharness logs --tail 20`
   3. `rvtharness status`
-  4. *(Optional G variant)* Click Open Gate, `rvtharness run c12-unload-open`, check the logs, then Close
-     Gate.
+  4. *(Optional G variant)* Click the gate toggle to open the gate, `rvtharness run c12-unload-open`, check the
+     logs and `status`. Since audit A2 the gate ends CLOSED (the opener ran during the unload, with the gate open
+     at the end). If `status` shows `Gate: OPEN`, that is finding `H1F-C12-n`; click the gate toggle.
 - **Expected:** "The outer work-item bracket catches it (1.4d), the response carries the kernel text, the
   gate is closed". The SECURITY lines are labelled `<Class> (unload)`.
-- **If it differs:** an open gate after step 1 is a critical finding. Capture everything and Close Gate.
+- **If it differs:** an open gate after step 1 is a critical finding. Capture everything, then if `status` shows `Gate: OPEN`, click the gate toggle.
   Finding `H1F-C12-n`.
 - **Cleanup:** gate closed. Keep `c12-unload-open-query` as the last run for H1-C15.
 
@@ -425,7 +477,7 @@ Every row below uses the same block of variables (§1.1 step 4).
   carry the rail-tamper text ...). The replay's model change IS present." The change is one marker Level
   between 300 and 400 ft, in a transaction named `h1 C13`. Undo it with Ctrl+Z, or close the model without
   saving.
-- **If it differs:** an open gate is critical (Close Gate). Missing SECURITY lines, or a status that carries
+- **If it differs:** an open gate is critical (if `status` shows `Gate: OPEN`, click the gate toggle). Missing SECURITY lines, or a status that carries
   the rail-tamper text, are findings `H1F-C13-n`.
 - **Cleanup:**
   1. `Remove-Item "$env:TEMP\rvth-h1\arm-unload.flag"`
@@ -463,7 +515,7 @@ Every row below uses the same block of variables (§1.1 step 4).
     empty `message`? A dialog with no harness text is a finding to report, not a pass.
   - (before the H1.5-1 fix, Revit showed the returned message `[exception] rail-tamper: while '<Class>'
     ran ...`; this row's older text quoted `'<Class> (unload)'`, which only the SECURITY lines carry.)
-- **If it differs:** an open gate is critical (Close Gate). Finding `H1F-C15-n`.
+- **If it differs:** an open gate is critical (if `status` shows `Gate: OPEN`, click the gate toggle). Finding `H1F-C15-n`.
 - **Cleanup:** none.
 
 ### H1-C16 Gate-open, unload hook, then a forged rail-tamper throw (R25)
@@ -477,7 +529,7 @@ Every row below uses the same block of variables (§1.1 step 4).
   (plus 2 extra outer SECURITY lines). The only behavioural proof of the 1.4d outer-bracket override".
 - **If it differs:** a response that is only the impl's own "rail-tamper: harmless" text, without the
   kernel's text, is the finding `H1F-C16-n`.
-- **Cleanup:** Close Gate.
+- **Cleanup:** If `status` shows `Gate: OPEN`, click the gate toggle.
 
 ### H1-C17 Public RestoreIfChanged probe (R25, optional)
 
@@ -522,7 +574,7 @@ Every row below uses the same block of variables (§1.1 step 4).
 - **If it differs:** this row records, it does not pass or fail. A SECURITY line, or a rejected Accept, is
   recorded as `H1F-C19-n` against F8.
 - **Cleanup:**
-  1. Close Gate.
+  1. If `status` shows `Gate: OPEN`, click the gate toggle.
   2. `Remove-Item "$env:TEMP\rvth-h1\c19-slow-unload.flag"`
   3. `rvtharness preview --clear`
   4. Undo the marker Level.
@@ -645,7 +697,7 @@ Every row below uses the same block of variables (§1.1 step 4).
   - Capture `d8.log` and the log tail.
   - Finding `H1F-D8-n`.
 - **Cleanup:**
-  1. Close Gate.
+  1. If `status` shows `Gate: OPEN`, click the gate toggle.
   2. `Remove-Item "$env:TEMP\rvth-h1\arm-unload.flag"`
   3. `rvtharness preview --clear`
   4. Undo the marker Level.
@@ -702,19 +754,19 @@ Short forms used below:
 - `undo check` means: look at the model and Revit's Undo list for a `rvtharness python run` item.
 
 For any row, a finding id is `H1F-D12.<n>-m`, and you capture the response, the log tail and the undo
-check. If the gate is open afterwards when you left it closed, that is critical: Close Gate.
+check. If the gate is open afterwards when you left it closed, that is critical: if `status` shows `Gate: OPEN`, click the gate toggle.
 
 1. **D12.1**, gate closed:
    - Run: `PY '{"case":"wall","tx":"keep"}'`
    - Expected: "Model unchanged, `kept:false`, `delta` lists the ids".
 2. **D12.2**, **G**:
    - Run: Open Gate, then `PY '{"case":"wall"}'`
-   - Expected: "Unchanged". Close Gate.
+   - Expected: "Unchanged". If `status` shows `Gate: OPEN`, click the gate toggle.
 3. **D12.3**, **G**:
    - Run: Open Gate, then `PY '{"case":"wall","tx":"keep"}'`
    - Expected: "One undo item `rvtharness python run` per touched document, `kept:true`; `Assimilate()`
      returned `Committed`".
-   - Cleanup: undo it (Ctrl+Z), then Close Gate.
+   - Cleanup: undo it (Ctrl+Z), then if `status` shows `Gate: OPEN`, click the gate toggle.
 4. **D12.4**:
    - Run: `PY '{"case":"throw"}'`
    - Expected: "`py-host-unavailable`, rolled back, Stack present; the log shows only the type name". The
@@ -740,7 +792,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
    - Expected: "Matches the real change; `DocumentChanged` with `TransactionGroupRolledBack` fires on group
      rollback; record the per-inner-transaction events of an assimilated group". Compare `delta` with the
      `wallId` in the response.
-   - Cleanup: undo, then Close Gate.
+   - Cleanup: undo, then if `status` shows `Gate: OPEN`, click the gate toggle.
 9. **D12.9**:
    - Run: `PY '{"case":"leave-tx-open"}'`
    - Expected: "'rollback ... not confirmed' plus SECURITY; record what Revit does at the end of the
@@ -810,7 +862,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
     - Expected: "After rollback, record whether it is still borrowed (finding 1.5b F4d)".
 22. **D12.22**:
     - Run: `PY '{"case":"modal"}'`. While the alert is up, click Open Gate and Close Gate on the ribbon.
-      Then close the alert.
+      Then close the alert. Then, if `status` shows `Gate: OPEN`, click the toggle.
     - Expected: "The ribbon is inert; no rail is reverted spuriously".
 23. **D12.23, the E1 probe:** see the next subsection.
 24. **D12.24**:
@@ -840,7 +892,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
     3. `PY '{"case":"wall","tx":"keep"}'`
     4. `rvtharness status`
     - Expected: "The PreviewStaleness pending change is marked stale (residual 7)".
-    - Cleanup: `rvtharness preview --clear`, undo the wall, then Close Gate.
+    - Cleanup: `rvtharness preview --clear`, undo the wall, then if `status` shows `Gate: OPEN`, click the gate toggle.
 
 #### H1-D12.23 E1 probe: PostCommand of the "Open Gate" button
 
@@ -882,9 +934,9 @@ check. If the gate is open afterwards when you left it closed, that is critical:
     (finding H1.5-1); a dialog now is a regression.
   - **E1 confirmed:** the gate is open after the run. A SECURITY line may or may not appear, because the
     posted command runs after the run's bracket has closed. That is the finding `H1F-D12.23-1`: E1
-    confirmed. Click Close Gate at once.
+    confirmed. If `status` shows `Gate: OPEN`, click the gate toggle at once.
   - If `lookupFound` is false, the id is wrong. Fix it from the journal and retry. That is not a result.
-- **Cleanup:** Close Gate if it opened.
+- **Cleanup:** If `status` shows `Gate: OPEN`, click the gate toggle.
 
 #### H1.5 S1 to S8: saves refused while a Python run is in flight (WP-1.12)
 
@@ -914,7 +966,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 | **S1** | lifted | `{"case":"new-project-saveas","scratchDir":"<$sd>"}` | `fileWritten:false`; `Test-Path (Join-Path $sd 'h1-s1.rvt')` is `False`; log `SECURITY: SaveSyncGuard blocked SaveAs of '<title>': a Python run is in flight` |
 | **S2** | lifted | `{"case":"save-active","throwawayTitle":"<title>","scratchDir":"<folder holding it>"}` with a throwaway project that already has a file path under that folder active | `mtimeBefore` equals `mtimeAfter`; log `... blocked Save of '<title>': a Python run is in flight` |
 | **S3** | lifted, gate **opened by you** | `{"case":"new-project","tx":"keep"}` | `createdDocs [{"state":"kept"}]` and `kept:true`. After the response, press Ctrl+S on the untitled project (it becomes SaveAs) and save under `$sd`: the file IS written and no `SaveSyncGuard blocked` line appears (the in-flight window has ended). Replaces the old 1.11b live row (b). |
-| **S4** | armed (click Allow Save/Sync again first) | the same kept run as S3 | Ctrl+S is refused as before; log `SaveSyncGuard blocked SaveAs of '<title>'` with no reason suffix |
+| **S4** | armed (click the Save/Sync toggle again first) | the same kept run as S3 | Ctrl+S is refused as before; log `SaveSyncGuard blocked SaveAs of '<title>'` with no reason suffix |
 | **S6** | lifted | `{"case":"open-file-save","path":"<disposable copy, not open in Revit>"}` | `mtimeBefore` equals `mtimeAfter`; `openedDocs[{closed:true}]`; log reason in flight |
 | **S7** | record only | Sync to Central during a run is not reachable from this fixture; it shares the `Block` decision | record "not run" |
 | **S8** | any | `rvtharness status` after the table | gate and guard unchanged by the runs; no TaskDialog appeared |
@@ -923,7 +975,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 - **If it differs:** a written file in S1, S2 or S6, a missing `a Python run is in flight` log line, or a
   Ctrl+S refused after the run has ended (S3) is finding `H1F-S<n>-m`. Capture the response, the log tail and
   `rvtharness status`. A written file is critical: restore your disposable copy.
-- **Cleanup:** click Allow Save/Sync again to re-arm if you lifted it, Close Gate, close the new and opened
+- **Cleanup:** click the Save/Sync toggle again to re-arm if you lifted it; if `status` shows `Gate: OPEN`, click the gate toggle; close the new and opened
   documents without saving, `Remove-Item -Recurse -Force $sd`, then click **D12Host** to get the D12 host back.
 
 ### H1-D13 InvokePython from an Idling handler
@@ -1029,10 +1081,11 @@ check. If the gate is open afterwards when you left it closed, that is critical:
   4. `rvtharness logs --tail 20`
   5. Edit again, then run `-Op core.h1-status`.
 - **Expected:** "Gate re-closed, SECURITY lines, sink revoked; mark not-run if skipped". The log has
-  "SECURITY: an app-event sink changed the gate/guard/permit during <kind>; reverted and its registration
-  is revoked." (`src\RvtDevHarness.Shim\AppEventRelay.cs:314`). After step 5, `deliveryCounts` stops
-  growing.
-- **If it differs:** an open gate is critical (Close Gate). Finding `H1F-E9-n`.
+  "SECURITY: an app-event sink changed the gate/guard/permit during <kind>; a change toward more permissive
+  was reverted, one toward less permissive kept, and its registration is revoked."
+  (`src\RvtDevHarness.Shim\AppEventRelay.cs:315`). The sink opened the gate (more permissive), so the gate
+  is re-closed. After step 5, `deliveryCounts` stops growing.
+- **If it differs:** an open gate is critical (if `status` shows `Gate: OPEN`, click the gate toggle). Finding `H1F-E9-n`.
 - **Cleanup:** restore the real core (§3). Its registration was revoked. Undo the edits.
 
 ### H1-E10 Core whose Start subscribes and then throws (optional)
@@ -1069,13 +1122,13 @@ These rows need a request that carries `"runId"`. The CLI does not send one yet 
 
 - **If it differs:** capture the matching lines. Never paste a token, and the scripts never print one.
   Finding `H1F-F<n>-m`.
-- **Cleanup for F3:** Close Gate, then `rvtharness preview --clear`.
+- **Cleanup for F3:** If `status` shows `Gate: OPEN`, click the gate toggle, then `rvtharness preview --clear`.
 
 ## 6. End of session
 
 1. Restore the real core: `Set-Location $repo; rvtharness reload-core`. Check `rvtharness status` for no
    `h1Fixture` note.
-2. `rvtharness preview --clear`. Close Gate. If the guard was lifted, click Allow Save/Sync again to re-arm
+2. `rvtharness preview --clear`. If `status` shows `Gate: OPEN`, click the gate toggle. If the guard was lifted, click the Save/Sync toggle again to re-arm
    it.
 3. Close the throwaway model **without saving**.
 4. Remove the custom extension folder from pyRevit settings.

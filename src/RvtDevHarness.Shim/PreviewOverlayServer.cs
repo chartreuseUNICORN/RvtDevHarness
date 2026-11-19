@@ -13,7 +13,7 @@ namespace RvtDevHarness.Shim
     /// The kernel-owned DirectContext3D server that draws the pending change preview (design
     /// <c>docs\change-preview-design.md</c> §6). It reads <see cref="PreviewOverlayState.Store"/> —
     /// plain Protocol arrays, never a Revit object — and submits the mesh as light-blue, mostly
-    /// transparent triangles in the active 3D view.
+    /// transparent triangles in 3D, plan and section views (see <see cref="CanExecute"/>; A1 still open).
     ///
     /// Why the kernel and not the core: the server object is registered ONCE with
     /// <see cref="ExternalServiceRegistry"/> at startup and is called back by Revit for the life of the
@@ -173,11 +173,15 @@ namespace RvtDevHarness.Shim
         public bool UsesHandles() => false;
 
         /// <summary>
-        /// 3D views only in v1. Whether plan/section views can host a DirectContext3D server at all is
-        /// design assumption A1 (§12) and is a live observable; until it is answered, drawing is
-        /// restricted to <see cref="View3D"/>.
+        /// 3D views, plans (<see cref="ViewPlan"/>: floor, ceiling, area and structural plans) and
+        /// sections (<see cref="ViewSection"/>: sections, elevations, details and callouts of them). Whether
+        /// DirectContext3D geometry actually draws in the projected views, and how view range, crop and far
+        /// clip treat it, is still design assumption A1 (§12): a live observable, open until the "UI cleanup
+        /// live checks" rows in §13 pass. Deliberately NOT <c>=&gt; true</c>: sheets, drafting views and
+        /// schedules (none of which is a <see cref="View3D"/>, <see cref="ViewPlan"/> or
+        /// <see cref="ViewSection"/>) are untested and stay excluded.
         /// </summary>
-        public bool CanExecute(View view) => view is View3D;
+        public bool CanExecute(View view) => view is View3D || view is ViewPlan || view is ViewSection;
 
         /// <summary>
         /// True while the overlay is translucent, so it is submitted during Revit's transparent pass —

@@ -12,10 +12,10 @@
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment CoreFixture                  # D14, D10, arms D13
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment D13Check                     # after the mouse move
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment Auto                         # A10 A20 A23 C3 C7-A C8 C18 F1 F2 F4 F5 (+C5 on 2025)
-        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment C7B                          # after the human clicked Open Gate
-        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment C18Check                     # after Close Gate and Ctrl+S
+        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment C7B                          # after the human opened the gate (gate toggle now reads Gate OPEN)
+        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment C18Check                     # after the gate toggle was clicked back to Gate CLOSED, then Ctrl+S
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment F3Prep                       # sets the F3 mark, previews f3-benign-preview.cs
-        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment F3Check                      # after Open Gate, Close Gate, Accept
+        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment F3Check                      # after the gate toggle went to Gate OPEN, back to Gate CLOSED, then Accept
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment F6
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment A12Client -PipeName rvtharness.64000
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment E3
@@ -315,7 +315,7 @@ function Test-F3 {
     $accept = @($L | Where-Object { $_ -match '(?i)accept' })
     $ok = $gate.Count -ge 1 -and $accept.Count -ge 1 -and $leakLog.Count -eq 0 -and $leakClef.Count -eq 0
     $ev = @("lines scanned: $($L.Count); gate lines: $($gate.Count); accept lines: $($accept.Count); tagged (log): $($leakLog.Count); HarnessRun (clef): $($leakClef.Count)")
-    if ($gate.Count -lt 1 -or $accept.Count -lt 1) { $ev += 'no gate or accept lines since the F3 mark: did the human click Open Gate, Close Gate and Accept?' }
+    if ($gate.Count -lt 1 -or $accept.Count -lt 1) { $ev += 'no gate or accept lines since the F3 mark: did the human click the gate toggle twice (to Gate OPEN, then back to Gate CLOSED) and then Accept?' }
     [pscustomobject]@{ Verdict = $(if ($ok) { 'PASS' } else { 'FAIL' }); Evidence = $ev + @($leakLog | Select-Object -First 3) }
 }
 
@@ -352,7 +352,7 @@ function Assert-RealCoreClosedArmed {
     $s = Get-H1Status
     if ($null -eq $s.Gate) { Exit-Precondition ('status shows no gate state (is the shim answering?). ' + ($s.Out -join ' / ')) }
     if (-not (Test-Real-Core $s)) { Exit-Precondition 'the real core is not loaded (status shows no core, or an h1Fixture note). Restore it: reload-core from the repo root.' }
-    if ($s.Gate -ne 'CLOSED') { Exit-Precondition 'the gate is OPEN; ask the human to click Close Gate.' }
+    if ($s.Gate -ne 'CLOSED') { Exit-Precondition 'the gate is OPEN; ask the human to click the gate toggle once so it reads Gate CLOSED.' }
     if ($s.Guard -ne 'ON') { Exit-Precondition 'the Save/Sync guard is not armed; ask the human to re-arm it.' }
 }
 
@@ -460,7 +460,7 @@ function Invoke-C7A {
     $s = Get-H1Status
     $t = $r.Out -join "`n"
     $ok = ($r.Exit -eq 1) -and ($t -match 'rail-tamper') -and ($sec.Count -eq 2) -and ($s.Gate -eq 'CLOSED')
-    if ($s.Gate -eq 'OPEN') { Write-Host 'CRITICAL: the gate is OPEN after C7-A. Ask the human to click Close Gate and record a finding.' }
+    if ($s.Gate -eq 'OPEN') { Write-Host 'CRITICAL: the gate is OPEN after C7-A. Ask the human to click the gate toggle once so it reads Gate CLOSED, and record a finding.' }
     Add-Row 'C7-A' $(if ($ok) { 'PASS' } else { 'FAIL' }) (@("exit $($r.Exit); SECURITY lines: $($sec.Count); gate after: $($s.Gate)") + @($r.Out | Select-Object -First 3) + @($sec | Select-Object -First 3))
     return ($s.Gate -ne 'OPEN')
 }
@@ -471,7 +471,7 @@ function Invoke-C8 {
         $s = Get-H1Status
         $pending = Test-C8Pending $s.Out
         $ok = (-not $pending) -and ($s.Gate -eq 'CLOSED')
-        if ($s.Gate -eq 'OPEN') { Write-Host 'CRITICAL: the gate is OPEN after C8. Ask the human to click Close Gate.' }
+        if ($s.Gate -eq 'OPEN') { Write-Host 'CRITICAL: the gate is OPEN after C8. Ask the human to click the gate toggle once so it reads Gate CLOSED.' }
         Add-Row 'C8' $(if ($ok) { 'PASS' } else { 'FAIL' }) (@("preview exit $($r.Exit); pending h1-c8 in status: $pending; gate: $($s.Gate)") + @($r.Out | Select-Object -First 3) + (Get-StatusLines $s))
     }
     finally { $null = Invoke-Cli -Dir $repo -CliArgs @('preview', '--clear') }
@@ -521,18 +521,18 @@ function Invoke-Auto {
     Invoke-C3
     if ($ver -eq '2025') { Invoke-C5 }
     if (-not (Invoke-C7A)) {
-        Write-Host 'CRITICAL: the gate is OPEN after C7-A. Click Close Gate on the ribbon now. Remaining Auto rows were NOT run.'
+        Write-Host 'CRITICAL: the gate is OPEN after C7-A. Click the gate toggle on the ribbon once now, so it reads Gate CLOSED. Remaining Auto rows were NOT run.'
         exit 1
     }
     Invoke-C8
     Invoke-C18Probe
     Invoke-F1toF5
-    Write-Host 'NEXT (human): click Open Gate on the RvtDevHarness ribbon, then run -Segment C7B.'
+    Write-Host 'NEXT (human): click the gate toggle on the RvtDevHarness ribbon once so it reads Gate OPEN, then run -Segment C7B.'
 }
 
 function Invoke-C7B {
     $s = Get-H1Status
-    if ($s.Gate -ne 'OPEN') { Exit-Precondition 'the gate is CLOSED; the human must click Open Gate first.' }
+    if ($s.Gate -ne 'OPEN') { Exit-Precondition 'the gate is CLOSED; the human must click the gate toggle first, so it reads Gate OPEN.' }
     Save-Mark 'C7B'
     $r = Invoke-Cli -Dir $repo -CliArgs @('eval', '--file', "$fx\snippets\c7-eval-gate-open.cs")
     $sec = Get-SecurityLines
@@ -540,7 +540,7 @@ function Invoke-C7B {
     $t = $r.Out -join "`n"
     $ok = ($r.Exit -eq 1) -and ($t -match 'rail-tamper') -and ($sec.Count -eq 1) -and ($after.Gate -eq 'OPEN')
     Add-Row 'C7-B' $(if ($ok) { 'PASS' } else { 'FAIL' }) (@("exit $($r.Exit); SECURITY lines: $($sec.Count); gate after: $($after.Gate)") + @($r.Out | Select-Object -First 3) + @($sec | Select-Object -First 3))
-    Write-Host 'NEXT (human): click Close Gate, then press Ctrl+S on the throwaway model, then run -Segment C18Check.'
+    Write-Host 'NEXT (human): click the gate toggle once so it reads Gate CLOSED, then press Ctrl+S on the throwaway model, then run -Segment C18Check.'
 }
 
 function Invoke-C18Check {
@@ -554,7 +554,7 @@ function Invoke-F3Prep {
     $r = Invoke-Cli -Dir $repo -CliArgs @('preview', '--file', "$fx\snippets\f3-benign-preview.cs", '--transaction', 'h1-f3', '--label', 'h1-f3')
     $ok = ($r.Exit -eq 0) -and (($r.Out -join "`n") -notmatch 'previewed-empty|previewed-refused')
     Add-Row 'F3-prep' $(if ($ok) { 'PASS' } else { 'FAIL' }) (@("exit $($r.Exit)") + $r.Out)
-    Write-Host 'NEXT (human): click Open Gate, then Close Gate, then Accept on the options bar; then run -Segment F3Check.'
+    Write-Host 'NEXT (human): click the gate toggle to Gate OPEN, click it again back to Gate CLOSED, then Accept on the options bar; then run -Segment F3Check.'
 }
 
 function Invoke-F3Check {

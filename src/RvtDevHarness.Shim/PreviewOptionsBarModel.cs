@@ -8,7 +8,8 @@ namespace RvtDevHarness.Shim
     /// Everything the change-preview options bar draws, as a PURE FUNCTION of a
     /// <see cref="PendingChangeStore"/> snapshot (change-preview design §8): whether the strip is on
     /// screen at all, the one line of text it shows, whether the <c>&lt;&lt;</c>/<c>&gt;&gt;</c> buttons
-    /// are there, and which option of how many is currently selected.
+    /// are there, which option of how many is currently selected, the strip's background colour, and
+    /// whether the fallback ribbon buttons should be visible.
     ///
     /// WHY IT IS A SEPARATE TYPE. <see cref="PreviewOptionsBar"/> itself is pure WPF plumbing against
     /// Revit's own ribbon visual tree — untestable outside a live Revit. The decisions that matter to a
@@ -43,6 +44,33 @@ namespace RvtDevHarness.Shim
 
         /// <summary>Number of options in the pending set; 0 when nothing is pending.</summary>
         public int Count { get; set; }
+
+        /// <summary>Strip background while the bar prompts the human about a pending change (#9BCCC7).</summary>
+        public const int PromptingBackgroundRgb = 0x9BCCC7;
+
+        /// <summary>Strip background otherwise (#F0F0F0, the bar's original neutral grey).</summary>
+        public const int IdleBackgroundRgb = 0xF0F0F0;
+
+        /// <summary>
+        /// True while the bar is prompting the human: a change is awaiting a decision and the bar carries its
+        /// [Accept] [Reject] controls. Today that is exactly <see cref="Visible"/> — the bar is only ever on
+        /// screen to prompt — but the colour and the fallback-button decisions below are stated in terms of
+        /// "prompting" so a future non-prompting bar state cannot silently inherit them.
+        /// </summary>
+        public bool IsPrompting => Visible;
+
+        /// <summary>The strip's background colour, as 0xRRGGBB: <see cref="PromptingBackgroundRgb"/> while prompting, else <see cref="IdleBackgroundRgb"/>.</summary>
+        public int BackgroundRgb => IsPrompting ? PromptingBackgroundRgb : IdleBackgroundRgb;
+
+        /// <summary>
+        /// Whether the four fallback ribbon buttons (Accept/Reject/Prev/Next) should be visible. They are
+        /// hidden by default and shown ONLY while a change is pending AND the options bar is not on screen
+        /// showing it — so a pending change can never be stranded without a decision surface, and the human
+        /// never sees two surfaces that could disagree. <paramref name="barShowing"/> is the options bar's
+        /// own "my prompt is on screen" fact, which is stricter than "attached": a bar that attached but
+        /// failed to show still leaves the buttons up.
+        /// </summary>
+        public bool ShowFallbackButtons(bool barShowing) => IsPrompting && !barShowing;
 
         /// <summary>
         /// The bar for a raw store snapshot. Visible only when <paramref name="state"/> is
