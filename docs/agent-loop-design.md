@@ -475,7 +475,7 @@ decision is recorded or ruled on.
 
 Built from the "H1" / "live check" rows of every Phase 1 audit and spec, de-duplicated. No row below had been run when this section was written. Results: §9.8 (H1 minimum pass 2026-11-10; close-out 2026-11-15/16).
 Quoted expectations are the audits' wording. Flags: **G** = the human must open the gate (ribbon "Open Gate") for
-this row and close it afterwards; **S** = the human must lift the save guard ("Allow Save/Sync"); **opt** =
+this row and close it afterwards; **S** = the human must lift the save guard ("Save/Sync toggle"); **opt** =
 optional; **R25** = Revit 2025 only; **both** = run on Revit 2024 and 2025; unflagged rows are Revit 2024, and
 the rows the audits mark for both versions are repeated on 2025. The agent never reads a token file; rows that
 need the token are run by the human. Extend the live-verification log (§3) with the results, as the audits ask.

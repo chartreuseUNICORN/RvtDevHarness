@@ -629,7 +629,8 @@ then R25** (fill one Result per version). Use a disposable, never-saved model. C
 
 | Date | Revit | Phase | Observation | Result R24 | Result R25 |
 |---|---|---|---|---|---|
-| | 2024/2025 | UI | At startup the panel shows Re-run last, **Gate CLOSED** with an EMPTY circle (32px when the panel is large, 16px when it collapses), Allow Save/Sync (BLOCKED), MCP Server; there is NO Close Gate button; Accept/Reject/Prev/Next are NOT visible | pending | pending |
+| | 2024/2025 | UI | At startup the panel shows Re-run last, **Gate CLOSED** with an EMPTY circle (32px when the panel is large, 16px when it collapses), Save/Sync BLOCKED with an EMPTY circle, MCP Server; there is NO Close Gate button; Accept/Reject/Prev/Next are NOT visible | pending | pending |
+| | 2024/2025 | UI | Click the Save/Sync toggle: label **Save/Sync ALLOWED**, GREEN filled circle, log `DISARMED`. Click again: **Save/Sync BLOCKED**, empty circle, log `re-armed`. No dialog either way | pending | pending |
 | | 2024/2025 | UI | Click the gate toggle: label **Gate OPEN**, GREEN filled circle, `status` shows `Gate: OPEN`, log `TransactionGate opened by the ribbon`. Click again: **Gate CLOSED**, empty circle, `Gate: CLOSED`, log `TransactionGate closed`. No dialog either way | pending | pending |
 | | 2024/2025 | UI | Gate closed: run `query --file tests\h1-fixtures\snippets\d12-23-e1-postcommand-query.cs` (posts `RvtDevHarnessOpenGate`). Gate stays CLOSED, a `SECURITY: refused human-only command 'OpenTransactionGate'` line appears, NO dialog. Then wait more than 3 s and click the toggle by hand: it opens. Click again to close | pending | pending |
 | | 2024/2025 | UI | Icons read on both ribbon themes (Revit Options > Colors > UI theme light, then dark): the empty circle and the green disc are clearly visible on each | pending | pending |

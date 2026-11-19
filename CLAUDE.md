@@ -110,7 +110,7 @@ cycle, a core change needs `reload-core`.**
   snapshots gate + guard around every hot-loaded execution and reverts any change toward more
   permissive; keeps a change toward less permissive (`RailSnapshot`, logged as SECURITY).
 - **Save/Sync guard** (`SaveSyncGuard`, shim): cancels `DocumentSaving`, `DocumentSavingAs`,
-  `DocumentSynchronizingWithCentral` by default; only the human ribbon button "Allow Save/Sync" lifts
+  `DocumentSynchronizingWithCentral` by default; only the human Save/Sync toggle (ribbon) lifts
   it for the session. The CLI's preflight (`SnippetPreflight`) refuses, before anything is built:
   for both verbs `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`; for `query` additionally
   `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection (`GetMethod(`,

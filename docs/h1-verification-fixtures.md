@@ -102,7 +102,7 @@ Add it to §9.8 and to the live-verification log. For each finding, capture:
 - **G** means you click **Open Gate** on the RvtDevHarness ribbon before the row.
   - Undo: if `rvtharness status` shows `Gate: OPEN`, click the gate toggle, then check that `status` shows
     `Gate: CLOSED`.
-- **S** means you click **Allow Save/Sync**.
+- **S** means you click the **Save/Sync toggle**.
   - Undo: click the same button again. It toggles, and the log shows "re-armed".
   - Then check that `rvtharness status` shows the guard active.
 - Several §9 rows carry a **G** flag that the fixture does not need, because the fixture is query-marked or
@@ -966,7 +966,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 | **S1** | lifted | `{"case":"new-project-saveas","scratchDir":"<$sd>"}` | `fileWritten:false`; `Test-Path (Join-Path $sd 'h1-s1.rvt')` is `False`; log `SECURITY: SaveSyncGuard blocked SaveAs of '<title>': a Python run is in flight` |
 | **S2** | lifted | `{"case":"save-active","throwawayTitle":"<title>","scratchDir":"<folder holding it>"}` with a throwaway project that already has a file path under that folder active | `mtimeBefore` equals `mtimeAfter`; log `... blocked Save of '<title>': a Python run is in flight` |
 | **S3** | lifted, gate **opened by you** | `{"case":"new-project","tx":"keep"}` | `createdDocs [{"state":"kept"}]` and `kept:true`. After the response, press Ctrl+S on the untitled project (it becomes SaveAs) and save under `$sd`: the file IS written and no `SaveSyncGuard blocked` line appears (the in-flight window has ended). Replaces the old 1.11b live row (b). |
-| **S4** | armed (click Allow Save/Sync again first) | the same kept run as S3 | Ctrl+S is refused as before; log `SaveSyncGuard blocked SaveAs of '<title>'` with no reason suffix |
+| **S4** | armed (click the Save/Sync toggle again first) | the same kept run as S3 | Ctrl+S is refused as before; log `SaveSyncGuard blocked SaveAs of '<title>'` with no reason suffix |
 | **S6** | lifted | `{"case":"open-file-save","path":"<disposable copy, not open in Revit>"}` | `mtimeBefore` equals `mtimeAfter`; `openedDocs[{closed:true}]`; log reason in flight |
 | **S7** | record only | Sync to Central during a run is not reachable from this fixture; it shares the `Block` decision | record "not run" |
 | **S8** | any | `rvtharness status` after the table | gate and guard unchanged by the runs; no TaskDialog appeared |
@@ -975,7 +975,7 @@ check. If the gate is open afterwards when you left it closed, that is critical:
 - **If it differs:** a written file in S1, S2 or S6, a missing `a Python run is in flight` log line, or a
   Ctrl+S refused after the run has ended (S3) is finding `H1F-S<n>-m`. Capture the response, the log tail and
   `rvtharness status`. A written file is critical: restore your disposable copy.
-- **Cleanup:** click Allow Save/Sync again to re-arm if you lifted it; if `status` shows `Gate: OPEN`, click the gate toggle; close the new and opened
+- **Cleanup:** click the Save/Sync toggle again to re-arm if you lifted it; if `status` shows `Gate: OPEN`, click the gate toggle; close the new and opened
   documents without saving, `Remove-Item -Recurse -Force $sd`, then click **D12Host** to get the D12 host back.
 
 ### H1-D13 InvokePython from an Idling handler
@@ -1128,7 +1128,7 @@ These rows need a request that carries `"runId"`. The CLI does not send one yet 
 
 1. Restore the real core: `Set-Location $repo; rvtharness reload-core`. Check `rvtharness status` for no
    `h1Fixture` note.
-2. `rvtharness preview --clear`. If `status` shows `Gate: OPEN`, click the gate toggle. If the guard was lifted, click Allow Save/Sync again to re-arm
+2. `rvtharness preview --clear`. If `status` shows `Gate: OPEN`, click the gate toggle. If the guard was lifted, click the Save/Sync toggle again to re-arm
    it.
 3. Close the throwaway model **without saving**.
 4. Remove the custom extension folder from pyRevit settings.

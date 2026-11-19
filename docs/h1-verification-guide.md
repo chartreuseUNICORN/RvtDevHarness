@@ -91,7 +91,7 @@ Then the Revit 2025 repeat (section 6) and the wrap-up (section 7, includes H1-G
   empty circle, or `Gate OPEN` with a green circle). In this guide, **Open Gate** means "click the toggle while it
   reads `Gate CLOSED`" (guarded exactly as before: a run-posted click is refused) and **Close Gate** means "click
   it while it reads `Gate OPEN`" (never refused). The button id is still `RvtDevHarnessOpenGate`.
-- **Save guard.** Rows flagged **S** need **Allow Save/Sync**. Click it again to re-arm as soon as the row is
+- **Save guard.** Rows flagged **S** need the **Save/Sync toggle** lifted (it reads ALLOWED). Click it again to re-arm as soon as the row is
   done; `rvtharness status` must print `Save/Sync guard: ON` before you continue. Do not save anything while it
   is lifted unless the row asks for it.
 - **Token.** The token is a 64-character hex secret in `sessions\<pid>.token`. Never print it, never paste it
@@ -206,7 +206,7 @@ Revit startup).
 
 **0.8 Start Revit 2024** yourself, approve the add-in security dialog for RvtDevHarness, wait for the ribbon,
 and create the disposable model (File > New > Project, default template, do not save). The ribbon tab
-Add-Ins shows a panel RvtDevHarness with: Re-run last, Gate CLOSED (empty circle), Allow Save/Sync (BLOCKED),
+Add-Ins shows a panel RvtDevHarness with: Re-run last, Gate CLOSED (empty circle), Save/Sync BLOCKED (empty circle),
 MCP Server (OFF, empty circle; NOT INSTALLED or N/A also show the empty circle). The four Accept/Reject/Prev/Next
 buttons are hidden: they appear only while a change is pending and the preview options bar is not showing it.
 
@@ -1090,7 +1090,7 @@ Record: §9.8 H1-C10, the SECURITY count.
 
 #### H1-C11: save guard and gate buttons still wired
 
-Flags: both; clicking **Allow Save/Sync** is the **S** lift.
+Flags: both; clicking the **Save/Sync toggle** is the **S** lift.
 
 1. Startup line (any time in the session):
 
@@ -1098,7 +1098,7 @@ Flags: both; clicking **Allow Save/Sync** is the **S** lift.
 Find-Log -SimpleMatch -Pattern 'SaveSyncGuard attached (active=True)'
 ```
 
-2. Click **Allow Save/Sync**, then click it again to re-arm. Then:
+2. Click the **Save/Sync toggle**, then click it again to re-arm. Then:
 
 ```powershell
 Find-Log -Pattern 'SaveSyncGuard (DISARMED|re-armed)' -Last 2
