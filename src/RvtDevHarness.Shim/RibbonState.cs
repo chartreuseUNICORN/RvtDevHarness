@@ -8,9 +8,10 @@ namespace RvtDevHarness.Shim
     /// Holds the state-bearing ribbon buttons created in <see cref="ShimApp"/> so the gate/guard/MCP
     /// commands can relabel them after a human flips a switch. This is the ONLY feedback channel the shim
     /// has for those toggles - the harness never opens a dialog (design: no TaskDialog / MessageBox anywhere
-    /// in the shim), so the button text and icon are what tell the human the current state. The gate toggle
-    /// and the MCP Server button carry an indicator icon: an EMPTY circle when closed/off (and for the MCP
-    /// button's NOT INSTALLED and N/A states), a GREEN filled circle when open/running. The decision and the
+    /// in the shim), so the button text and icon are what tell the human the current state. The gate toggle,
+    /// the Save/Sync toggle and the MCP Server button carry an indicator icon: an EMPTY circle when closed/
+    /// blocked/off (and for the MCP button's NOT INSTALLED and N/A states), a GREEN filled circle when
+    /// open/allowed/running. The decision and the
     /// colours are <see cref="RibbonIndicator"/> (Revit-free, unit-pinned); <see cref="RibbonIcons"/> draws them.
     ///
     /// For change preview the primary surface is NOT a button: <see cref="PreviewOptionsBar"/> — the WPF
@@ -30,7 +31,7 @@ namespace RvtDevHarness.Shim
         /// <summary>The gate toggle button (id <c>RvtDevHarnessOpenGate</c>), or null when the ribbon could not be built.</summary>
         public static PushButton? GateButton { get; set; }
 
-        /// <summary>The "Allow Save/Sync" button, or null when the ribbon could not be built.</summary>
+        /// <summary>The Save/Sync guard toggle (id <c>RvtDevHarnessAllowSaveSync</c>), or null when the ribbon could not be built.</summary>
         public static PushButton? SaveGuardButton { get; set; }
 
         /// <summary>The "MCP Server" button, or null when the ribbon could not be built.</summary>
@@ -93,10 +94,14 @@ namespace RvtDevHarness.Shim
         private static void RefreshSaveGuard()
         {
             var guard = SaveGuardButton;
-            if (guard != null)
+            if (guard == null)
             {
-                guard.ItemText = SaveSyncGuard.Active ? "Allow\nSave/Sync (BLOCKED)" : "Allow\nSave/Sync (ALLOWED)";
+                return;
             }
+
+            var active = SaveSyncGuard.Active;
+            guard.ItemText = RibbonIndicator.SaveGuardLabel(active);
+            SetIndicator(guard, RibbonIndicator.ForSaveGuard(active));
         }
 
         private static void RefreshMcp()

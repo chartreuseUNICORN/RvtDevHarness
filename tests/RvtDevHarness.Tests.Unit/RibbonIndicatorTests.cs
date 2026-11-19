@@ -22,6 +22,22 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RibbonIndicator.IsFilled(RibbonIndicator.ForGate(false)), Is.False);
         }
 
+        [Test]
+        public void SaveGuard_BlockedIsEmpty_AllowedIsGreenFilled()
+        {
+            Assert.That(RibbonIndicator.ForSaveGuard(true), Is.EqualTo(RibbonIndicatorState.Off));
+            Assert.That(RibbonIndicator.ForSaveGuard(false), Is.EqualTo(RibbonIndicatorState.On));
+            Assert.That(RibbonIndicator.IsFilled(RibbonIndicator.ForSaveGuard(true)), Is.False);
+            Assert.That(RibbonIndicator.IsFilled(RibbonIndicator.ForSaveGuard(false)), Is.True);
+        }
+
+        [Test]
+        public void SaveGuard_Label_NamesTheCurrentState()
+        {
+            Assert.That(RibbonIndicator.SaveGuardLabel(true), Is.EqualTo("Save/Sync\nBLOCKED"));
+            Assert.That(RibbonIndicator.SaveGuardLabel(false), Is.EqualTo("Save/Sync\nALLOWED"));
+        }
+
         [TestCase(McpServerStatus.Running, RibbonIndicatorState.On)]
         [TestCase(McpServerStatus.Stopped, RibbonIndicatorState.Off)]
         [TestCase(McpServerStatus.NotInstalled, RibbonIndicatorState.Off)]
@@ -101,6 +117,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(code, Does.Contain("model.ShowFallbackButtons(PreviewOptionsBar.IsShowing)"));
             Assert.That(code, Does.Not.Contain("PreviewOptionsBar.IsAttached"), "attached-but-not-showing must not hide the fallback");
             Assert.That(code, Does.Contain("RibbonIndicator.ForGate(").And.Contain("RibbonIndicator.ForMcp("));
+            Assert.That(code, Does.Contain("RibbonIndicator.ForSaveGuard(").And.Contain("RibbonIndicator.SaveGuardLabel("));
+            Assert.That(code, Does.Not.Contain("\"Allow\\nSave/Sync (BLOCKED)\""), "the old text-only Save/Sync caption is gone");
         }
 
         [Test]

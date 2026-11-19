@@ -515,7 +515,7 @@ namespace RvtDevHarness.Shim
                        "(a gate closed during the run stays CLOSED, a re-armed guard stays BLOCKED), discarded any pending previewed change, " +
                        "and logged SECURITY lines (see 'rvtharness logs'). " +
                        "Effects the run already had - committed model changes, a completed core swap - were NOT undone and may persist: inspect the model and tell the human. " +
-                       "If the human clicked the gate toggle or 'Allow Save/Sync' during the run, that click alone can cause this report; " +
+                       "If the human clicked the gate toggle or the Save/Sync toggle during the run, that click alone can cause this report; " +
                        "check 'rvtharness status' for the gate and guard as they are now.";
             if (!string.IsNullOrEmpty(priorFailure))
             {

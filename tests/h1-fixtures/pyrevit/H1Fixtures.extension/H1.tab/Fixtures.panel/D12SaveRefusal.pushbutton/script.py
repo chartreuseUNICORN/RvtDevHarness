@@ -143,7 +143,7 @@ def _open_doc_with_path(full):
 
 def _refuse_if_guard_armed(out):
     if PythonBridge.GuardIsArmed:
-        out["refused"] = "the guard is armed; click Allow Save/Sync first (this fixture only runs with it lifted)"
+        out["refused"] = "the guard is armed; click the Save/Sync toggle so it reads ALLOWED first (this fixture only runs with it lifted)"
         return True
     return False
 

@@ -5,18 +5,18 @@ namespace RvtDevHarness.Shim
     /// <summary>What a state-bearing ribbon button's icon shows.</summary>
     public enum RibbonIndicatorState
     {
-        /// <summary>Closed / off / not installed / not available: an EMPTY circle (outline only).</summary>
+        /// <summary>Gate closed / Save/Sync blocked / server off, not installed or not available: an EMPTY circle (outline only).</summary>
         Off,
 
-        /// <summary>Open / running: a GREEN filled circle.</summary>
+        /// <summary>The permissive state (gate open / saves allowed / server running): a GREEN filled circle.</summary>
         On,
     }
 
     /// <summary>
     /// The Revit-free half of the ribbon's state display: which indicator (empty or green circle) and which
-    /// caption the gate toggle and the MCP Server button show for a given state, and the colours the icons are
+    /// caption the gate toggle, the Save/Sync toggle and the MCP Server button show for a given state, and the colours the icons are
     /// drawn in. <c>RibbonIcons</c> (WPF) draws the circles and <c>RibbonState</c> (Revit) puts
-    /// text and images on the buttons; every decision a human reads off those two buttons is made here, so this
+    /// text and images on the buttons; every decision a human reads off those three buttons is made here, so this
     /// file link-compiles into the net8 unit tests like <see cref="PreviewOptionsBarModel"/>.
     ///
     /// Purely cosmetic: nothing here participates in an authorization decision. Only <c>System.*</c> and the
@@ -53,11 +53,17 @@ namespace RvtDevHarness.Shim
         public static RibbonIndicatorState ForMcp(McpServerStatus? status) =>
             status == McpServerStatus.Running ? RibbonIndicatorState.On : RibbonIndicatorState.Off;
 
+        /// <summary>Save/Sync guard armed (blocking): empty; lifted (saves allowed): green.</summary>
+        public static RibbonIndicatorState ForSaveGuard(bool isBlocked) => isBlocked ? RibbonIndicatorState.Off : RibbonIndicatorState.On;
+
         /// <summary>Whether the indicator is the filled disc (true) or the outline-only ring (false).</summary>
         public static bool IsFilled(RibbonIndicatorState state) => state == RibbonIndicatorState.On;
 
         /// <summary>The gate toggle's caption: the current state, which is also what a click will change.</summary>
         public static string GateLabel(bool isOpen) => isOpen ? "Gate\nOPEN" : "Gate\nCLOSED";
+
+        /// <summary>The Save/Sync toggle's caption: the current state, which is also what a click will change.</summary>
+        public static string SaveGuardLabel(bool isBlocked) => isBlocked ? "Save/Sync\nBLOCKED" : "Save/Sync\nALLOWED";
 
         /// <summary>
         /// The "MCP Server" button's caption. A null <paramref name="status"/> (startup could not build a

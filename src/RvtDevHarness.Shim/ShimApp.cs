@@ -859,8 +859,10 @@ namespace RvtDevHarness.Shim
                 // the E1 PostCommand probe and the unit pins address them.
                 RibbonState.GateButton = AddButton(
                     panel, shimPath, "RvtDevHarnessOpenGate", RibbonIndicator.GateLabel(false), "RvtDevHarness.Shim.OpenTransactionGateCommand");
+                // The Save/Sync toggle keeps its historical "AllowSaveSync" id and class name: journal ids, the
+                // E1 PostCommand probe and the unit pins address them.
                 RibbonState.SaveGuardButton = AddButton(
-                    panel, shimPath, "RvtDevHarnessAllowSaveSync", "Allow\nSave/Sync", "RvtDevHarness.Shim.AllowSaveAndSyncCommand");
+                    panel, shimPath, "RvtDevHarnessAllowSaveSync", RibbonIndicator.SaveGuardLabel(true), "RvtDevHarness.Shim.AllowSaveAndSyncCommand");
                 RibbonState.McpButton = AddButton(
                     panel, shimPath, "RvtDevHarnessMcpServer", "MCP\nServer", "RvtDevHarness.Shim.ToggleMcpServerCommand");
 
@@ -885,7 +887,7 @@ namespace RvtDevHarness.Shim
 
                 RibbonState.Refresh();
                 ShimLog.Info(
-                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Allow Save/Sync, MCP Server, " +
+                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Save/Sync (toggle), MCP Server, " +
                     "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK, " +
                     "hidden by default: they show only while a change is pending and the preview options bar is not showing it.");
             }
