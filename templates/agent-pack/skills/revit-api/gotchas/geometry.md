@@ -19,3 +19,14 @@ tolerance) is recorded here; look it up in the reference and confirm it with a q
 - Do not assume `Transform.HasReflection` tracks the `Mirrored` parameter, nor that
   `Connector.CoordinateSystem` is readable on electrical End connectors; wrap in try/catch until a
   query probes it. UNVERIFIED.
+
+## Element creation (verified live, Revit 2024, 2026-11-18)
+
+- `Autodesk.Revit.Creation.Document.NewFootPrintRoof(CurveArray, Level, RoofType, out ModelCurveArray)`:
+  pre-allocate the mapping, `var map = new ModelCurveArray(); doc.Create.NewFootPrintRoof(fp, level, roofType, out map);`.
+  An uninitialized `ModelCurveArray map;` throws `Autodesk.Revit.Exceptions.ArgumentNullException: Value
+  cannot be null.` (and if earlier calls already changed the model, a harness run masks it as an
+  `SEHException`).
+- `FootPrintRoof.set_SlopeAngle(ModelCurve, double)` takes the slope as rise/run (tangent), not an angle:
+  0.5 reads back as `ROOF_SLOPE` = `6" / 12"`. Call `set_DefinesSlope(mc, true)` on each curve from the
+  mapping first. In C# these indexed properties are `set_DefinesSlope`/`set_SlopeAngle`/`get_SlopeAngle`.

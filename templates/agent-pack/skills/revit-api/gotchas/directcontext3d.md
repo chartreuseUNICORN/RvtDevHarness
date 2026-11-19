@@ -35,3 +35,10 @@ Evidence tags: see SKILL.md §4. All live observations here are Revit 2024 only.
 - A server registered from hot-loaded code pins its load context; keep the server and its buffers in
   the startup (manifest-loaded) add-in. Drive anything judged on screen (colours, transparency) from
   a file the server re-reads, so a visual hypothesis costs seconds, not a Revit restart.
+- Observed 2026-11-18 (Revit 2024): in a session where an add-in registers a DirectContext3D server,
+  an exception thrown by other code AFTER it changed the model can surface as
+  `SEHException (0x80004005): External component has thrown an exception.` with
+  `Autodesk.Revit.Proxy.DB.DirectContext3D.IDirectContext3DServerBridge.getBoundingBox_` in the stack,
+  hiding the real exception. The same exception thrown before any model change comes back as the managed
+  exception. Root cause not established. The frame does not mean the server is broken; find the real
+  error by running the steps one at a time, each in its own try/catch.
