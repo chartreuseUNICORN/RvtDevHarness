@@ -17,13 +17,16 @@ namespace RvtDevHarness.Protocol
 
         /// <summary>
         /// The target framework moniker for <paramref name="revitVersion"/>: "2019".."2024" -&gt; net48,
-        /// "2025" and later -&gt; net8.0-windows. Throws <see cref="ArgumentException"/> when the input is not
+        /// "2025".."2026" -&gt; net8.0-windows, "2027" and later -&gt; net10.0-windows. Throws
+        /// <see cref="ArgumentException"/> when the input is not
         /// a year in the supported range (<see cref="MinSupportedYear"/>-<see cref="MaxSupportedYear"/>).
         /// </summary>
         public static string TfmFor(string revitVersion)
         {
             var year = ParseYear(revitVersion);
-            return year <= 2024 ? "net48" : "net8.0-windows";
+            if (year <= 2024) return "net48";
+            if (year <= 2026) return "net8.0-windows";
+            return "net10.0-windows";
         }
 
         /// <summary>The last two digits of the year: "2024" -&gt; "24". Throws on non-4-digit-year input.</summary>
@@ -102,7 +105,7 @@ namespace RvtDevHarness.Protocol
             if (!TryParseYear(revitVersion, out var year))
             {
                 throw new ArgumentException(
-                    $"Revit version '{revitVersion}' is not a supported Revit year ({MinSupportedYear}-{MaxSupportedYear}, e.g. 2024, 2025).",
+                    $"Revit version '{revitVersion}' is not a supported Revit year ({MinSupportedYear}-{MaxSupportedYear}, e.g. 2023, 2024, 2025, 2026, 2027).",
                     nameof(revitVersion));
             }
             return year;
