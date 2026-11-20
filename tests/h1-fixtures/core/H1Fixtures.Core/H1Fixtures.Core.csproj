@@ -18,13 +18,20 @@
   -->
 
   <PropertyGroup>
-    <Configurations>Debug;Release;Debug R24;Debug R25;Debug R26</Configurations>
+    <Configurations>Debug;Release;Debug R23;Debug R24;Debug R25;Debug R26;Debug R27</Configurations>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R23'))">2023</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R25'))">2025</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R26'))">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R27'))">2027</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == ''">2024</RevitVersion>
     <PlatformTarget>x64</PlatformTarget>
     <RootNamespace>H1Fixtures.Core</RootNamespace>
     <AssemblyName>H1Fixtures.Core</AssemblyName>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2023'">
+    <TargetFramework>net48</TargetFramework>
+    <DefineConstants>$(DefineConstants);R23</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
@@ -43,6 +50,21 @@
     <DefineConstants>$(DefineConstants);R26</DefineConstants>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2027'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R27</DefineConstants>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(RevitVersion)' == '2023'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2023.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2023.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
 
   <ItemGroup Condition="'$(RevitVersion)' == '2024'">
     <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
@@ -65,6 +87,15 @@
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
     <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RevitVersion)' == '2027'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2027.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2027.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
   </ItemGroup>

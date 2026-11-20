@@ -11,7 +11,11 @@ if (doc != null)
         var failingIds = new List<object>();
         foreach (var id in warning.GetFailingElements())
         {
+#if R23
+            failingIds.Add(id.IntegerValue);
+#else
             failingIds.Add(id.Value);
+#endif
         }
 
         warnings.Add(new Dictionary<string, object>
