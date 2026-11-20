@@ -17,8 +17,9 @@ named pipe (`\\.\pipe\rvtharness.<pid>`) and an HTTP listener on loopback
 (`http://127.0.0.1:<port>/`, port in `rvtharness status`). The **`rvtharness` CLI** (net8 console;
 `dotnet run --project src\RvtDevHarness.Cli --` from the harness repo, or a built copy) reads the
 repo's `hotreload.json`, builds the target, and sends `{assemblyPath, fullClassName}`. The shim
-hot-loads the DLL **fresh per invocation** (net48: temp-copy + `LoadFile`; Revit 2025+: collectible ALC
-+ `LoadFromStream`) and executes it on the UI thread via one long-lived `ExternalEvent`. A build-stamp
+hot-loads the DLL **fresh per invocation** (net48, Revit 2023/2024: temp-copy + `LoadFile`; Revit 2025+:
+collectible ALC + `LoadFromStream`, net8.0-windows for 2025/2026, net10.0-windows for 2027) and
+executes it on the UI thread via one long-lived `ExternalEvent`. A build-stamp
 **canary** proves every run executed the fresh build — never trust behavior alone.
 
 Two safety rails are enforced **by the shim**, not by convention: a **transaction gate** (closed at
@@ -374,7 +375,8 @@ The pipe still serves `run` and remains the transport for `run`/`reload-run`.
 ## hotreload.json + multi-version tokens
 
 Per-repo config, found by walking up from cwd; re-read every invocation. One command entry serves every
-Revit version via tokens: `{revitVersion}`→"2025", `{rv}`→"25", `{tfm}`→`net48`/`net8.0-windows`,
+Revit version via tokens: `{revitVersion}`→"2025", `{rv}`→"25",
+`{tfm}`→`net48` (2023/2024), `net8.0-windows` (2025/2026), `net10.0-windows` (2027),
 `{configuration}` (assemblyPath only) → the expanded Configuration:
 
 ```json
@@ -385,10 +387,11 @@ Revit version via tokens: `{revitVersion}`→"2025", `{rv}`→"25", `{tfm}`→`n
 ```
 
 **Effective version** = `--revit-version` flag > the selected live session's version > config
-`revitVersion`. Supported years 2019–2099; anything else is exit 7. With TWO live sessions, no-flag
-commands refuse (exit 7) — pass `--revit-version 2024`/`2025` (or `--pid`) to route; this works
-concurrently against both sessions. `query`/`eval` need no hotreload.json at all when a live session
-supplies the version.
+`revitVersion`. Accepted years 2019–2099; supported and tested: 2023–2027 (2027 build + unit tests
+only); anything else is exit 7. With TWO live sessions, no-flag commands refuse (exit 7) — pass
+`--revit-version 2024`/`2025` (or `--pid`) to route; this works concurrently
+against both sessions. `query`/`eval` need no hotreload.json at all when a live session supplies the
+version.
 
 ## What can NEVER hot-reload (restart-required)
 
@@ -586,5 +589,6 @@ and `state` can come back as empty strings even though the preview succeeded (th
   `…\RvtDevHarness\sessions\<pid>.json` (includes `httpPort`, `mcpPort`) · last run:
   `…\RvtDevHarness\last-run.json` · snippet scratch projects: `…\RvtDevHarness\eval\<V>\`
   · MCP server: `…\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe` + `…\RvtDevHarness\mcp.json` (see "MCP" above)
-- Verified matrix: Revit 2024 (net48) and 2025 (net8) live-proven for the run loop; query/eval,
-  HTTP, gate and guard are built and unit-tested — see design §18 for their live-verification status.
+- Verified matrix: Revit 2024 (net48) and 2025 (net8) live-proven for the run loop; 2023, 2026 and 2027
+  build clean and are unit-tested, live verification pending (`.claude\worklog\hv-session.md`); 2027 is
+  net10.0-windows. Query/eval, HTTP, gate and guard: design §18.

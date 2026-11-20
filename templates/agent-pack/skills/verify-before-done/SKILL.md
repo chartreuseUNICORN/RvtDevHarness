@@ -14,7 +14,7 @@ Done means all three legs, each with fresh evidence:
 
 1. **It builds.** Every target framework the change touches, exit 0, no new warnings in touched files.
    For a C# add-in that targets several Revit versions, build each configuration (for example net48 for
-   Revit 2024 and net8 for Revit 2025+): `dotnet build <csproj> -c "<config>"` once per configuration.
+   Revit 2023/2024, net8 for 2025/2026 and net10 for 2027): `dotnet build <csproj> -c "<config>"` once per configuration.
    Why: an API that exists in one Revit version can be missing or changed in the other, and only that
    TFM's build sees it. Configuration names and the net48/net8 split: the `revit-csharp-addin` skill.
 2. **The relevant tests pass.** The unit suite for the touched code, plus the in-Revit tests that cover

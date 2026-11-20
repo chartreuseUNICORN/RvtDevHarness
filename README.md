@@ -33,7 +33,7 @@ shim) from everything the agent iterates on (the impl DLL, hot-loaded per invoca
 ```
 
 - **Shim** (`src\RvtDevHarness.Shim`) — a tiny manifest-loaded `IExternalApplication`, multi-targeted
-  net48 (Revit 2019–2024) / net8 (Revit 2025+). The **only** component loaded the old way (at Revit
+  net48 (Revit 2023-2024) / net8.0-windows (2025-2026) / net10.0-windows (2027). The **only** component loaded the old way (at Revit
   startup via a `.addin` manifest) and the only one whose change forces a restart. At `OnStartup` it
   creates one long-lived `ExternalEvent`, starts the pipe server, writes a session stamp, probes
   whether it can construct an `ExternalCommandData`, and builds a one-button "Re-run last" ribbon.
@@ -126,7 +126,7 @@ RvtDevHarness\
 │   ├── RvtDevHarness.Protocol\          Messages, JsonCodec, PipeNaming, SessionStamp,
 │   │                                     HotReloadConfig, BuildStamp, ExitCodes, RevitVersionMap
 │   ├── RvtDevHarness.Shim\              ShimApp, PipeServer, HarnessEventHandler, loaders,
-│   │                                     ReRunLastCommand, ShimLog, .addin (net48 + net8)
+│   │                                     ReRunLastCommand, ShimLog, .addin (net48 + net8 + net10)
 │   └── RvtDevHarness.Cli\               Program (hand-rolled args), RevitDiscovery, PipeClient,
 │                                         Commands\* (status/config/build/run/reload-run/test/
 │                                         logs/install-shim)
@@ -195,13 +195,17 @@ so it works unmodified on any machine/clone; only the `${LOCALAPPDATA}` exe path
 expanded the same way. `rvtharness install-mcp --repo <path> --write-mcp-json` regenerates this same
 portable `.mcp.json` entry if it's ever missing or out of date.
 
-## Verified matrix (live, 2026-07-23)
+## Verified matrix (2024/2025 live 2026-07-23; others build-only)
 
 | Revit | Runtime | Status |
 |---|---|---|
+| **2023** | net48 | **Builds clean** (`Debug R23`, 32-bit ElementId `#if R23` branch); not live-tested - see `.claude\worklog\hv-session.md`. |
 | **2024** | net48 | **Live-proven** — full `reload-run` loop, throw/static-state, timeout/abandon path, exit-4-by-design, in-Revit dogfood 5/5, shim⇄listener coexistence. |
 | **2025** | net8 | **Live-proven** — net8 shim loaded, `canConstructCommandData=True`, tokenized `Debug R25`/`net8.0-windows`, collectible-ALC fresh statics, steady `alcLeaks: 1`, dual-session routing with 2024. |
-| **2026** | net8 | **Builds clean, not live-tested** — the `Debug R26` configuration compiles; no live Revit 2026 session was exercised. |
+| **2026** | net8 | **Builds clean, live pending** (`.claude\worklog\hv-session.md`) — the `Debug R26` configuration compiles; no live Revit 2026 session was exercised. |
+| **2027** | net10.0-windows | **Builds clean, unit-tested** (`Debug R27`); live verification deferred until Revit 2027 is installed. |
+
+Run `pwsh -File scripts\build-matrix.ps1` to build every supported year.
 
 `ExternalCommandData` reflection-construct is **verified on 2024 and 2025**; a duck-typed
 `Execute(UIApplication)` fallback exists for versions where the probe reports false (design §9).

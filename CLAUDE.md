@@ -85,18 +85,25 @@ cycle, a core change needs `reload-core`.**
 
 ## Build / test conventions
 
-- Build per project with a Revit Configuration: `dotnet build <csproj> -c "Debug R24"` (net48) or
-  `-c "Debug R25"` (net8). The `.sln` has no `Debug R24` configuration — do not build the solution
+- Build per project with a Revit Configuration: `dotnet build <csproj> -c "Debug R24"`, where
+  `-c "Debug R23"`/`"Debug R24"` is net48, `"Debug R25"`/`"Debug R26"` is net8.0-windows and
+  `"Debug R27"` is net10.0-windows. The `.sln` has no `Debug R2x` configuration — do not build the solution
   with it. Always `-p:SkipAddinDeploy=true` for impl builds (the CLI does this for you). Core builds the
   same way: `dotnet build src\RvtDevHarness.Core\RvtDevHarness.Core.csproj -c "Debug R24"` /
-  `-c "Debug R25"`. MCP builds as an ordinary net8 console — one Configuration, no Revit version split:
+  `-c "Debug R27"`. MCP builds as an ordinary net8 console — one Configuration, no Revit version split:
   `dotnet build src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj -c Debug`. `rvtharness install-mcp` is
   Revit-open-safe (unlike `install-shim`, which needs Revit closed).
-- Definition of done for any change: both shim TFMs build clean, both Core TFMs build clean,
-  `scripts\run-unit-tests.ps1` green, `tests\RvtDevHarness.Tests.Revit` builds; behavior that needs live
-  Revit is listed explicitly for the human to verify (the design doc keeps a live-verification log —
-  extend it, don't skip it). The unit tests link-compile Revit-free Core sources (same pattern as the
+- Definition of done for any change: `pwsh -File scripts\build-matrix.ps1` green (Shim, Core and Sample
+  for R23-R27, plus the shim zero-dependency bin allow-list; Sample R23/R27 rows may print SKIPPED only if
+  the Sample csproj lacks them), `scripts\run-unit-tests.ps1` green, `tests\RvtDevHarness.Tests.Revit`
+  builds (it stays 2024-only); behavior that needs live Revit is listed explicitly for the human to
+  verify (the design doc keeps a live-verification log — extend it, don't skip it). The unit tests link-compile Revit-free Core sources (same pattern as the
   shim's `LoaderNet48`/`RailSnapshot`), so a Core-only change can still break the unit suite.
+- Supported Revit years: 2023, 2024 (net48), 2025, 2026 (net8.0-windows), 2027 (net10.0-windows). 2027 is
+  build + unit tests only until Revit 2027 is installed (live checks: `.claude\worklog\hv-session.md`);
+  2019-2022 are not supported. The plain `Debug`/`Release` configuration means Revit 2024.
+- Revit 2023 has a 32-bit ElementId: for any `ElementId.Value` or `long` constructor use an `#if R23`
+  branch (`IntegerValue` / `int` ctor) and leave the other years' lines unchanged.
 - Never commit unless asked. Never work on `main`; branch first.
 
 ## Safety rails the harness enforces (do not weaken)

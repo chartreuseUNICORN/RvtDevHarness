@@ -5,17 +5,20 @@ SkipAddinDeploy · manifests · small rules that bite.
 
 ## Configurations select the Revit year
 
-One csproj serves every Revit year. The build Configuration names the year (`Debug R24`,
-`Debug R25`, `Debug R26`); the year selects the TFM: 2024 and earlier `net48`, 2025+
-`net8.0-windows`. Output lands in `bin\<Configuration>\<tfm>\`. Skeleton (the shape the harness's
-own sample add-in uses):
+One csproj serves every Revit year. The build Configuration names the year (`Debug R23`,
+`Debug R24`, `Debug R25`, `Debug R26`, `Debug R27`); the year selects the TFM: 2023 and 2024
+`net48`, 2025 and 2026 `net8.0-windows`, 2027 `net10.0-windows`. The plain `Debug`/`Release`
+configuration means Revit 2024. Output lands in `bin\<Configuration>\<tfm>\`. Skeleton (the shape
+the harness's own sample add-in uses):
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Configurations>Debug;Release;Debug R24;Debug R25;Debug R26</Configurations>
+    <Configurations>Debug;Release;Debug R23;Debug R24;Debug R25;Debug R26;Debug R27</Configurations>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R23'))">2023</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R25'))">2025</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R26'))">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R27'))">2027</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == ''">2024</RevitVersion>
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
@@ -29,7 +32,8 @@ own sample add-in uses):
     <DefineConstants>$(DefineConstants);R25</DefineConstants>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
-  <!-- 2026: same as 2025 with R26 -->
+  <!-- 2023: same as 2024 with R23 (32-bit ElementId); 2026: same as 2025 with R26;
+       2027: same as 2025 with net10.0-windows and R27 -->
 
   <ItemGroup Condition="'$(RevitVersion)' == '2024'">
     <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
@@ -39,7 +43,7 @@ own sample add-in uses):
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
   </ItemGroup>
-  <!-- repeat the ItemGroup per year: 2025.0.*, 2026.0.* -->
+  <!-- repeat the ItemGroup per year: 2023.0.*, 2025.0.*, 2026.0.*, 2027.0.* -->
 
   <Import Project="<repo>\...\HotReload.targets" />  <!-- the repo's copy of the harness canary targets; see SKILL.md -->
 </Project>
@@ -50,7 +54,7 @@ own sample add-in uses):
 - Some repos name configurations `Debug.R24` with no TFM folder in `bin\`. Either works; the names
   in `hotreload.json` must match the csproj exactly.
 - Nice3point's packages are reported to auto-define `REVIT20xx_OR_GREATER` constants (UNVERIFIED
-  here); the skeleton above defines its own `R24`/`R25`.
+  here); the skeleton above defines its own `R23`-`R27` constants.
 
 ## Revit API packages: reference-only, and pin versus float
 
