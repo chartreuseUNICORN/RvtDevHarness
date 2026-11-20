@@ -404,6 +404,87 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void SelectSource_2023_OnlyLegacyDebugNet48_RefusedWithR23Hint()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            // Plain Debug builds the shim against the 2024 API (csproj fallback year): never valid for 2023.
+            MakeShimDir(binRoot, Path.Combine("Debug", "net48"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2023", out var detail);
+
+            Assert.That(result, Is.Null);
+            Assert.That(detail, Does.Contain("-c \"Debug R23\""));
+        }
+
+        [Test]
+        public void SelectSource_2022_OnlyLegacyDebugNet48_Refused()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            // 2022 is a supported year (net48), but plain Debug is the 2024-API build: refused for every year but 2024.
+            MakeShimDir(binRoot, Path.Combine("Debug", "net48"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2022", out var detail);
+
+            Assert.That(result, Is.Null);
+            Assert.That(detail, Does.Contain("-c \"Debug R22\""));
+        }
+
+        [Test]
+        public void SelectSource_2026_PlainDebugNet8_Refused()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            // `-c Debug -p:RevitVersion=2025` yields Debug\net8.0-windows; it must not be taken for 2026.
+            MakeShimDir(binRoot, Path.Combine("Debug", "net8.0-windows"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2026", out var detail);
+
+            Assert.That(result, Is.Null);
+            Assert.That(detail, Does.Contain("-c \"Debug R26\""));
+        }
+
+        [Test]
+        public void SelectSource_2023_AcceptsVersionedDebugR23()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            var r23 = MakeShimDir(binRoot, Path.Combine("Debug R23", "net48"), DateTime.UtcNow);
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2023", out var detail);
+
+            Assert.That(result, Is.EqualTo(r23), detail);
+        }
+
+        [Test]
+        public void SelectSource_2026_PicksDebugR26Net8()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            // A newer R25 net8 build must not be chosen for 2026.
+            MakeShimDir(binRoot, Path.Combine("Debug R25", "net8.0-windows"), DateTime.UtcNow);
+            var r26 = MakeShimDir(binRoot, Path.Combine("Debug R26", "net8.0-windows"), DateTime.UtcNow.AddHours(-5));
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2026", out var detail);
+
+            Assert.That(result, Is.EqualTo(r26), detail);
+        }
+
+        [Test]
+        public void SelectSource_2027_PicksNet10_NotNet8()
+        {
+            var binRoot = Path.Combine(_tempDir, "bin");
+            MakeShimDir(binRoot, Path.Combine("Debug R27", "net8.0-windows"), DateTime.UtcNow);
+
+            var wrongTfm = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2027", out var wrongDetail);
+
+            Assert.That(wrongTfm, Is.Null);
+            Assert.That(wrongDetail, Does.Contain("-c \"Debug R27\""));
+
+            var r27 = MakeShimDir(binRoot, Path.Combine("Debug R27", "net10.0-windows"), DateTime.UtcNow.AddHours(-5));
+
+            var result = InstallShimCommand.SelectVersionedSourceDir(binRoot, "2027", out var detail);
+
+            Assert.That(result, Is.EqualTo(r27), detail);
+        }
+
+        [Test]
         public void SelectSource_NonYearVersion_ReturnsNullWithHint()
         {
             var binRoot = Path.Combine(_tempDir, "bin");
