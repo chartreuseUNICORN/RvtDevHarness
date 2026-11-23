@@ -497,9 +497,16 @@ design doc §20.
 
   Resources: `rvtharness://skill` (this file), `rvtharness://hotreload.json`, `rvtharness://logs/shim`
   (last 200 lines).
-- **Client wiring — Claude Code:** the repo's checked-in `.mcp.json` (project scope, stdio transport),
-  or `claude mcp add rvtharness -- "<exe>" stdio --repo "<repo>"`, or (only while ON)
-  `claude mcp add --transport http rvtharness http://127.0.0.1:<port>/mcp` directly.
+- **Client wiring — Claude Code:** for every repo, register once at user scope:
+  `claude mcp add --scope user rvtharness -- "%LOCALAPPDATA%\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe" stdio`
+  (expand the path; see `CONNECTIONS.md`). Otherwise the repo's checked-in `.mcp.json` (project scope,
+  stdio transport; overrides the user entry). Query/eval/preview/status/logs/config work from any repo;
+  build/run/test always use the `mcp.json` `repo`. Adding a repo to `allowedRepos` does not help a client
+  connect — the bridge never checks it. **Never call the harness HTTP port (51200…) directly**: it needs
+  the session token as a Bearer, so a direct call is rejected, and that is expected. Use the tools or the
+  CLI. A custom agent with an explicit `tools:` list needs the `mcp__rvtharness__<tool>` names added.
+  If `rvtharness` is "not recognized", run `scripts\install-cli.ps1` in the harness repo and restart
+  VS Code.
 - **Client wiring — Claude Desktop:** stdio only, via `%APPDATA%\Claude\claude_desktop_config.json`'s
   `mcpServers` map — add an `rvtharness` entry with `"command"`/`"args": ["stdio", "--repo", "<repo>"]`
   beside whatever else is already there. The in-app custom-connector UI is for remote OAuth servers, not

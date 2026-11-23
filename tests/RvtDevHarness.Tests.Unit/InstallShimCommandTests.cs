@@ -414,5 +414,53 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(result, Is.Null);
             Assert.That(detail, Does.Contain("supported Revit year"));
         }
+
+        // ---- Repo-root lookup for a CLI published outside the repo (FindSourceRepoRoot) ----
+
+        /// <summary>Creates &lt;_tempDir&gt;/&lt;name&gt; holding RvtDevHarness.sln plus a nested subfolder.</summary>
+        private (string Root, string Nested) MakeRepo(string name)
+        {
+            var root = Path.Combine(_tempDir, name);
+            var nested = Path.Combine(root, "src", "deep");
+            Directory.CreateDirectory(nested);
+            File.WriteAllText(Path.Combine(root, "RvtDevHarness.sln"), string.Empty);
+            return (root, nested);
+        }
+
+        [Test]
+        public void FindSourceRepoRoot_CliOutsideRepo_FallsBackToWorkingDirectory()
+        {
+            var repo = MakeRepo("repo");
+            var publishedCli = Path.Combine(_tempDir, "localappdata", "RvtDevHarness", "cli");
+            Directory.CreateDirectory(publishedCli);
+
+            var result = InstallShimCommand.FindSourceRepoRoot(publishedCli, repo.Nested);
+
+            Assert.That(result, Is.EqualTo(repo.Root));
+        }
+
+        [Test]
+        public void FindSourceRepoRoot_CliInsideRepo_WinsOverWorkingDirectory()
+        {
+            var cliRepo = MakeRepo("cli-repo");
+            var otherRepo = MakeRepo("other-repo");
+
+            var result = InstallShimCommand.FindSourceRepoRoot(cliRepo.Nested, otherRepo.Nested);
+
+            Assert.That(result, Is.EqualTo(cliRepo.Root));
+        }
+
+        [Test]
+        public void FindSourceRepoRoot_NeitherInsideRepo_ReturnsNull()
+        {
+            var publishedCli = Path.Combine(_tempDir, "cli");
+            var elsewhere = Path.Combine(_tempDir, "elsewhere");
+            Directory.CreateDirectory(publishedCli);
+            Directory.CreateDirectory(elsewhere);
+
+            var result = InstallShimCommand.FindSourceRepoRoot(publishedCli, elsewhere);
+
+            Assert.That(result, Is.Null);
+        }
     }
 }

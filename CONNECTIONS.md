@@ -139,18 +139,86 @@ sessions you don't want.
 
 This repo's checked-in `.mcp.json` already starts the bridge for Claude Code. It uses the portable
 `${LOCALAPPDATA}` and `${CLAUDE_PROJECT_DIR:-.}` spellings, which Claude Code expands and Claude Desktop
-does not. Approve the project server when Claude Code asks, then check it with `/mcp`. Other ways to
-wire it up:
+does not. Approve the project server when Claude Code asks, then check it with `/mcp`.
 
-- In another repo: `install-mcp --write-mcp-json [PATH]` writes the same portable entry.
-- For your user only: run the `claude mcp add rvtharness -- "<exe>" stdio --repo "<repo>"` command that
-  `install-mcp --print-config` prints.
+### Use from any repo (user scope, recommended)
+
+Register the bridge once for your user, and every Claude Code session in every repo gets the
+`rvtharness` tools:
+
+```powershell
+# claude.exe is not on PATH when you only have the VS Code extension; it lives in the extension folder.
+$claude = (Get-ChildItem "$env:USERPROFILE\.vscode\extensions\anthropic.claude-code-*\resources\native-binary\claude.exe" |
+    Sort-Object FullName | Select-Object -Last 1).FullName
+& $claude mcp add --scope user rvtharness -- "$env:LOCALAPPDATA\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe" stdio
+& $claude mcp get rvtharness
+```
+
+Then restart VS Code and check with `/mcp` in any session. A project `.mcp.json` entry with the same
+name (like this repo's) overrides the user entry; both start the same exe.
+
+What works from another repo:
+
+- `harness_status`, `revit_query`, `revit_eval`, `revit_preview`, `harness_logs` and `harness_config` do
+  not read any `hotreload.json`, so they work from any repo with no extra setup.
+- `harness_build`, `revit_run` and `harness_test` always use the `hotreload.json` of the repo named by
+  `repo` in `mcp.json` (step 2). The bridge's `--repo` argument does not change that.
+- **Do not add the other repo to `allowedRepos` or point `repo` at it** just to connect. `allowedRepos`
+  is checked only by the ribbon-started server against its own `repo`; the client bridge never checks
+  it. Change `repo` only if you want build/run/test to use that repo's `hotreload.json`, and then the
+  repo must have one.
+- Agents must never call `http://127.0.0.1:51200` (or any harness port) directly. The bridge reads the
+  session token for them; a direct call is rejected for a missing Bearer token, and that is expected.
+- A custom agent with an explicit `tools:` list sees only the MCP tools it names. Add the
+  `mcp__rvtharness__<tool>` names it needs (for example `mcp__rvtharness__harness_status`,
+  `mcp__rvtharness__revit_query`), or leave `tools:` out so it inherits every tool.
+
+Other ways to wire it up:
+
+- One repo only: `rvtharness install-mcp --config-only --write-mcp-json [PATH]` writes the same portable
+  entry into that repo's `.mcp.json`. Run it from inside the RvtDevHarness repo.
+- `install-mcp --print-config` prints the `claude mcp add` command for this machine without writing
+  anything.
+
+## Put `rvtharness` on PATH
+
+The CLI builds to `src\RvtDevHarness.Cli\bin\...\rvtharness.exe`, which no shell searches. To use
+`rvtharness` from any folder, in any shell, and from agents, run once from the repo root:
+
+```powershell
+.\scripts\install-cli.ps1
+```
+
+It publishes the CLI to `%LOCALAPPDATA%\RvtDevHarness\cli` and adds that folder to your **user** PATH
+(never the machine PATH). It is safe to run again; rerun it after you change the CLI. Then **fully
+restart VS Code** (and any open terminals).
+
+How Windows finds a command, and why a PATH entry is the right tool here:
+
+| Mechanism | Lives in | Seen by | Good for |
+|---|---|---|---|
+| User PATH entry (what the script does) | Registry `HKCU\Environment` | Every new process: PowerShell, cmd, Git Bash, Claude Code's shell tools, MCP children | Real exes |
+| PowerShell `Set-Alias` / `function` in `$PROFILE` | Your PowerShell profile | PowerShell only; not cmd, Git Bash, `-NoProfile` shells or agents | Personal shortcuts |
+| `doskey` macro | One cmd.exe window | That window only | Rarely useful |
+| `dotnet tool install -g` | `%USERPROFILE%\.dotnet\tools` | Everything | CLIs shipped as NuGet packages (needs `PackAsTool`) |
+| Bash `alias` in `~/.bashrc` | Git Bash | Interactive Git Bash only | Not agents |
+
+- Windows looks through each PATH folder in order and tries each extension in `PATHEXT` (`.exe`, `.cmd`,
+  ...), so a folder holding `rvtharness.exe` is enough.
+- A PATH change reaches only processes started **after** it. A new terminal tab inside a running VS Code
+  inherits the old environment, so restart VS Code itself.
+- Agents need a PATH entry. Profile aliases and functions never reach them.
+- Run `install-shim` and `install-mcp` from inside the RvtDevHarness repo; they find their build output
+  there. Keep the CLI, shim and MCP server from the same build, or calls fail with exit code 10.
 
 ## Troubleshooting
 
 | What you see | Cause | Fix |
 |---|---|---|
 | No `rvtharness` tools in Claude Desktop | Config not read, or invalid JSON | Fully quit and restart Claude Desktop; check the file parses; check that `command` points at the deployed exe |
+| No `rvtharness` tools in Claude Code outside this repo | Not registered at user scope | Run the `claude mcp add --scope user` command above, restart VS Code, check `/mcp` |
+| `rvtharness : The term 'rvtharness' is not recognized` | The CLI is not on PATH | Run `scripts\install-cli.ps1`, then fully restart VS Code |
+| A direct HTTP call to port 51200 is rejected for a missing Bearer token | Expected; the port is not for direct use | Use the MCP tools (or the CLI); the bridge supplies the token |
 | Every call says the RvtDevHarness MCP server is not active | Revit closed, or the ribbon button is OFF | Start Revit and click **MCP Server** |
 | The button never reads ON | `mcp.json` has no `repo` key, or `repo` is not in `allowedRepos` (server exits 7) | Fix `mcp.json` (step 2), restart Revit, click the button again |
 | `install-mcp` says `RvtDevHarness.Mcp is running` | The ribbon server or a client's bridge holds the exe | Turn the button off, quit Claude Desktop from the tray, close Claude Code sessions; or use `--config-only` if you only need the config |

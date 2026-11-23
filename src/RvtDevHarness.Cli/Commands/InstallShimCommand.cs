@@ -50,7 +50,7 @@ namespace RvtDevHarness.Cli.Commands
             var noCore = flags.Contains("--no-core");
 
             // 1. Resolve the source directory (must contain the shim DLL + the manifest template).
-            var sourceDir = ResolveSourceDir(sourceArg, revitVersion, out var resolutionDetail);
+            var sourceDir = ResolveSourceDir(sourceArg, revitVersion, env.WorkingDirectory, out var resolutionDetail);
             if (sourceDir == null)
             {
                 env.Error.WriteLine(resolutionDetail);
@@ -260,14 +260,14 @@ namespace RvtDevHarness.Cli.Commands
 
         /// <summary>
         /// Resolves the source directory. With <paramref name="sourceArg"/> it is used verbatim; otherwise the
-        /// repo root (nearest ancestor containing RvtDevHarness.sln) is found by walking up from
-        /// <see cref="AppContext.BaseDirectory"/>, then — among the <c>src\RvtDevHarness.Shim\bin</c> subdirs
+        /// repo root is found by <see cref="FindSourceRepoRoot"/>, then — among the <c>src\RvtDevHarness.Shim\bin</c> subdirs
         /// that contain <see cref="ShimDllName"/> — only those matching <paramref name="revitVersion"/> are
         /// kept (the expected TFM segment plus either the "Debug R{rv}"/"Release R{rv}" segment, or, for
         /// Revit ≤ 2024 only, the legacy plain "Debug"/"Release" + net48 layout), and the newest survivor wins.
         /// This stops a mixed R24/R25 bin from deploying the wrong target framework's shim.
         /// </summary>
-        private static string? ResolveSourceDir(string? sourceArg, string revitVersion, out string detail)
+        private static string? ResolveSourceDir(
+            string? sourceArg, string revitVersion, string workingDirectory, out string detail)
         {
             if (!string.IsNullOrWhiteSpace(sourceArg))
             {
@@ -280,11 +280,12 @@ namespace RvtDevHarness.Cli.Commands
                 return sourceArg;
             }
 
-            var repoRoot = DeployHelpers.FindRepoRoot(AppContext.BaseDirectory);
+            var repoRoot = FindSourceRepoRoot(AppContext.BaseDirectory, workingDirectory);
             if (repoRoot == null)
             {
-                detail = "Could not locate the repo root (no RvtDevHarness.sln found walking up from the CLI location). " +
-                    "Pass --source <dir> pointing at the shim's bin output.";
+                detail = "Could not locate the RvtDevHarness repo (no RvtDevHarness.sln found walking up from the CLI " +
+                    "location or the current directory). Run install-shim from inside the RvtDevHarness repo, or " +
+                    "pass --source <dir> pointing at the shim's bin output.";
                 return null;
             }
 
@@ -297,6 +298,14 @@ namespace RvtDevHarness.Cli.Commands
 
             return SelectVersionedSourceDir(binRoot, revitVersion, out detail);
         }
+
+        /// <summary>
+        /// Returns the repo root above <paramref name="cliBaseDirectory"/>, or above
+        /// <paramref name="workingDirectory"/> when the CLI runs from outside the repo (a published copy on
+        /// PATH). The CLI location wins when both resolve. Internal for testing.
+        /// </summary>
+        internal static string? FindSourceRepoRoot(string cliBaseDirectory, string workingDirectory) =>
+            DeployHelpers.FindRepoRoot(cliBaseDirectory) ?? DeployHelpers.FindRepoRoot(workingDirectory);
 
         /// <summary>
         /// Among the <paramref name="binRoot"/> subdirectories that contain <see cref="ShimDllName"/>, returns
