@@ -239,7 +239,12 @@ namespace RvtDevHarness.Cli.Snippets
             sb.AppendLine("                {");
             sb.AppendLine("                    var severity = m.GetSeverity();");
             sb.AppendLine("                    var ids = new List<string>();");
+            // Revit 2023's ElementId is 32-bit only (IntegerValue, no Value); the scratch project defines R23 for it.
+            sb.AppendLine("#if R23");
+            sb.AppendLine("                    foreach (var id in m.GetFailingElementIds()) { ids.Add(id.IntegerValue.ToString()); }");
+            sb.AppendLine("#else");
             sb.AppendLine("                    foreach (var id in m.GetFailingElementIds()) { ids.Add(id.Value.ToString()); }");
+            sb.AppendLine("#endif");
             sb.AppendLine("                    _sink.Add(severity.ToString() + \": \" + m.GetDescriptionText() + \" [\" + string.Join(\",\", ids) + \"]\");");
             sb.AppendLine("                    if (severity == FailureSeverity.Error || severity == FailureSeverity.DocumentCorruption)");
             sb.AppendLine("                    {");

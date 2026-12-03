@@ -446,7 +446,12 @@ namespace RvtDevHarness.Shim
             {
                 if (id != null)
                 {
+#if R23
+                    // Revit 2023's ElementId has no Value (64-bit arrives in 2024); IntegerValue is its 32-bit accessor.
+                    into.Add(id.IntegerValue);
+#else
                     into.Add(id.Value);
+#endif
                 }
             }
         }

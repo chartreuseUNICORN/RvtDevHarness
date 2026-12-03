@@ -163,7 +163,10 @@ are expanded by `RvtDevHarness.Protocol.RevitVersionMap` for the *effective* Rev
 | `{tfm}` | target framework moniker | `net48` | `net8.0-windows` |
 | `{configuration}` | the entry's **own** expanded `configuration` (only valid inside `assemblyPath`) | `Debug R24` | `Debug R25` |
 
-Supported year range: **2019–2099** (`≤2024` → `net48`, `≥2025` → `net8.0-windows`). An unknown
+`{tfm}` is `net10.0-windows` for 2027.
+
+Accepted year range: **2019–2099**; supported and tested: **2023–2027** (2027 build + unit tests
+only). TFM by year: `≤2024` → `net48`, `2025`-`2026` → `net8.0-windows`, `≥2027` → `net10.0-windows`. An unknown
 token, or a version that is not a 4-digit year, is left untouched so the CLI can report it rather
 than silently mis-resolving.
 
@@ -178,6 +181,8 @@ assemblyPath:   "path/to/YourAddin/bin/{configuration}/{tfm}/YourAddin.dll"
   `path/to/YourAddin/bin/Debug R24/net48/YourAddin.dll`
 - **Revit 2025** → `configuration` = `Debug R25`; `assemblyPath` =
   `path/to/YourAddin/bin/Debug R25/net8.0-windows/YourAddin.dll`
+- **Revit 2027** → `configuration` = `Debug R27`; `assemblyPath` =
+  `path/to/YourAddin/bin/Debug R27/net10.0-windows/YourAddin.dll`
 
 (Note `{configuration}` in `assemblyPath` expands to the **already-expanded** `configuration` value,
 so the two stay in lockstep — see the sample `hotreload.json` in this repo's root for a live
@@ -187,7 +192,7 @@ multi-command example.)
 
 Model your hot-loadable csproj on `samples\RvtDevHarness.SampleAddin\RvtDevHarness.SampleAddin.csproj`:
 
-- **Multi-Configuration**: `Debug R24` (net48) / `Debug R25`, `Debug R26` (net8.0-windows), derived
+- **Multi-Configuration**: `Debug R23`, `Debug R24` (net48) / `Debug R25`, `Debug R26` (net8.0-windows) / `Debug R27` (net10.0-windows), derived
   `RevitVersion` per Configuration.
 - **`EnableDynamicLoading=true`** on the net8 (2025+) variants — this makes the build emit the
   `.deps.json` the ALC's `AssemblyDependencyResolver` needs.

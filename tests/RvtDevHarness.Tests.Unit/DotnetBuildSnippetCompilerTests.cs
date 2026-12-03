@@ -87,6 +87,39 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Revit2023_UsesDebugR23AndNet48()
+        {
+            var build = new DotnetBuildSnippetCompiler().Compile("// wrapper", "2023", _env, out var exit);
+
+            Assert.That(exit, Is.EqualTo(ExitCodes.Ok));
+            Assert.That(_runner.LastArguments, Does.Contain("-c \"Debug R23\""));
+            Assert.That(build.AssemblyPath, Does.EndWith(Path.Combine("bin", "Debug R23", "net48", "RvtSnippet.dll")));
+            Assert.That(build.ScratchDir, Is.EqualTo(ScratchDir("2023")));
+
+            // The written scratch project must actually carry the R23 surface (config, year group, define).
+            var csproj = File.ReadAllText(Path.Combine(ScratchDir("2023"), "RvtSnippet.csproj"));
+            Assert.That(csproj, Does.Contain("Debug R23"));
+            Assert.That(csproj, Does.Contain("'2023'"));
+            Assert.That(csproj, Does.Contain("$(DefineConstants);R23"));
+        }
+
+        [Test]
+        public void Revit2027_UsesDebugR27AndNet10()
+        {
+            var build = new DotnetBuildSnippetCompiler().Compile("// wrapper", "2027", _env, out var exit);
+
+            Assert.That(exit, Is.EqualTo(ExitCodes.Ok));
+            Assert.That(_runner.LastArguments, Does.Contain("-c \"Debug R27\""));
+            Assert.That(build.AssemblyPath, Does.EndWith(Path.Combine("bin", "Debug R27", "net10.0-windows", "RvtSnippet.dll")));
+            Assert.That(build.ScratchDir, Is.EqualTo(ScratchDir("2027")));
+
+            var csproj = File.ReadAllText(Path.Combine(ScratchDir("2027"), "RvtSnippet.csproj"));
+            Assert.That(csproj, Does.Contain("Debug R27"));
+            Assert.That(csproj, Does.Contain("'2027'"));
+            Assert.That(csproj, Does.Contain("$(DefineConstants);R27"));
+        }
+
+        [Test]
         public void SidecarStamp_IsReadBackFromTheBuildOutput()
         {
             var scratch = ScratchDir("2024");

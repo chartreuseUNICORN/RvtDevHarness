@@ -442,7 +442,17 @@ namespace RvtDevHarness.Core
         {
             try
             {
+#if R23
+                // Revit 2023's ElementId is 32-bit only (ctor(int)); ids outside the int range cannot exist there.
+                if (raw < int.MinValue || raw > int.MaxValue)
+                {
+                    Note("element " + Id(raw) + ": id outside the 32-bit range Revit 2023 supports");
+                    return null;
+                }
+                return doc.GetElement(new ElementId((int)raw));
+#else
                 return doc.GetElement(new ElementId(raw));
+#endif
             }
             catch (Exception ex)
             {
@@ -470,7 +480,12 @@ namespace RvtDevHarness.Core
                 long? builtIn = null;
                 try
                 {
+#if R23
+                    // Revit 2023's ElementId has no Value (64-bit arrives in 2024); IntegerValue is its 32-bit accessor.
+                    builtIn = category.Id?.IntegerValue;
+#else
                     builtIn = category.Id?.Value;
+#endif
                 }
                 catch (Exception ex)
                 {

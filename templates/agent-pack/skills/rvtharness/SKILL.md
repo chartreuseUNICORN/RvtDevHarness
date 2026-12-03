@@ -175,8 +175,8 @@ appears anyway, report it verbatim to the human; retry once only if the message 
 The CLI finds `hotreload.json` by walking UP from the current directory and re-reads it every call.
 Run `rvtharness` from the folder whose `hotreload.json` you mean: run from another folder it picks a
 different config (one session loaded a `Debug R24` build into Revit 2025 that way). One entry serves
-every Revit year via tokens: `{revitVersion}` -> `2025`, `{rv}` -> `25`, `{tfm}` -> `net48` /
-`net8.0-windows`, `{configuration}` (inside `assemblyPath` only) -> the expanded configuration:
+every Revit year via tokens: `{revitVersion}` -> `2025`, `{rv}` -> `25`, `{tfm}` -> `net48`
+(2023/2024), `net8.0-windows` (2025/2026), `net10.0-windows` (2027), `{configuration}` (inside `assemblyPath` only) -> the expanded configuration:
 
 ```json
 "hello": { "assemblyPath": "src/MyAddin/bin/{configuration}/{tfm}/MyAddin.dll",

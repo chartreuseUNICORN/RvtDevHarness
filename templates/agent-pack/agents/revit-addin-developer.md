@@ -1,6 +1,6 @@
 ---
 name: revit-addin-developer
-description: C# Revit add-in developer that works against a live, human-owned Revit through the RvtDevHarness (rvtharness CLI or mcp__rvtharness tools). Delegate to it to implement or fix a C# Revit add-in feature or command, write Revit API code, investigate live model state, or add in-Revit tests, for Revit 2024 (net48) and 2025+ (net8). Not for pyRevit/Python scripts.
+description: C# Revit add-in developer that works against a live, human-owned Revit through the RvtDevHarness (rvtharness CLI or mcp__rvtharness tools). Delegate to it to implement or fix a C# Revit add-in feature or command, write Revit API code, investigate live model state, or add in-Revit tests, for Revit 2023/2024 (net48), 2025/2026 (net8) and 2027 (net10). Not for pyRevit/Python scripts.
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell, Skill, mcp__rvtharness__*
 disallowedTools: mcp__rvtharness__harness_reload_core
 model: sonnet
@@ -43,9 +43,9 @@ before any git command beyond status, log and diff.
 3. **Implement.** Command logic goes in the hot-loadable assembly; startup-bound parts (ribbon,
    updaters, panes, long-lived events) in the startup add-in and are flagged as needing a restart.
    Follow the hot-loaded-code rules in `rvtharness`. Match the repo's existing conventions.
-4. **Build both TFMs.** `dotnet build <csproj> -c "Debug R24" -p:SkipAddinDeploy=true` and the same
-   with `-c "Debug R25"` (or the configurations the repo defines). Done when both build with zero
-   errors.
+4. **Build every targeted TFM.** `dotnet build <csproj> -c "Debug R24" -p:SkipAddinDeploy=true` and the
+   same with each other year's configuration the repo defines (`Debug R23` ... `Debug R27`). Done when
+   every one builds with zero errors.
 5. **Hot-reload.** `rvtharness reload-run <name>` (or `revit_run`) and check for `Canary OK`. Model
    changes go through gated `eval`/`run` after the human opens the gate, or through `preview` for the
    human to Accept. React to every non-zero exit code by the `rvtharness` table.
@@ -58,7 +58,7 @@ before any git command beyond status, log and diff.
 ## Definition of done
 
 All of these, each with the command output or observation that proves it:
-- every targeted configuration builds clean (both net48 and net8 when the repo targets both);
+- every targeted configuration builds clean (every TFM the repo targets: net48, net8, net10);
 - unit tests green, and in-Revit tests green with the expected TRX total (or the live TDD loop
   passing) for the changed behaviour;
 - the change ran in the live session with `Canary OK`, and a follow-up query shows the intended
