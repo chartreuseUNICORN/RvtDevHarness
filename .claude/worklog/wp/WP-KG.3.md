@@ -224,3 +224,6 @@ This addendum amends §5.3, §5.5 rule 4 and §11.3.
 4. **F4:** add a test using an `IGraphReader` decorator whose `Nodes` waits on its own `ct`, with a 300 ms timeout; the request must return in under 5 s. It must kill the mutant where store calls get `CancellationToken.None`.
 5. **F5:** pin both HC defaults with tests: 2,049 fields gives HC0014, and a deep `__schema{types{fields{type{fields…` gives HC0086.
 6. The calibration table and constants doc comments are updated with the new weights.
+
+## 14. Orchestrator addendum 4 (2026-12-17): from the KG.6a audit (n3), for KG.3b
+`Element.host` is typed `Element`, but the extractor emits `hosted-on` to `level`, `link-instance` and possibly `space`. KG.3b changes `host` to resolve to the `Node` interface, or to whatever common supertype the schema uses for any node kind, so non-element hosts are not dropped or errored. Add a test with an element hosted on a level.

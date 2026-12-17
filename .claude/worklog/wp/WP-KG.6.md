@@ -155,3 +155,17 @@ Run from `C:\Users\mattycakes\source\repos\vibe-coding\RvtDevHarness` after each
    - only Length parameters are converted, and other doubles are stored raw as `name@internal`;
    - the space `phase` property is not emitted.
 3. **Ordering.** KG.6a starts after the KG.5b audit passes and KG.5c lands, because GraphExtractor implements IGraphSource and is assigned through `GraphOps.Source`.
+
+## 12. Orchestrator addendum 2 (2026-12-17): KG.6a audit FAIL, scope of KG.6a-fix
+Binding. Amends rules 6, 8, 10, 11 and §11.1.
+1. **B1:** the Spaces phase collects with `OfClass(typeof(SpatialElement))` (one collector). `KindOf` narrows it.
+2. **M1:** in `AddHostedOnEdge`, when `!rd.IsHost`, skip a target of kind `link-instance`. General rule: an edge is emitted only if its target kind is written for THAT document.
+3. **M2:** a Core constant `GraphExtractionMath.MaxCoordinateMetres = 1e9`, mirroring `GraphStore.MaxCoordinate`, with a comment naming it. `TryTransformBox` returns false if any result coordinate has abs greater than it. Unit test: a box at 2e9 m returns false; a box at 9e8 m returns true.
+4. **m1:** TargetCache keeps, per owner, the set of connector ids `ConnectorsOf(owner)` emitted (plain longs). `connects-to` requires `r.Id` in that set.
+5. **m2:** a door/window with neither FromRoom nor ToRoom gets no `in-space`.
+6. **m3:** every FilteredElementCollector goes in a `using`.
+7. **m4:** when `!rd.IsHost && rd.Frame == null`, Bbox is null.
+8. **m5:** keep a separate listed-documents key set, every listed link doc whether or not it has a frame. `links-to` targets that set. It is replaced only when a build completes (the published generation's set). A delta never targets a doc outside the current generation.
+9. **m6:** cache `ConnectorsOf` results per element within one call. No other perf change.
+10. **n1:** fix the BatchWriter.cs:23 comment: link instances pass their real ElementId.
+Files: GraphExtractor.cs, GraphExtractionMath.cs, GraphExtractionMathTests.cs, BatchWriter.cs (comment only).
