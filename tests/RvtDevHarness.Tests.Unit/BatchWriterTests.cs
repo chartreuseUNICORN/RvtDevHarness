@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using RvtDevHarness.Core.Graph;
 
@@ -320,7 +322,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void EncodeFailure_Propagates_NothingWritten()
         {
-            // Audit F8: a failure inside Write* poisons the writer, so each failing call gets a fresh generation.
+            // Encode/validation failures do not poison the writer (KG.5a-fix2); a fresh generation per case keeps each case isolated anyway.
             var w = NewWriter();
             var bad = Node("element", "host", "e1");
             bad.Key = "wrong";
@@ -575,7 +577,7 @@ namespace RvtDevHarness.Tests.Unit
             CompleteSimple(w);                                  // gen-1
             var gen1 = Path.Combine(_root, "gen-1");
             var manifest1 = Path.Combine(gen1, GraphBatchFormat.ManifestFileName);
-            var dataFiles = Directory.GetFiles(gen1, "nodes.*").Select(Path.GetFileName).ToArray();
+            var dataFiles = Directory.GetFiles(gen1, "nodes.*").Select(p => Path.GetFileName(p)!).ToArray();
             Assert.That(dataFiles, Is.Not.Empty);
 
             using (new FileStream(manifest1, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -583,12 +585,11 @@ namespace RvtDevHarness.Tests.Unit
                 CompleteSimple(w);                              // gen-2
                 CompleteSimple(w);                              // gen-3: prune wants gen-1 gone, but cannot delete its manifest
 
-                if (File.Exists(manifest1))
-                {
-                    foreach (var f in dataFiles)
-                        Assert.That(File.Exists(Path.Combine(gen1, f)), Is.True, "manifest present, so data must be too: " + f);
-                    Assert.That(w.LastPruneError, Is.Not.Null);
-                }
+                // opened without FileShare.Delete, so the manifest delete must have failed (audit N4: unconditional)
+                Assert.That(File.Exists(manifest1), Is.True, "a held manifest cannot be deleted");
+                foreach (var f in dataFiles)
+                    Assert.That(File.Exists(Path.Combine(gen1, f)), Is.True, "manifest present, so data must be too: " + f);
+                Assert.That(w.LastPruneError, Is.Not.Null);
             }
 
             w.Prune();
@@ -617,23 +618,134 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(NewWriter().LastDeltaSeq, Is.EqualTo(0));
         }
 
+        // ---- KG.5a-fix2: poison only once I/O has started (audit N1, F1, F2) -----------------------------
+
         [Test]
-        public void GenerationWriter_FailureInsideWrite_PoisonsTheWriter()
+        public void WriteNode_EncodeOrValidationFailure_DoesNotPoison_ValidWriteAndCompleteStillWork()
+        {
+            var w = NewWriter();
+            var g = w.BeginGeneration();
+            var badKey = Node("element", "host", "bad");
+            badKey.Key = "wrong";
+
+            Assert.Throws<GraphFormatException>(() => g.WriteNode(badKey, 1), "encode failure");
+            Assert.Throws<GraphFormatException>(() => g.WriteNode(Node("no-such-kind", "host", "bad"), 2), "unknown kind");
+            Assert.That(g.NodesWritten, Is.EqualTo(0));
+
+            g.WriteNode(Node("element", "host", "ok1"), 3);
+            g.Complete(Docs, Now);
+
+            Assert.That(g.NodesWritten, Is.EqualTo(1));
+            Assert.That(w.CurrentGeneration(), Is.EqualTo(1));
+            var m = GraphBatchFormat.DecodeManifest(File.ReadAllText(Path.Combine(_root, "gen-1", "manifest.json")));
+            Assert.That(m.NodeCounts["element"], Is.EqualTo(1));
+            var lines = File.ReadAllText(Path.Combine(_root, "gen-1", "nodes.element.ndjson")).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(lines, Has.Length.EqualTo(1));
+        }
+
+        [Test]
+        public void WriteEdge_EncodeOrValidationFailure_DoesNotPoison_ValidWriteAndCompleteStillWork()
+        {
+            var w = NewWriter();
+            var g = w.BeginGeneration();
+
+            Assert.Throws<GraphFormatException>(() => g.WriteEdge(new GraphEdge("nope", "a", "b"), "element", "document"), "encode failure");
+            Assert.Throws<GraphFormatException>(() => g.WriteEdge(new GraphEdge("in-model", "a|b", "a|c"), "bogus", "document"), "unknown kind");
+            Assert.That(g.EdgesWritten, Is.EqualTo(0));
+
+            g.WriteEdge(new GraphEdge("in-model", "host|e1", "host|$document"), "element", "document");
+            g.Complete(Docs, Now);
+
+            Assert.That(g.EdgesWritten, Is.EqualTo(1));
+            Assert.That(w.CurrentGeneration(), Is.EqualTo(1));
+            var m = GraphBatchFormat.DecodeManifest(File.ReadAllText(Path.Combine(_root, "gen-1", "manifest.json")));
+            Assert.That(m.EdgeCounts["edges.in-model.element.document.ndjson"], Is.EqualTo(1));
+        }
+
+        [Test]
+        public void WriteNode_IoFailureDuringAppend_PoisonsTheWriter()
         {
             var w = NewWriter();
             var g = w.BeginGeneration();
             g.WriteNode(Node("element", "host", "ok1"), 1);
+            // a squatter on the target name makes the CreateNew inside Append fail with an IOException
+            File.WriteAllText(Path.Combine(_root, "gen-1", "nodes.level.ndjson"), "squatter");
 
-            // an unknown node kind makes the file-name/encode step throw inside WriteNode
-            Assert.That(() => g.WriteNode(Node("no-such-kind", "host", "bad"), 2), Throws.Exception);
+            Assert.Throws<IOException>(() => g.WriteNode(Node("level", "host", "l1"), 2));
 
+            Assert.That(g.NodesWritten, Is.EqualTo(1), "the failed write was not counted");
             Assert.Throws<InvalidOperationException>(() => g.WriteNode(Node("element", "host", "ok2"), 3));
+            Assert.Throws<InvalidOperationException>(() => g.WriteEdge(new GraphEdge("in-model", "host|e1", "host|$document"), "element", "document"));
             Assert.Throws<InvalidOperationException>(() => g.Complete(Docs, Now));
             Assert.That(File.Exists(Path.Combine(_root, "gen-1", GraphBatchFormat.ManifestFileName)), Is.False);
 
             g.Abort();
             Assert.That(Directory.Exists(Path.Combine(_root, "gen-1")), Is.False, "Abort still cleans up");
-            Assert.That(w.BeginGeneration(), Is.Not.Null, "owner released the poisoned writer");
+            using (var next = w.BeginGeneration()) Assert.That(next, Is.Not.Null, "owner released the poisoned writer");
+        }
+
+        [Test]
+        public void WriteEdge_IoFailureDuringAppend_PoisonsTheWriter()
+        {
+            var w = NewWriter();
+            var g = w.BeginGeneration();
+            g.WriteEdge(new GraphEdge("in-model", "host|e1", "host|$document"), "element", "document");
+            File.WriteAllText(Path.Combine(_root, "gen-1", "edges.on-level.element.level.ndjson"), "squatter");
+
+            Assert.Throws<IOException>(() => g.WriteEdge(new GraphEdge("on-level", "host|e1", "host|l1"), "element", "level"));
+
+            Assert.That(g.EdgesWritten, Is.EqualTo(1), "the failed write was not counted");
+            Assert.Throws<InvalidOperationException>(() => g.WriteEdge(new GraphEdge("in-model", "host|e2", "host|$document"), "element", "document"));
+            Assert.Throws<InvalidOperationException>(() => g.WriteNode(Node("element", "host", "ok1"), 1));
+            Assert.Throws<InvalidOperationException>(() => g.Complete(Docs, Now));
+            Assert.That(File.Exists(Path.Combine(_root, "gen-1", GraphBatchFormat.ManifestFileName)), Is.False);
+
+            g.Abort();
+            Assert.That(Directory.Exists(Path.Combine(_root, "gen-1")), Is.False, "Abort still cleans up");
+            using (var next = w.BeginGeneration()) Assert.That(next, Is.Not.Null, "owner released the poisoned writer");
+        }
+
+        [Test]
+        public void Prune_HoldsTheOwnerLock_BeginGenerationWaitsAndItsDirectorySurvives()
+        {
+            var w = NewWriter();
+            MakeCompleteGenOnDisk(1);
+            MakeCompleteGenOnDisk(2);
+            MakeCompleteGenOnDisk(3);
+
+            var entered = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            // the seam sits before the enumeration, after Prune read which generation the open writer protects
+            w.BeforePruneEnumerate = _ =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(20));
+            };
+
+            GenerationWriter? opened = null;
+            try
+            {
+                var prune = Task.Run(() => w.Prune());
+                Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True, "Prune reached the seam");
+
+                var begin = Task.Run(() => w.BeginGeneration());
+                Assert.That(begin.Wait(TimeSpan.FromMilliseconds(500)), Is.False, "BeginGeneration must wait while Prune holds the lock");
+
+                release.Set();
+                Assert.That(prune.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                Assert.That(begin.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                opened = begin.Result;
+
+                Assert.That(opened.Generation, Is.EqualTo(4));
+                Assert.That(Directory.Exists(Path.Combine(_root, "gen-4")), Is.True, "the new generation's directory was not pruned as stale");
+                Assert.That(Directory.Exists(Path.Combine(_root, "gen-1")), Is.False, "the stale generation was pruned");
+                Assert.That(w.LastPruneError, Is.Null);
+            }
+            finally
+            {
+                release.Set();
+                if (opened != null) opened.Abort();
+            }
         }
     }
 }

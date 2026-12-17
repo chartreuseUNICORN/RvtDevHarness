@@ -59,6 +59,9 @@ namespace RvtDevHarness.Core.Graph
 
         public string Root { get; }
 
+        /// <summary>Test seam: called with Root inside Prune's lock, after the open writer was read and before Root is enumerated.</summary>
+        internal Action<string>? BeforePruneEnumerate { get; set; }
+
         /// <summary>Last swallowed error of a prune after a publish; null when the last prune was clean.</summary>
         public string? LastPruneError
         {
@@ -211,6 +214,9 @@ namespace RvtDevHarness.Core.Graph
                 {
                     var protectedGeneration = _open != null ? _open.Generation : -1;
 
+                    var hook = BeforePruneEnumerate;
+                    if (hook != null) hook(Root);
+
                     var withManifest = new List<long>();
                     var all = new Dictionary<long, string>();
                     if (!Directory.Exists(Root))
@@ -237,9 +243,11 @@ namespace RvtDevHarness.Core.Graph
                         if (keep.Contains(pair.Key) || pair.Key == protectedGeneration) continue;
                         try
                         {
-                            // Audit F1: the manifest goes FIRST. A reader holding it open makes this fail, and the
-                            // directory is then skipped whole (retried next prune), so a reader can see a
-                            // generation complete or manifest-less, never a manifest without its data files.
+                            // Audit F1: the manifest goes FIRST. A reader that holds it open WITHOUT FileShare.Delete
+                            // makes this fail, and the directory is then skipped whole (retried next prune), so such a
+                            // reader can see a generation complete or manifest-less, never a manifest without its data
+                            // files. GraphLoader opens with FileShare.ReadWrite|Delete, so it does NOT block this
+                            // delete; for the graph loader the guard is its own prune-race retry, not this safeguard.
                             var manifest = Path.Combine(pair.Value, GraphBatchFormat.ManifestFileName);
                             if (File.Exists(manifest))
                             {
@@ -409,16 +417,19 @@ namespace RvtDevHarness.Core.Graph
             lock (_lock)
             {
                 ThrowIfClosed();
+                // Encode and name the file BEFORE any byte is written (KG.5a-fix2, audit N1): a validation or
+                // encode failure here throws and leaves the writer usable.
+                var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeNode(node));
+                var file = GraphBatchFormat.NodeFileName(node.Kind);
                 try
                 {
-                    var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeNode(node));
-                    Append(GraphBatchFormat.NodeFileName(node.Kind), line);
+                    Append(file, line);
                     Increment(_nodeCounts, node.Kind);
                     Interlocked.Increment(ref _nodes);
                 }
                 catch (Exception)
                 {
-                    _closed = true; // poisoned (audit F8): a partly written line must never be followed by more
+                    _closed = true; // poisoned (audit F8): once I/O has started a partly written line must never be followed by more
                     throw;
                 }
             }
@@ -430,17 +441,18 @@ namespace RvtDevHarness.Core.Graph
             lock (_lock)
             {
                 ThrowIfClosed();
+                // Encode and name the file BEFORE any byte is written (KG.5a-fix2, audit N1), as in WriteNode.
+                var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeEdge(edge));
+                var file = GraphBatchFormat.EdgeFileName(edge.Kind, fromKind, toKind);
                 try
                 {
-                    var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeEdge(edge));
-                    var file = GraphBatchFormat.EdgeFileName(edge.Kind, fromKind, toKind);
                     Append(file, line);
                     Increment(_edgeCounts, file);
                     Interlocked.Increment(ref _edges);
                 }
                 catch (Exception)
                 {
-                    _closed = true; // poisoned (audit F8)
+                    _closed = true; // poisoned (audit F8): once I/O has started
                     throw;
                 }
             }
