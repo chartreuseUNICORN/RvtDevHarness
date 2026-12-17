@@ -227,3 +227,23 @@ This addendum amends §5.3, §5.5 rule 4 and §11.3.
 
 ## 14. Orchestrator addendum 4 (2026-12-17): from the KG.6a audit (n3), for KG.3b
 `Element.host` is typed `Element`, but the extractor emits `hosted-on` to `level`, `link-instance` and possibly `space`. KG.3b changes `host` to resolve to the `Node` interface, or to whatever common supertype the schema uses for any node kind, so non-element hosts are not dropped or errored. Add a test with an element hosted on a level.
+
+## 15. Orchestrator addendum 5 (2026-12-17): KG.3a re-audit FAIL (N-F1), KG.3a-fix2 scope and KG.3b rules
+This addendum amends §13.2: the budget refuses once, then short-circuits with no further error.
+
+KG.3a-fix2 (files: GraphSchema.cs, GraphTypes.cs, GraphSchemaTests.cs):
+1. **N-F1:** exactly ONE `too-many-rows` error per request, from the charge that trips the budget.
+   - After the trip, every list or page resolver returns an empty payload (empty results, totalCount 0, cursor null, or an empty list) with NO store call and NO exception.
+   - `EnsureRows` becomes a bool check (`IsTripped`) used for that short-circuit.
+   - Test: the auditor's shape on a 20k-element store, `{nodes(kind:"element",pagination:{limit:500}){results{ z0…z207: neighbours{totalCount} }}}`, using 200-char aliases if they fit within the 64 KiB query, gives exactly 1 error with code too-many-rows, allocates under 250 MB, and finishes in under 3 s.
+   - Reuse the auditor's probe at `C:\Users\MATTYC~1\AppData\Local\Temp\claude\s\060497419063\scratchpad\kg3a-reaudit-r1\probe\tests\RvtDevHarness.Tests.Unit\ReauditProbes.cs`.
+   - Update the existing too-many-rows tests that asserted many errors.
+2. **N-F3:** after the trip, `FirstNeighbour` and any other single-object resolver that makes a store call return null with no store call. The `MaxRowsPerRequest` doc comment states: "rows bound output; GraphQueryOptions.MaxTypeCost is the co-bound on resolver executions".
+3. **N-F4:** test a tripped request followed by a sibling root `nodes`: it makes no store call.
+
+KG.3b rules (binding, amending the 3b section):
+4. If the request result has ANY error whose code is `too-many-rows`, drop `data` entirely.
+5. Cap the error array at 20 entries plus `extensions.truncatedErrors: <n>`, applied before serialisation.
+6. In the 16 KB rule, errors come first. When the result is over 16 KB and contains errors, return the (capped) errors, not `result-too-large`, with ErrorCode = the first error's code. `result-too-large` applies only to data-only results.
+7. Check the error count before serialising, so a huge result is never serialised only to be refused.
+8. Map HC0045 (timeout) and HC0049 to stable codes. Do not re-declare GraphFreshness (it lives in GraphSchema.cs). §14 (`host` as Node) applies.
