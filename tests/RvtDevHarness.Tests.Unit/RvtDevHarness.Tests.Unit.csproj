@@ -101,6 +101,15 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs">
       <Link>Linked\PreviewGeometryPolicy.cs</Link>
     </Compile>
+    <!-- WP-KG.5a: the Revit-free pieces of the graph extraction (pending-change journal, batch/delta file
+         writer). GraphBatchFormat itself comes from the RvtDevHarness.Graph ProjectReference above, so it
+         is deliberately NOT linked a second time here. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\DeltaJournal.cs">
+      <Link>Linked\DeltaJournal.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\BatchWriter.cs">
+      <Link>Linked\BatchWriter.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
