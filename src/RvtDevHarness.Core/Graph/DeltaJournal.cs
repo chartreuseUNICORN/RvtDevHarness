@@ -214,11 +214,12 @@ namespace RvtDevHarness.Core.Graph
         {
             RequireKey(documentKey);
             if (ids is null) throw new ArgumentNullException(nameof(ids));
+            var copy = new List<long>(ids); // enumerate the caller's sequence BEFORE taking the lock (audit F2)
             lock (_sync)
             {
                 Dictionary<long, string>? map;
                 if (!_uids.TryGetValue(documentKey, out map)) return;
-                foreach (var id in ids) map.Remove(id);
+                foreach (var id in copy) map.Remove(id);
                 if (map.Count == 0) _uids.Remove(documentKey);
             }
         }
@@ -293,13 +294,14 @@ namespace RvtDevHarness.Core.Graph
         {
             RequireKey(documentKey);
             if (ids is null) throw new ArgumentNullException(nameof(ids));
+            var copy = new List<long>(ids); // enumerate the caller's sequence BEFORE taking the lock (audit F2)
             lock (_sync)
             {
                 if (!_enabled) return;
                 var state = GetOrCreate(documentKey);
                 if (!state.Replace)
                 {
-                    foreach (var id in ids)
+                    foreach (var id in copy)
                     {
                         Pending current;
                         if (state.Ids.TryGetValue(id, out current))

@@ -37,7 +37,8 @@ namespace RvtDevHarness.Core.Graph
         private readonly object _sync = new object();        // guards _open
         private readonly object _deltaSync = new object();   // serialises WriteDelta and the manifest publish
         private GenerationWriter? _open;
-        private long _lastDeltaSeq;
+        private long _lastDeltaSeq;                          // guarded by _deltaSync
+        private bool _deltaSeqKnown;                         // guarded by _deltaSync; false = not yet written or scanned
         private volatile string? _lastPruneError;
 
         /// <param name="root">An absolute directory. Nothing is created or read until a method is called.</param>
@@ -64,10 +65,41 @@ namespace RvtDevHarness.Core.Graph
             get { return _lastPruneError; }
         }
 
-        /// <summary>The seq of the last delta written since the current generation was published; 0 = none.</summary>
+        /// <summary>
+        /// The seq of the last delta written since the current generation was published; 0 = none. An instance
+        /// that has written nothing yet (e.g. after reload-core) reads the highest delta-*.ndjson of the current
+        /// generation from disk on first use (audit F3).
+        /// </summary>
         public long LastDeltaSeq
         {
-            get { return Interlocked.Read(ref _lastDeltaSeq); }
+            get
+            {
+                lock (_deltaSync)
+                {
+                    if (!_deltaSeqKnown)
+                    {
+                        long found = 0;
+                        try
+                        {
+                            var generation = CurrentGeneration();
+                            if (generation >= 0)
+                            {
+                                var dir = Path.Combine(Root, GraphBatchFormat.GenerationDirName(generation));
+                                foreach (var file in Directory.GetFiles(dir, "delta-*.ndjson"))
+                                {
+                                    long s;
+                                    if (GraphBatchFormat.TryParseDeltaFileName(Path.GetFileName(file), out s) && s > found) found = s;
+                                }
+                                _lastDeltaSeq = found;
+                                _deltaSeqKnown = true;
+                            }
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    return _lastDeltaSeq;
+                }
+            }
         }
 
         /// <summary>
@@ -157,7 +189,8 @@ namespace RvtDevHarness.Core.Graph
                     TryDelete(tempPath);
                     throw;
                 }
-                Interlocked.Exchange(ref _lastDeltaSeq, seq);
+                _lastDeltaSeq = seq;
+                _deltaSeqKnown = true;
                 return seq;
             }
         }
@@ -171,46 +204,69 @@ namespace RvtDevHarness.Core.Graph
         {
             try
             {
-                long protectedGeneration = -1;
+                // Held for the whole enumerate-and-delete (audit F4): a concurrent BeginGeneration (which takes
+                // _sync) can no longer create a fresh dir that this prune then enumerates as stale. Lock order
+                // is GenerationWriter._lock -> _deltaSync -> _sync; nothing is acquired while _sync is held here.
                 lock (_sync)
                 {
-                    if (_open != null) protectedGeneration = _open.Generation;
-                }
+                    var protectedGeneration = _open != null ? _open.Generation : -1;
 
-                var withManifest = new List<long>();
-                var all = new Dictionary<long, string>();
-                if (!Directory.Exists(Root))
-                {
-                    _lastPruneError = null;
-                    return;
-                }
-                foreach (var dir in Directory.GetDirectories(Root))
-                {
-                    long n;
-                    if (!GraphBatchFormat.TryParseGenerationDirName(Path.GetFileName(dir), out n)) continue;
-                    all[n] = dir;
-                    if (File.Exists(Path.Combine(dir, GraphBatchFormat.ManifestFileName))) withManifest.Add(n);
-                }
-                withManifest.Sort();
-                withManifest.Reverse();
-
-                var keep = new HashSet<long>();
-                for (var i = 0; i < withManifest.Count && i < KeepGenerations; i++) keep.Add(withManifest[i]);
-
-                string? error = null;
-                foreach (var pair in all)
-                {
-                    if (keep.Contains(pair.Key) || pair.Key == protectedGeneration) continue;
-                    try
+                    var withManifest = new List<long>();
+                    var all = new Dictionary<long, string>();
+                    if (!Directory.Exists(Root))
                     {
-                        Directory.Delete(pair.Value, true);
+                        _lastPruneError = null;
+                        return;
                     }
-                    catch (Exception ex)
+                    foreach (var dir in Directory.GetDirectories(Root))
                     {
-                        error = ex.Message;
+                        long n;
+                        if (!GraphBatchFormat.TryParseGenerationDirName(Path.GetFileName(dir), out n)) continue;
+                        all[n] = dir;
+                        if (File.Exists(Path.Combine(dir, GraphBatchFormat.ManifestFileName))) withManifest.Add(n);
                     }
+                    withManifest.Sort();
+                    withManifest.Reverse();
+
+                    var keep = new HashSet<long>();
+                    for (var i = 0; i < withManifest.Count && i < KeepGenerations; i++) keep.Add(withManifest[i]);
+
+                    string? error = null;
+                    foreach (var pair in all)
+                    {
+                        if (keep.Contains(pair.Key) || pair.Key == protectedGeneration) continue;
+                        try
+                        {
+                            // Audit F1: the manifest goes FIRST. A reader holding it open makes this fail, and the
+                            // directory is then skipped whole (retried next prune), so a reader can see a
+                            // generation complete or manifest-less, never a manifest without its data files.
+                            var manifest = Path.Combine(pair.Value, GraphBatchFormat.ManifestFileName);
+                            if (File.Exists(manifest))
+                            {
+                                try
+                                {
+                                    File.Delete(manifest);
+                                }
+                                catch (IOException ex)
+                                {
+                                    error = ex.Message;
+                                    continue;
+                                }
+                                catch (UnauthorizedAccessException ex)
+                                {
+                                    error = ex.Message;
+                                    continue;
+                                }
+                            }
+                            Directory.Delete(pair.Value, true);
+                        }
+                        catch (Exception ex)
+                        {
+                            error = ex.Message;
+                        }
+                    }
+                    _lastPruneError = error;
                 }
-                _lastPruneError = error;
             }
             catch (Exception ex)
             {
@@ -226,7 +282,8 @@ namespace RvtDevHarness.Core.Graph
             lock (_deltaSync)
             {
                 moveManifest();
-                Interlocked.Exchange(ref _lastDeltaSeq, 0);
+                _lastDeltaSeq = 0;
+                _deltaSeqKnown = true;
             }
         }
 
@@ -352,10 +409,18 @@ namespace RvtDevHarness.Core.Graph
             lock (_lock)
             {
                 ThrowIfClosed();
-                var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeNode(node));
-                Append(GraphBatchFormat.NodeFileName(node.Kind), line);
-                Increment(_nodeCounts, node.Kind);
-                Interlocked.Increment(ref _nodes);
+                try
+                {
+                    var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeNode(node));
+                    Append(GraphBatchFormat.NodeFileName(node.Kind), line);
+                    Increment(_nodeCounts, node.Kind);
+                    Interlocked.Increment(ref _nodes);
+                }
+                catch (Exception)
+                {
+                    _closed = true; // poisoned (audit F8): a partly written line must never be followed by more
+                    throw;
+                }
             }
         }
 
@@ -365,11 +430,19 @@ namespace RvtDevHarness.Core.Graph
             lock (_lock)
             {
                 ThrowIfClosed();
-                var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeEdge(edge));
-                var file = GraphBatchFormat.EdgeFileName(edge.Kind, fromKind, toKind);
-                Append(file, line);
-                Increment(_edgeCounts, file);
-                Interlocked.Increment(ref _edges);
+                try
+                {
+                    var line = BatchWriter.ReplaceLoneSurrogates(GraphBatchFormat.EncodeEdge(edge));
+                    var file = GraphBatchFormat.EdgeFileName(edge.Kind, fromKind, toKind);
+                    Append(file, line);
+                    Increment(_edgeCounts, file);
+                    Interlocked.Increment(ref _edges);
+                }
+                catch (Exception)
+                {
+                    _closed = true; // poisoned (audit F8)
+                    throw;
+                }
             }
         }
 

@@ -446,5 +446,36 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(new HashSet<long>(drained).SetEquals(expected), Is.True);
             Assert.That(j.PendingIdCount, Is.EqualTo(0));
         }
+
+        // ---- KG.5a audit fix F2: caller enumerables are copied before the lock --------------------------
+
+        private static IEnumerable<long> LazyIdsThatReadStatusOnAnotherThread(DeltaJournal j, Action<bool> report)
+        {
+            var task = Task.Run(() => j.PendingIdCount);
+            report(task.Wait(2000));
+            yield return 1;
+        }
+
+        [Test]
+        public void RecordAdded_LazyEnumerable_IsNotEnumeratedUnderTheLock()
+        {
+            var j = Enabled();
+            bool completed = false;
+            j.RecordAdded(Doc, LazyIdsThatReadStatusOnAnotherThread(j, ok => completed = ok));
+            Assert.That(completed, Is.True, "status read on another thread must not wait on the journal lock held by Record*");
+            Assert.That(j.PendingIdCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void ForgetIds_LazyEnumerable_IsNotEnumeratedUnderTheLock()
+        {
+            var j = Enabled();
+            j.SetUid(Doc, 1, "u1");
+            bool completed = false;
+            j.ForgetIds(Doc, LazyIdsThatReadStatusOnAnotherThread(j, ok => completed = ok));
+            Assert.That(completed, Is.True);
+            string uid;
+            Assert.That(j.TryGetUid(Doc, 1, out uid), Is.False);
+        }
     }
 }
