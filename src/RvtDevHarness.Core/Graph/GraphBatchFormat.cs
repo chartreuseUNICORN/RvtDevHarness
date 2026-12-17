@@ -162,6 +162,9 @@ namespace RvtDevHarness.Core.Graph
 
         /// <summary>Most keys one <c>prune-children</c> record may keep (bounds the keep set built by the store).</summary>
         public const int MaxPruneKeep = 1024;
+
+        /// <summary>Most records <c>DeltaPump</c> puts in one delta file; a pump with more is split across consecutive files at group boundaries.</summary>
+        public const int MaxDeltaRecords = 50_000;
     }
 
     /// <summary>

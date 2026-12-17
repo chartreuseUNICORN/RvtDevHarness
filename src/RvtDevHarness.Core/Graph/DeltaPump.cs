@@ -5,7 +5,7 @@ using System.Threading;
 
 namespace RvtDevHarness.Core.Graph
 {
-    // Turns the pending-change journal into ONE delta file per pump (WP-KG.5b). KG.6 calls Pump from the
+    // Turns the pending-change journal into delta files per pump (WP-KG.5b). KG.6 calls Pump from the
     // Revit OnIdle handler, so everything here runs on the UI thread inside a time budget and must never
     // throw, never start a transaction, never show a dialog and never call kernel.Dispatch (the pump is
     // already on the UI thread; a Dispatch from there would only answer "busy").
@@ -15,6 +15,15 @@ namespace RvtDevHarness.Core.Graph
     // (the source, the writer, anything) requeues the drained batch (newer events win, see
     // DeltaJournal.Requeue) and is recorded in LastError; after MaxConsecutiveFailures in a row the failing
     // document(s) are flagged for a full rebuild instead of being retried forever.
+    //
+    // Record order inside every delta file: replace-document, deletes, upserts, prune-children, replace-out-edges
+    // (WP-KG.2d). Each written element gets one prune-children whose keep list is the connectors of THAT read, so a
+    // connector that vanished from the model leaves the store. An edge whose target the same pump prunes is dropped
+    // (counted in DroppedPrunedTargetEdges): the store refuses a dangling edge, and the loader stops applying deltas
+    // after a refusal. A pump with more than GraphLimits.MaxDeltaRecords records is cut into consecutive files at
+    // group boundaries. A group (an element, its connectors, and every group an edge links it to) is never split, so
+    // a file never holds an edge toward a node that a later file creates. A single group above the cap is written
+    // whole as an oversize file rather than cut.
 
     internal sealed class DeltaPump
     {
@@ -30,6 +39,7 @@ namespace RvtDevHarness.Core.Graph
         private volatile string? _lastError;
         private int _failures; // UI thread only
         private long _droppedForeignEdges; // Interlocked
+        private long _droppedPrunedTargetEdges; // Interlocked
 
         /// <param name="clockMs">Test seam: a monotonic millisecond clock. Null = a Stopwatch started at construction.</param>
         public DeltaPump(DeltaJournal journal, BatchWriter writer, Func<IGraphSource?> source, Func<bool> isBuildRunning, Func<long>? clockMs = null)
@@ -68,9 +78,22 @@ namespace RvtDevHarness.Core.Graph
         }
 
         /// <summary>
-        /// Drains the journal, reads, and writes one delta file. Returns the number of delta records written
-        /// (0 = nothing to do, skipped, out of budget before anything could be written, or failed). Never
-        /// throws. UI thread only.
+        /// Edges the source wrote whose To key is a connector of an element written in the same pump but absent
+        /// from that element's connector list, so this pump's prune-children removes it; summed over every
+        /// successful pump. Such an edge is dropped before the file is written, because the store refuses an edge
+        /// toward a pruned node and the loader then stops applying deltas for the generation. Safe to read from
+        /// any thread.
+        /// </summary>
+        public long DroppedPrunedTargetEdges
+        {
+            get { return Interlocked.Read(ref _droppedPrunedTargetEdges); }
+        }
+
+        /// <summary>
+        /// Drains the journal, reads, and writes the delta file(s). Returns the number of delta records written
+        /// (0 = nothing to do, skipped, out of budget before anything could be written, or failed). More than
+        /// GraphLimits.MaxDeltaRecords records are written as consecutive files; a failure after the first file
+        /// requeues the whole batch and the retry rewrites it (every op is idempotent). Never throws. UI thread only.
         /// </summary>
         /// <param name="budgetMs">Stop starting new element reads once this many ms have elapsed since entry (deletes and replace markers need no read and are always written). At least one sub-batch is read per call when there are upserts, however small the budget; 0 (or less) reads nothing.</param>
         public int Pump(int budgetMs)
@@ -89,11 +112,10 @@ namespace RvtDevHarness.Core.Graph
                 var dropped = 0;     // foreign-From edges seen in this pump; counted only once the pump succeeds
                 batch = _journal.Drain(MaxIdsPerPump);
 
-                // The file order is fixed: replace-document, deletes, upserts, replace-out-edges.
+                // The file order is fixed: replace-document, deletes, upserts, prune-children, replace-out-edges.
                 var replaceRecords = new List<GraphDeltaRecord>();
                 var deleteRecords = new List<GraphDeltaRecord>();
-                var upsertRecords = new List<GraphDeltaRecord>();
-                var edgeRecords = new List<GraphDeltaRecord>();
+                var entries = new List<Entry>();
                 var replacedDocs = new List<string>();
                 var deletedIds = new List<KeyValuePair<string, List<long>>>();
 
@@ -128,22 +150,29 @@ namespace RvtDevHarness.Core.Graph
                         }
                         var slice = doc.Upserts.GetRange(start, Math.Min(ReadBatch, doc.Upserts.Count - start));
                         readAny = true;
-                        dropped += ReadSlice(source, doc.DocumentKey, slice, upsertRecords, edgeRecords, deleteRecords, forget);
+                        dropped += ReadSlice(source, doc.DocumentKey, slice, entries, deleteRecords, forget);
                     }
 
                     if (forget.Count > 0) deletedIds.Add(new KeyValuePair<string, List<long>>(doc.DocumentKey, forget));
                     currentDoc = null;
                 }
 
-                var records = new List<GraphDeltaRecord>(replaceRecords.Count + deleteRecords.Count + upsertRecords.Count + edgeRecords.Count);
-                records.AddRange(replaceRecords);
-                records.AddRange(deleteRecords);
-                records.AddRange(upsertRecords);
-                records.AddRange(edgeRecords);
+                // Every element's keep list is known only now, so the prune-target filter and the file split run
+                // once over the whole pump.
+                var prunedDrops = DropPrunedTargetEdges(entries);
+                var chunks = BuildChunks(replaceRecords, deleteRecords, entries);
 
-                if (records.Count > 0)
+                var total = 0;
+                foreach (var chunk in chunks)
                 {
+                    var records = chunk.ToRecords();
+                    if (records.Count == 0) continue;
                     _writer.WriteDelta(records);
+                    total += records.Count;
+                }
+
+                if (total > 0)
+                {
                     foreach (var pair in deletedIds) _journal.ForgetIds(pair.Key, pair.Value);
                     // A collapsed document was replaced in the file; the consumer keeps its stale data until
                     // the next full build, so the document is also flagged for that rebuild.
@@ -151,9 +180,10 @@ namespace RvtDevHarness.Core.Graph
                 }
 
                 if (dropped > 0) Interlocked.Add(ref _droppedForeignEdges, dropped);
+                if (prunedDrops > 0) Interlocked.Add(ref _droppedPrunedTargetEdges, prunedDrops);
                 _lastError = null;
                 _failures = 0;
-                return records.Count;
+                return total;
             }
             catch (Exception ex)
             {
@@ -162,13 +192,12 @@ namespace RvtDevHarness.Core.Graph
             }
         }
 
-        /// <summary>Reads one sub-batch; returns the number of edges dropped because their From key was not a node written in this call.</summary>
+        /// <summary>Reads one sub-batch into <paramref name="entries"/>; returns the number of edges dropped because their From key was not a node written in this call.</summary>
         private int ReadSlice(
             IGraphSource source,
             string documentKey,
             List<long> ids,
-            List<GraphDeltaRecord> upsertRecords,
-            List<GraphDeltaRecord> edgeRecords,
+            List<Entry> entries,
             List<GraphDeltaRecord> deleteRecords,
             List<long> forget)
         {
@@ -176,13 +205,51 @@ namespace RvtDevHarness.Core.Graph
             source.ReadElements(documentKey, ids, collector);
 
             var writtenKeys = new HashSet<string>(StringComparer.Ordinal);
+            var elements = new Dictionary<string, Entry>(StringComparer.Ordinal);
+            var first = entries.Count;
             foreach (var node in collector.Nodes)
             {
                 writtenKeys.Add(node.Key);
-                upsertRecords.Add(GraphDeltaRecord.UpsertNode(node));
                 List<GraphEdge>? edges;
                 if (!collector.EdgesByFrom.TryGetValue(node.Key, out edges)) edges = new List<GraphEdge>();
-                edgeRecords.Add(GraphDeltaRecord.ReplaceOutEdges(node.Key, edges));
+                var entry = new Entry(node, edges, entries.Count);
+                entries.Add(entry);
+                if (string.Equals(node.Kind, GraphNodeKinds.Element, StringComparison.Ordinal))
+                {
+                    entry.Keep = new List<string>();
+                    elements[node.Key] = entry;
+                }
+            }
+
+            // keep list = the connectors of this same read whose key is owner + "#" + more. The first owner also
+            // takes the connector into its group, so the pair is never split across files.
+            if (elements.Count > 0)
+            {
+                for (var n = first; n < entries.Count; n++)
+                {
+                    var connector = entries[n];
+                    if (!string.Equals(connector.Node.Kind, GraphNodeKinds.Connector, StringComparison.Ordinal)) continue;
+                    var key = connector.Node.Key;
+                    var grouped = false;
+                    for (var at = key.IndexOf(GraphKeys.ConnectorSeparator); at > 0 && at < key.Length - 1; at = key.IndexOf(GraphKeys.ConnectorSeparator, at + 1))
+                    {
+                        Entry? owner;
+                        if (!elements.TryGetValue(key.Substring(0, at), out owner)) continue;
+                        owner.Keep!.Add(key);
+                        if (!grouped)
+                        {
+                            connector.Group = owner.Group;
+                            grouped = true;
+                        }
+                    }
+                }
+
+                // More than MaxPruneKeep connectors is not realistic: skip the prune so the pump never throws;
+                // the stale nodes stay until the next full build.
+                foreach (var owner in elements.Values)
+                {
+                    if (owner.Keep!.Count > GraphLimits.MaxPruneKeep) owner.Keep = null;
+                }
             }
 
             // A requested element that was not written back is gone; delete it if we ever knew its uid.
@@ -202,6 +269,138 @@ namespace RvtDevHarness.Core.Graph
                 if (!writtenKeys.Contains(pair.Key)) dropped += pair.Value.Count;
             }
             return dropped;
+        }
+
+        /// <summary>
+        /// Removes, from every written node's out-edges, the edges whose To is a connector of an element written in
+        /// this pump that the element's keep list does not contain (this pump's prune-children deletes it). Returns
+        /// the number removed. A key nested deeper than owner#n is judged by its own membership in the keep list only.
+        /// </summary>
+        private static int DropPrunedTargetEdges(List<Entry> entries)
+        {
+            Dictionary<string, HashSet<string>>? keepByOwner = null;
+            foreach (var entry in entries)
+            {
+                if (entry.Keep is null) continue;
+                if (keepByOwner is null) keepByOwner = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                keepByOwner[entry.Node.Key] = new HashSet<string>(entry.Keep, StringComparer.Ordinal);
+            }
+            if (keepByOwner is null) return 0;
+
+            var dropped = 0;
+            foreach (var entry in entries)
+            {
+                List<GraphEdge>? kept = null;
+                for (var i = 0; i < entry.Edges.Count; i++)
+                {
+                    var edge = entry.Edges[i];
+                    if (IsPrunedTarget(edge.To, keepByOwner))
+                    {
+                        dropped++;
+                        if (kept is null) kept = entry.Edges.GetRange(0, i);
+                    }
+                    else if (kept != null)
+                    {
+                        kept.Add(edge);
+                    }
+                }
+                if (kept != null) entry.Edges = kept;
+            }
+            return dropped;
+        }
+
+        private static bool IsPrunedTarget(string? to, Dictionary<string, HashSet<string>> keepByOwner)
+        {
+            if (string.IsNullOrEmpty(to)) return false;
+            var target = to!;
+            for (var at = target.IndexOf(GraphKeys.ConnectorSeparator); at > 0 && at < target.Length - 1; at = target.IndexOf(GraphKeys.ConnectorSeparator, at + 1))
+            {
+                HashSet<string>? keep;
+                if (keepByOwner.TryGetValue(target.Substring(0, at), out keep) && !keep.Contains(target)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Cuts the pump's records into files of at most GraphLimits.MaxDeltaRecords records without splitting a group.
+        /// Replace-document and delete records come first (one record each, so they fit anywhere); then the groups in
+        /// order of first appearance. A group is an element with its connectors, merged with every group an edge links
+        /// it to (an edge in one file toward a node created in a later file would be refused by the store). One group
+        /// above the cap gets a file of its own. Inside each file the records keep the pump's order.
+        /// </summary>
+        private static List<Chunk> BuildChunks(List<GraphDeltaRecord> replaceRecords, List<GraphDeltaRecord> deleteRecords, List<Entry> entries)
+        {
+            var chunks = new List<Chunk>();
+            var current = new Chunk();
+            chunks.Add(current);
+
+            foreach (var rec in replaceRecords)
+            {
+                if (current.Count >= GraphLimits.MaxDeltaRecords) chunks.Add(current = new Chunk());
+                current.Replace.Add(rec);
+                current.Count++;
+            }
+            foreach (var rec in deleteRecords)
+            {
+                if (current.Count >= GraphLimits.MaxDeltaRecords) chunks.Add(current = new Chunk());
+                current.Deletes.Add(rec);
+                current.Count++;
+            }
+            if (entries.Count == 0) return chunks;
+
+            // union-find over the group ids (a group id is the Seq of its owner entry)
+            var parent = new int[entries.Count];
+            for (var i = 0; i < parent.Length; i++) parent[i] = i;
+            var byKey = new Dictionary<string, Entry>(StringComparer.Ordinal);
+            foreach (var entry in entries) byKey[entry.Node.Key] = entry;
+            foreach (var entry in entries)
+            {
+                foreach (var edge in entry.Edges)
+                {
+                    Entry? target;
+                    if (string.IsNullOrEmpty(edge.To) || !byKey.TryGetValue(edge.To, out target)) continue;
+                    var a = Find(parent, entry.Group);
+                    var b = Find(parent, target.Group);
+                    if (a == b) continue;
+                    if (a < b) parent[b] = a; else parent[a] = b;
+                }
+            }
+
+            var members = new Dictionary<int, List<Entry>>();
+            var order = new List<int>();
+            foreach (var entry in entries)
+            {
+                var root = Find(parent, entry.Group);
+                List<Entry>? list;
+                if (!members.TryGetValue(root, out list))
+                {
+                    list = new List<Entry>();
+                    members[root] = list;
+                    order.Add(root);
+                }
+                list.Add(entry);
+            }
+
+            foreach (var root in order)
+            {
+                var group = members[root];
+                var size = 0;
+                foreach (var entry in group) size += entry.RecordCount;
+                if (current.Count > 0 && current.Count + size > GraphLimits.MaxDeltaRecords) chunks.Add(current = new Chunk());
+                current.Entries.AddRange(group);
+                current.Count += size;
+            }
+            return chunks;
+        }
+
+        private static int Find(int[] parent, int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
         }
 
         private void RecordFailure(Exception ex, JournalBatch? batch, string? failingDocument)
@@ -232,6 +431,56 @@ namespace RvtDevHarness.Core.Graph
                 }
             }
             catch (Exception) { }
+        }
+
+        /// <summary>One node written by a read, with its out-edges and (elements only) its connector keep list.</summary>
+        private sealed class Entry
+        {
+            public Entry(GraphNode node, List<GraphEdge> edges, int seq)
+            {
+                Node = node;
+                Edges = edges;
+                Seq = seq;
+                Group = seq;
+            }
+
+            public readonly GraphNode Node;
+            public List<GraphEdge> Edges;
+            public readonly int Seq;
+            public int Group;
+
+            /// <summary>Null for a non-element, and for an element whose prune was skipped (more than MaxPruneKeep connectors).</summary>
+            public List<string>? Keep;
+
+            /// <summary>Upsert + replace-out-edges, plus the prune-children of an element.</summary>
+            public int RecordCount
+            {
+                get { return Keep is null ? 2 : 3; }
+            }
+        }
+
+        /// <summary>The records of one delta file, in file order.</summary>
+        private sealed class Chunk
+        {
+            public readonly List<GraphDeltaRecord> Replace = new List<GraphDeltaRecord>();
+            public readonly List<GraphDeltaRecord> Deletes = new List<GraphDeltaRecord>();
+            public readonly List<Entry> Entries = new List<Entry>();
+            public int Count;
+
+            public List<GraphDeltaRecord> ToRecords()
+            {
+                Entries.Sort((x, y) => x.Seq.CompareTo(y.Seq));
+                var records = new List<GraphDeltaRecord>(Count);
+                records.AddRange(Replace);
+                records.AddRange(Deletes);
+                foreach (var entry in Entries) records.Add(GraphDeltaRecord.UpsertNode(entry.Node));
+                foreach (var entry in Entries)
+                {
+                    if (entry.Keep != null) records.Add(GraphDeltaRecord.PruneChildren(entry.Node.Key, entry.Keep));
+                }
+                foreach (var entry in Entries) records.Add(GraphDeltaRecord.ReplaceOutEdges(entry.Node.Key, entry.Edges));
+                return records;
+            }
         }
 
         /// <summary>Collects one ReadElements call: nodes in write order (the last write of a key wins), edges grouped by their From key, and the raw ids that were written.</summary>

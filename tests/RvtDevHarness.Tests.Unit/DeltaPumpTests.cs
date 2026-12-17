@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using RvtDevHarness.Core.Graph;
+using RvtDevHarness.Graph;
 
 namespace RvtDevHarness.Tests.Unit
 {
@@ -286,14 +288,17 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(recs.Select(r => r.Op), Is.EqualTo(new[]
             {
                 GraphDeltaOps.UpsertNode, GraphDeltaOps.UpsertNode,
+                GraphDeltaOps.PruneChildren, GraphDeltaOps.PruneChildren,
                 GraphDeltaOps.ReplaceOutEdges, GraphDeltaOps.ReplaceOutEdges,
             }));
-            Assert.That(written, Is.EqualTo(4));
+            Assert.That(written, Is.EqualTo(6));
             Assert.That(recs[0].Node!.Key, Is.EqualTo("host|u11"));
             Assert.That(recs[1].Node!.Key, Is.EqualTo("host|u12"));
-            Assert.That(recs[2].From, Is.EqualTo("host|u11"));
-            Assert.That(recs[2].Edges!.Count, Is.EqualTo(1));
-            Assert.That(recs[3].From, Is.EqualTo("host|u12"));
+            Assert.That(recs[2].Key, Is.EqualTo("host|u11"));
+            Assert.That(recs[3].Key, Is.EqualTo("host|u12"));
+            Assert.That(recs[4].From, Is.EqualTo("host|u11"));
+            Assert.That(recs[4].Edges!.Count, Is.EqualTo(1));
+            Assert.That(recs[5].From, Is.EqualTo("host|u12"));
             Assert.That(_journal.PendingIdCount, Is.EqualTo(0));
             Assert.That(_pump.LastError, Is.Null);
             Assert.That(_writer.LastDeltaSeq, Is.EqualTo(1));
@@ -312,15 +317,15 @@ namespace RvtDevHarness.Tests.Unit
             PublishGeneration();
             _journal.RecordModified("host", new long[] { 5 });
 
-            Assert.That(_pump.Pump(1000), Is.EqualTo(2));
+            Assert.That(_pump.Pump(1000), Is.EqualTo(3));
 
             var recs = ReadDelta(1);
-            Assert.That(recs.Select(r => r.Op), Is.EqualTo(new[] { GraphDeltaOps.UpsertNode, GraphDeltaOps.ReplaceOutEdges }));
-            Assert.That(recs[1].Edges, Is.Empty);
+            Assert.That(recs.Select(r => r.Op), Is.EqualTo(new[] { GraphDeltaOps.UpsertNode, GraphDeltaOps.PruneChildren, GraphDeltaOps.ReplaceOutEdges }));
+            Assert.That(recs[2].Edges, Is.Empty);
         }
 
         [Test]
-        public void Pump_RecordOrder_ReplaceDocument_Deletes_Upserts_ReplaceOutEdges()
+        public void Pump_RecordOrder_ReplaceDocument_Deletes_Upserts_Prune_ReplaceOutEdges()
         {
             PublishGeneration();
             _journal.SetUid("host", 7, "u7");
@@ -334,13 +339,14 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
 
             var ops = ReadDelta(1).Select(r => r.Op).ToList();
-            var order = new[] { GraphDeltaOps.ReplaceDocument, GraphDeltaOps.DeleteNode, GraphDeltaOps.UpsertNode, GraphDeltaOps.ReplaceOutEdges };
+            var order = new[] { GraphDeltaOps.ReplaceDocument, GraphDeltaOps.DeleteNode, GraphDeltaOps.UpsertNode, GraphDeltaOps.PruneChildren, GraphDeltaOps.ReplaceOutEdges };
             var ranks = ops.Select(o => Array.IndexOf(order, o)).ToList();
             Assert.That(ranks.All(r => r >= 0), Is.True);
-            Assert.That(ranks, Is.Ordered, "records must be grouped replace-document, deletes, upserts, replace-out-edges: " + string.Join(",", ops));
+            Assert.That(ranks, Is.Ordered, "records must be grouped replace-document, deletes, upserts, prune-children, replace-out-edges: " + string.Join(",", ops));
             Assert.That(ops.Count(o => o == GraphDeltaOps.ReplaceDocument), Is.EqualTo(1));
             Assert.That(ops.Count(o => o == GraphDeltaOps.DeleteNode), Is.EqualTo(1));
             Assert.That(ops.Count(o => o == GraphDeltaOps.UpsertNode), Is.EqualTo(2));
+            Assert.That(ops.Count(o => o == GraphDeltaOps.PruneChildren), Is.EqualTo(2), "one per written element");
             Assert.That(ops.Count(o => o == GraphDeltaOps.ReplaceOutEdges), Is.EqualTo(2));
         }
 
@@ -359,10 +365,11 @@ namespace RvtDevHarness.Tests.Unit
                 sink.WriteNode(second, 1);
             };
 
-            Assert.That(_pump.Pump(1000), Is.EqualTo(2));
+            Assert.That(_pump.Pump(1000), Is.EqualTo(3));
 
             var recs = ReadDelta(1);
             Assert.That(recs.Count(r => r.Op == GraphDeltaOps.UpsertNode), Is.EqualTo(1), "one upsert per key");
+            Assert.That(recs.Count(r => r.Op == GraphDeltaOps.PruneChildren), Is.EqualTo(1), "one prune per key");
             Assert.That(recs.Single(r => r.Op == GraphDeltaOps.UpsertNode).Node!.Name, Is.EqualTo("second"), "the last write of a key wins");
             Assert.That(recs.Count(r => r.Op == GraphDeltaOps.ReplaceOutEdges && r.From == "host|u1"), Is.EqualTo(1));
         }
@@ -387,7 +394,7 @@ namespace RvtDevHarness.Tests.Unit
             int written = -1;
             Assert.That(() => written = _pump.Pump(1000), Throws.Nothing);
 
-            Assert.That(written, Is.EqualTo(2));
+            Assert.That(written, Is.EqualTo(3));
             Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(2), "only the two edges whose From is not a written node");
             Assert.That(_pump.LastError, Is.Null, "a dropped edge is counted, not an error");
             var recs = ReadDelta(1);
@@ -450,9 +457,9 @@ namespace RvtDevHarness.Tests.Unit
             var recs = ReadDelta(2);
             Assert.That(recs.Select(r => r.Op), Is.EqualTo(new[]
             {
-                GraphDeltaOps.DeleteNode, GraphDeltaOps.UpsertNode, GraphDeltaOps.ReplaceOutEdges,
+                GraphDeltaOps.DeleteNode, GraphDeltaOps.UpsertNode, GraphDeltaOps.PruneChildren, GraphDeltaOps.ReplaceOutEdges,
             }));
-            Assert.That(written, Is.EqualTo(3));
+            Assert.That(written, Is.EqualTo(4));
             Assert.That(recs[0].Key, Is.EqualTo("host|u41"));
             Assert.That(recs[1].Node!.Key, Is.EqualTo("host|u42"));
 
@@ -477,9 +484,9 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_source.ReadCalls, Is.EqualTo(1), "after the first sub-batch the 10 ms budget is spent");
             Assert.That(_source.ReadBatches[0].Value.Length, Is.EqualTo(DeltaPump.ReadBatch));
             Assert.That(_journal.PendingIdCount, Is.EqualTo(DeltaPump.ReadBatch * 2), "the unread ids are pending again");
-            Assert.That(written, Is.EqualTo(DeltaPump.ReadBatch * 2), "100 upserts + 100 empty replace-out-edges");
+            Assert.That(written, Is.EqualTo(DeltaPump.ReadBatch * 3), "100 upserts + 100 prunes + 100 empty replace-out-edges");
             Assert.That(_pump.LastError, Is.Null);
-            Assert.That(ReadDelta(1).Count, Is.EqualTo(DeltaPump.ReadBatch * 2));
+            Assert.That(ReadDelta(1).Count, Is.EqualTo(DeltaPump.ReadBatch * 3));
 
             // a roomy budget then drains the rest
             _source.SleepPerReadMs = 0;
@@ -502,7 +509,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_source.ReadCalls, Is.EqualTo(1), "progress guarantee: the first sub-batch is read even when the budget is already spent");
             Assert.That(_source.ReadBatches[0].Value.Length, Is.EqualTo(DeltaPump.ReadBatch));
             Assert.That(_journal.PendingIdCount, Is.EqualTo(DeltaPump.ReadBatch * 2), "the rest is pending again");
-            Assert.That(written, Is.EqualTo(DeltaPump.ReadBatch * 2));
+            Assert.That(written, Is.EqualTo(DeltaPump.ReadBatch * 3));
         }
 
         [Test]
@@ -745,6 +752,526 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(batch.Documents.Count, Is.EqualTo(1));
             Assert.That(batch.Documents[0].Upserts, Is.Empty, "the requeued modify must not override the newer delete");
             Assert.That(batch.Documents[0].Deletes.Select(d => d.Key), Is.EqualTo(new long[] { 1 }));
+        }
+
+        // ---- DeltaPump: prune-children (WP-KG.2d) ---------------------------------------------------
+
+        private static GraphNode Elem(string doc, string uid)
+        {
+            return new GraphNode { Key = GraphKeys.NodeKey(doc, uid), Kind = GraphNodeKinds.Element, Document = doc, Uid = uid, Name = uid };
+        }
+
+        private static GraphNode Conn(string doc, string ownerUid, int n)
+        {
+            var uid = GraphKeys.ConnectorUid(ownerUid, n);
+            return new GraphNode { Key = GraphKeys.NodeKey(doc, uid), Kind = GraphNodeKinds.Connector, Document = doc, Uid = uid, Name = uid };
+        }
+
+        private static GraphEdge Edge(string kind, string from, string to)
+        {
+            return new GraphEdge(kind, from, to);
+        }
+
+        private static List<GraphDeltaRecord> AllDeltaRecords(BatchWriter writer, string root)
+        {
+            var all = new List<GraphDeltaRecord>();
+            var dir = Path.Combine(root, GraphBatchFormat.GenerationDirName(writer.CurrentGeneration()));
+            for (long seq = 1; seq <= writer.LastDeltaSeq; seq++)
+            {
+                using (var r = new StreamReader(Path.Combine(dir, GraphBatchFormat.DeltaFileName(seq))))
+                {
+                    all.AddRange(GraphBatchReader.ReadDeltas(r));
+                }
+            }
+            return all;
+        }
+
+        private static async Task ApplyAsync(GraphStore store, IEnumerable<GraphDeltaRecord> records)
+        {
+            using (await store.Lease.AcquireWriteAsync())
+            {
+                store.ApplyDelta(records);
+            }
+        }
+
+        private static T Read<T>(GraphStore store, Func<GraphStore, T> body)
+        {
+            using (store.Lease.AcquireReadAsync().GetAwaiter().GetResult())
+            {
+                return body(store);
+            }
+        }
+
+        private static bool Has(GraphStore store, string key)
+        {
+            return Read(store, s => s.GetByKey(key) != null);
+        }
+
+        [Test]
+        public void Pump_Element_EmitsPruneWithItsConnectors()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1, 2 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(Elem(doc, "u1"), 1);
+                sink.WriteNode(Conn(doc, "u1", 1), -1);
+                sink.WriteNode(Conn(doc, "u1", 2), -1);
+                sink.WriteNode(Elem(doc, "u2"), 2);
+                sink.WriteNode(Conn(doc, "u2", 1), -1);
+            };
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(12), "5 upserts, 2 prunes, 5 replace-out-edges");
+
+            var prunes = ReadDelta(1).Where(r => r.Op == GraphDeltaOps.PruneChildren).ToList();
+            Assert.That(prunes.Select(p => p.Key), Is.EqualTo(new[] { "host|u1", "host|u2" }));
+            Assert.That(prunes[0].Keep, Is.EqualTo(new[] { "host|u1#1", "host|u1#2" }));
+            Assert.That(prunes[1].Keep, Is.EqualTo(new[] { "host|u2#1" }), "u1's connectors are not u2's");
+        }
+
+        [Test]
+        public void Pump_ConnectorsOfAnElementWithSharedPrefix_AreNotMixedUp()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1, 10 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(Elem(doc, "u1"), 1);
+                sink.WriteNode(Elem(doc, "u10"), 10);
+                sink.WriteNode(Conn(doc, "u10", 1), -1);
+            };
+
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+
+            var prunes = ReadDelta(1).Where(r => r.Op == GraphDeltaOps.PruneChildren).ToDictionary(p => p.Key!, p => p.Keep!);
+            Assert.That(prunes["host|u1"], Is.Empty, "host|u10#1 starts with host|u1 but not with host|u1#");
+            Assert.That(prunes["host|u10"], Is.EqualTo(new[] { "host|u10#1" }));
+        }
+
+        [Test]
+        public void Pump_ElementWithNoConnectors_EmitsEmptyKeep()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 5 });
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(3));
+
+            var prune = ReadDelta(1).Single(r => r.Op == GraphDeltaOps.PruneChildren);
+            Assert.That(prune.Key, Is.EqualTo("host|u5"));
+            Assert.That(prune.Keep, Is.Empty, "an element re-read with no connectors must clear its stale ones");
+        }
+
+        [Test]
+        public void Pump_NonElementNodes_GetNoPrune()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(new GraphNode { Key = GraphKeys.NodeKey(doc, "L1"), Kind = GraphNodeKinds.Level, Document = doc, Uid = "L1", Name = "Level 1" }, -1);
+                sink.WriteNode(Conn(doc, "orphan", 1), -1); // a connector whose element is not part of this read
+            };
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(4), "2 upserts + 2 replace-out-edges");
+
+            var ops = ReadDelta(1).Select(r => r.Op).ToList();
+            Assert.That(ops, Does.Not.Contain(GraphDeltaOps.PruneChildren));
+        }
+
+        [Test]
+        public void Pump_PruneIsOnePerElementPerKey()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(Elem(doc, "u1"), 1);
+                sink.WriteNode(Conn(doc, "u1", 1), -1);
+                sink.WriteNode(Elem(doc, "u1"), 1); // the same element key written again: last write wins
+                sink.WriteNode(Conn(doc, "u1", 1), -1);
+            };
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(5));
+
+            var prunes = ReadDelta(1).Where(r => r.Op == GraphDeltaOps.PruneChildren).ToList();
+            Assert.That(prunes.Count, Is.EqualTo(1));
+            Assert.That(prunes[0].Keep, Is.EqualTo(new[] { "host|u1#1" }), "the keep list has no duplicate either");
+        }
+
+        [Test]
+        public void Pump_1024Connectors_StillPrune_1025_SkipsPruneAndDoesNotFail()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1, 2 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(Elem(doc, "u1"), 1);
+                for (var c = 1; c <= GraphLimits.MaxPruneKeep; c++) sink.WriteNode(Conn(doc, "u1", c), -1);
+                sink.WriteNode(Elem(doc, "u2"), 2);
+                for (var c = 1; c <= GraphLimits.MaxPruneKeep + 1; c++) sink.WriteNode(Conn(doc, "u2", c), -1);
+            };
+
+            int written = -1;
+            Assert.That(() => written = _pump.Pump(1000), Throws.Nothing);
+
+            Assert.That(written, Is.GreaterThan(0));
+            Assert.That(_pump.LastError, Is.Null);
+            var prunes = ReadDelta(1).Where(r => r.Op == GraphDeltaOps.PruneChildren).ToList();
+            Assert.That(prunes.Select(p => p.Key), Is.EqualTo(new[] { "host|u1" }), "exactly 1024 keeps; 1025 skips the prune for that element only");
+            Assert.That(prunes[0].Keep!.Count, Is.EqualTo(GraphLimits.MaxPruneKeep));
+        }
+
+        // ---- DeltaPump: store and loader end to end -------------------------------------------------
+
+        private static GraphStoreFixture HostElementWithConnectors(string uid, int connectors)
+        {
+            var f = new GraphStoreFixture();
+            f.Nodes.Add(Elem("host", uid));
+            for (var c = 1; c <= connectors; c++)
+            {
+                f.Nodes.Add(Conn("host", uid, c));
+                f.Edges.Add(Edge(GraphEdgeKinds.HasConnector, "host|" + uid, "host|" + GraphKeys.ConnectorUid(uid, c)));
+            }
+            return f;
+        }
+
+        private sealed class GraphStoreFixture
+        {
+            public readonly List<GraphNode> Nodes = new List<GraphNode>();
+            public readonly List<GraphEdge> Edges = new List<GraphEdge>();
+        }
+
+        [Test]
+        public async Task Pump_PrunedDelta_AppliedByStore_RemovesStaleConnector()
+        {
+            PublishGeneration();
+            var f = HostElementWithConnectors("u1", 2);
+            var store = new GraphStore();
+            using (await store.Lease.AcquireWriteAsync())
+            {
+                store.BulkLoad(f.Nodes, f.Edges);
+            }
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(Elem(doc, "u1"), 1);
+                sink.WriteNode(Conn(doc, "u1", 1), -1);
+                sink.WriteEdge(Edge(GraphEdgeKinds.HasConnector, "host|u1", "host|u1#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+            };
+
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+            await ApplyAsync(store, ReadDelta(1));
+
+            Assert.That(Has(store, "host|u1#2"), Is.False, "the connector that is gone from the model is pruned");
+            Assert.That(Has(store, "host|u1#1"), Is.True);
+            Assert.That(Has(store, "host|u1"), Is.True, "the owner stays");
+            Assert.That(Read(store, s => s.Neighbours("host|u1", GraphEdgeKinds.HasConnector, EdgeDirection.Out).TotalCount), Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task Pump_PrunedDelta_AppliedByLoader_RemovesStaleConnector()
+        {
+            using (var g = _writer.BeginGeneration())
+            {
+                var f = HostElementWithConnectors("u1", 2);
+                foreach (var n in f.Nodes) g.WriteNode(n, -1);
+                foreach (var e in f.Edges) g.WriteEdge(e, GraphNodeKinds.Element, GraphNodeKinds.Connector);
+                g.Complete(HostDocs, Now);
+            }
+            var store = new GraphStore();
+            var loader = new GraphLoader(_root, store, null);
+            Assert.That((await loader.CatchUpAsync()).LoadedFullGeneration, Is.True);
+            Assert.That(Has(store, "host|u1#2"), Is.True);
+
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(Elem(doc, "u1"), 1);
+                sink.WriteNode(Conn(doc, "u1", 1), -1);
+                sink.WriteEdge(Edge(GraphEdgeKinds.HasConnector, "host|u1", "host|u1#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+            };
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+
+            var r = await loader.CatchUpAsync();
+
+            Assert.That(r.Error, Is.Null);
+            Assert.That(r.AppliedDeltas, Is.EqualTo(1));
+            Assert.That(Has(store, "host|u1#2"), Is.False);
+            Assert.That(Has(store, "host|u1#1"), Is.True);
+        }
+
+        // ---- DeltaPump: edges toward pruned connectors (addendum 1) --------------------------------
+
+        private static void WriteElementsAandB(string doc, IGraphBatchSink sink)
+        {
+            // A#1 --connects-to--> B#2, but B's read no longer has B#2
+            sink.WriteNode(Elem(doc, "uA"), 1);
+            sink.WriteNode(Conn(doc, "uA", 1), -1);
+            sink.WriteEdge(Edge(GraphEdgeKinds.HasConnector, "host|uA", "host|uA#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+            sink.WriteEdge(Edge(GraphEdgeKinds.ConnectsTo, "host|uA#1", "host|uB#2"), GraphNodeKinds.Connector, GraphNodeKinds.Connector);
+            sink.WriteEdge(Edge(GraphEdgeKinds.ConnectsTo, "host|uA#1", "host|uB#1"), GraphNodeKinds.Connector, GraphNodeKinds.Connector);
+            sink.WriteNode(Elem(doc, "uB"), 2);
+            sink.WriteNode(Conn(doc, "uB", 1), -1);
+            sink.WriteEdge(Edge(GraphEdgeKinds.HasConnector, "host|uB", "host|uB#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+        }
+
+        private static GraphStoreFixture StoreWithAandB()
+        {
+            var f = HostElementWithConnectors("uA", 1);
+            var b = HostElementWithConnectors("uB", 2);
+            f.Nodes.AddRange(b.Nodes);
+            f.Edges.AddRange(b.Edges);
+            f.Edges.Add(Edge(GraphEdgeKinds.ConnectsTo, "host|uA#1", "host|uB#2"));
+            return f;
+        }
+
+        [Test]
+        public async Task Pump_EdgeToConnectorPrunedInTheSameFile_IsDropped_DeltaApplies()
+        {
+            PublishGeneration();
+            var f = StoreWithAandB();
+            var store = new GraphStore();
+            using (await store.Lease.AcquireWriteAsync())
+            {
+                store.BulkLoad(f.Nodes, f.Edges);
+            }
+            _journal.RecordModified("host", new long[] { 1, 2 });
+            _source.OnRead = (doc, ids, sink) => WriteElementsAandB(doc, sink);
+            Assert.That(_pump.DroppedPrunedTargetEdges, Is.EqualTo(0));
+
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+            await ApplyAsync(store, ReadDelta(1)); // without the filter the store refuses this file: dangling-edge
+
+            Assert.That(_pump.DroppedPrunedTargetEdges, Is.EqualTo(1), "only the edge toward B#2; the one toward B#1 is kept");
+            Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(0));
+            var recs = ReadDelta(1);
+            var aOut = recs.Single(r => r.Op == GraphDeltaOps.ReplaceOutEdges && r.From == "host|uA#1");
+            Assert.That(aOut.Edges!.Select(e => e.To), Is.EqualTo(new[] { "host|uB#1" }));
+
+            Assert.That(Has(store, "host|uB#2"), Is.False);
+            Assert.That(Has(store, "host|uB#1"), Is.True);
+            Assert.That(Read(store, s => s.Neighbours("host|uA#1", GraphEdgeKinds.ConnectsTo, EdgeDirection.Out).Items.Select(n => n.Key).ToList()),
+                Is.EqualTo(new[] { "host|uB#1" }));
+        }
+
+        [Test]
+        public async Task Pump_EdgeToPrunedConnector_AcrossSubBatches_IsDropped()
+        {
+            PublishGeneration();
+            var f = StoreWithAandB();
+            var store = new GraphStore();
+            using (await store.Lease.AcquireWriteAsync())
+            {
+                store.BulkLoad(f.Nodes, f.Edges);
+            }
+            // ids 1..100 are the first sub-batch (element A), id 101 is the second (element B)
+            _journal.RecordModified("host", Enumerable.Range(1, DeltaPump.ReadBatch + 1).Select(i => (long)i));
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                if (ids.Contains(1))
+                {
+                    sink.WriteNode(Elem(doc, "uA"), 1);
+                    sink.WriteNode(Conn(doc, "uA", 1), -1);
+                    sink.WriteEdge(Edge(GraphEdgeKinds.HasConnector, "host|uA", "host|uA#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+                    sink.WriteEdge(Edge(GraphEdgeKinds.ConnectsTo, "host|uA#1", "host|uB#2"), GraphNodeKinds.Connector, GraphNodeKinds.Connector);
+                }
+                else
+                {
+                    sink.WriteNode(Elem(doc, "uB"), 101);
+                    sink.WriteNode(Conn(doc, "uB", 1), -1);
+                    sink.WriteEdge(Edge(GraphEdgeKinds.HasConnector, "host|uB", "host|uB#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+                }
+            };
+
+            Assert.That(_pump.Pump(5000), Is.GreaterThan(0));
+
+            Assert.That(_source.ReadCalls, Is.EqualTo(2));
+            Assert.That(_pump.DroppedPrunedTargetEdges, Is.EqualTo(1));
+            await ApplyAsync(store, ReadDelta(1));
+            Assert.That(Has(store, "host|uB#2"), Is.False);
+        }
+
+        [Test]
+        public void Pump_DroppedPrunedTargetEdges_CountedOnSuccessOnly_AndAccumulate()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1, 2 });
+            _source.OnRead = (doc, ids, sink) => WriteElementsAandB(doc, sink);
+            var gen = _writer.CurrentGeneration();
+            var tmp = Path.Combine(_root, GraphBatchFormat.GenerationDirName(gen), GraphBatchFormat.DeltaFileName(1) + ".tmp");
+            Directory.CreateDirectory(tmp);
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(0));
+            Assert.That(_pump.LastError, Is.Not.Null);
+            Assert.That(_pump.DroppedPrunedTargetEdges, Is.EqualTo(0), "a failed pump counts nothing (kills: count in the read loop)");
+
+            Directory.Delete(tmp);
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+            Assert.That(_pump.DroppedPrunedTargetEdges, Is.EqualTo(1), "the retried batch counts once");
+
+            _journal.RecordModified("host", new long[] { 1, 2 });
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+            Assert.That(_pump.DroppedPrunedTargetEdges, Is.EqualTo(2), "the counter accumulates (kills: Exchange instead of Add)");
+        }
+
+        // ---- DeltaPump: KG.5b-fix audit gaps m1-m3 --------------------------------------------------
+
+        [Test]
+        public void Pump_DroppedForeignEdges_CountedOnSuccessOnly_AndAccumulate()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                var other = GraphKeys.NodeKey(doc, "other");
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.InModel, other, "host|u1"), GraphNodeKinds.Element, GraphNodeKinds.Element);
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.InModel, other, "host|u2"), GraphNodeKinds.Element, GraphNodeKinds.Element);
+                foreach (var id in ids) sink.WriteNode(FakeGraphSource.MakeNode(doc, id), id);
+            };
+            var gen = _writer.CurrentGeneration();
+            var tmp = Path.Combine(_root, GraphBatchFormat.GenerationDirName(gen), GraphBatchFormat.DeltaFileName(1) + ".tmp");
+            Directory.CreateDirectory(tmp);
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(0));
+            Assert.That(_pump.LastError, Is.Not.Null);
+            Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(0), "a failed write counts nothing (kills: count in the read loop)");
+
+            Directory.Delete(tmp);
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+            Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(2));
+
+            _journal.RecordModified("host", new long[] { 2 });
+            Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
+            Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(4), "the counter accumulates (kills: Exchange instead of Add)");
+        }
+
+        [Test]
+        public void Pump_Budget_IsMeasuredFromPumpEntry_NotFromClockZero()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", Enumerable.Range(1, DeltaPump.ReadBatch * 3).Select(i => (long)i));
+            long now = 10000; // a clock far from zero, +1 per call
+            var pump = new DeltaPump(_journal, _writer, () => _source, () => false, () => now++);
+
+            pump.Pump(25);
+
+            Assert.That(_source.ReadCalls, Is.EqualTo(3), "a few ms elapsed since entry, well inside 25 (kills: startMs = 0)");
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(0));
+        }
+
+        // ---- DeltaPump: the 50,000-record file cap (addendum 2) -------------------------------------
+
+        [Test]
+        public void Pump_60kUpserts_AreSplitAcrossConsecutiveFiles_InOrder()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            const int nodes = 60000;
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                for (var i = 0; i < nodes; i++)
+                {
+                    var uid = "l" + i;
+                    sink.WriteNode(new GraphNode { Key = GraphKeys.NodeKey(doc, uid), Kind = GraphNodeKinds.Level, Document = doc, Uid = uid, Name = uid }, -1);
+                }
+            };
+
+            var written = _pump.Pump(5000);
+
+            Assert.That(written, Is.EqualTo(nodes * 2), "an upsert and a replace-out-edges per node");
+            Assert.That(_writer.LastDeltaSeq, Is.EqualTo(3), "120,000 records at a cap of 50,000");
+            var sizes = new[] { ReadDelta(1), ReadDelta(2), ReadDelta(3) }.Select(d => d.Count).ToArray();
+            Assert.That(sizes, Is.EqualTo(new[] { GraphLimits.MaxDeltaRecords, GraphLimits.MaxDeltaRecords, 2 * nodes - 2 * GraphLimits.MaxDeltaRecords }));
+            var upserts = AllDeltaRecords(_writer, _root).Where(r => r.Op == GraphDeltaOps.UpsertNode).Select(r => r.Node!.Uid).ToList();
+            Assert.That(upserts, Is.EqualTo(Enumerable.Range(0, nodes).Select(i => "l" + i).ToList()), "the nodes keep their order across files");
+            Assert.That(ReadDelta(1).Select(r => r.Op).Distinct(), Is.EqualTo(new[] { GraphDeltaOps.UpsertNode, GraphDeltaOps.ReplaceOutEdges }), "each file keeps the op order");
+        }
+
+        [Test]
+        public async Task Pump_Split_KeepsElementGroupsWhole_CatchUpAppliesEveryFileInOrder()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            const int elements = 20000; // element (3 records) + one connector (2) = 5 records each, after a level (2): 100,002 records
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(new GraphNode { Key = GraphKeys.NodeKey(doc, "L1"), Kind = GraphNodeKinds.Level, Document = doc, Uid = "L1", Name = "L1" }, -1);
+                // the level shifts every cut by 2 records: a cut by size alone would fall between an element and its connector
+                for (var i = 0; i < elements; i++)
+                {
+                    var uid = "e" + i;
+                    sink.WriteNode(Elem(doc, uid), -1);
+                    sink.WriteNode(Conn(doc, uid, 1), -1);
+                }
+            };
+            var store = new GraphStore();
+            var loader = new GraphLoader(_root, store, null);
+            Assert.That((await loader.CatchUpAsync()).LoadedFullGeneration, Is.True);
+
+            Assert.That(_pump.Pump(5000), Is.EqualTo(elements * 5 + 2));
+
+            Assert.That(_writer.LastDeltaSeq, Is.EqualTo(3));
+            var fileOf = new Dictionary<string, long>(StringComparer.Ordinal);
+            for (long seq = 1; seq <= 3; seq++)
+            {
+                var recs = ReadDelta(seq);
+                Assert.That(recs.Count, Is.LessThanOrEqualTo(GraphLimits.MaxDeltaRecords));
+                var ranks = recs.Select(r => Array.IndexOf(new[] { GraphDeltaOps.UpsertNode, GraphDeltaOps.PruneChildren, GraphDeltaOps.ReplaceOutEdges }, r.Op)).ToList();
+                Assert.That(ranks, Is.Ordered, "each file keeps upserts, prunes, replace-out-edges");
+                foreach (var r in recs.Where(x => x.Op == GraphDeltaOps.UpsertNode)) fileOf[r.Node!.Key] = seq;
+                foreach (var p in recs.Where(x => x.Op == GraphDeltaOps.PruneChildren))
+                {
+                    Assert.That(fileOf[p.Key!], Is.EqualTo(seq), "the prune is in the file of its element");
+                    foreach (var k in p.Keep!) Assert.That(fileOf[k], Is.EqualTo(seq), "and so is every connector it keeps");
+                }
+            }
+
+            var result = await loader.CatchUpAsync();
+            Assert.That(result.Error, Is.Null);
+            Assert.That(result.AppliedDeltas, Is.EqualTo(3));
+            Assert.That(loader.LastAppliedSeq, Is.EqualTo(3));
+            Assert.That(Read(store, s => s.CountsByKind().NodesByKind[GraphNodeKinds.Connector]), Is.EqualTo(elements));
+        }
+
+        [Test]
+        public async Task Pump_Split_NeverSeparatesGroupsLinkedByAnEdge()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            const int pairs = 7000;
+            // a level (2 records), then pairs a_k (element + connector = 5 records) and b_k (element = 3) with a_k -> b_k:
+            // 6249 pairs end at 49,994 records, so a plain cut by size would fall between a_6249 and b_6249
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                sink.WriteNode(new GraphNode { Key = GraphKeys.NodeKey(doc, "L1"), Kind = GraphNodeKinds.Level, Document = doc, Uid = "L1", Name = "L1" }, -1);
+                for (var k = 0; k < pairs; k++)
+                {
+                    sink.WriteNode(Elem(doc, "a" + k), -1);
+                    sink.WriteNode(Conn(doc, "a" + k, 1), -1);
+                    sink.WriteNode(Elem(doc, "b" + k), -1);
+                    sink.WriteEdge(Edge(GraphEdgeKinds.HostedOn, GraphKeys.NodeKey(doc, "a" + k), GraphKeys.NodeKey(doc, "b" + k)), GraphNodeKinds.Element, GraphNodeKinds.Element);
+                }
+            };
+
+            Assert.That(_pump.Pump(5000), Is.EqualTo(2 + pairs * 8));
+
+            Assert.That(_writer.LastDeltaSeq, Is.EqualTo(2));
+            var fileOf = new Dictionary<string, long>(StringComparer.Ordinal);
+            for (long seq = 1; seq <= 2; seq++)
+            {
+                foreach (var r in ReadDelta(seq).Where(x => x.Op == GraphDeltaOps.UpsertNode)) fileOf[r.Node!.Key] = seq;
+            }
+            for (var k = 0; k < pairs; k++)
+            {
+                Assert.That(fileOf["host|b" + k], Is.EqualTo(fileOf["host|a" + k]), "pair " + k + " was split across files");
+            }
+            Assert.That(fileOf["host|a" + (pairs - 1)], Is.EqualTo(2L));
+            Assert.That(ReadDelta(1).Count, Is.LessThanOrEqualTo(GraphLimits.MaxDeltaRecords));
+
+            var store = new GraphStore();
+            await ApplyAsync(store, ReadDelta(1)); // the store refuses an edge toward a node that does not exist yet
+            await ApplyAsync(store, ReadDelta(2));
+            Assert.That(Read(store, s => s.CountsByKind().EdgesByKind[GraphEdgeKinds.HostedOn]), Is.EqualTo(pairs));
         }
 
         [Test]
