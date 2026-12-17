@@ -169,3 +169,13 @@ Binding. Amends rules 6, 8, 10, 11 and §11.1.
 9. **m6:** cache `ConnectorsOf` results per element within one call. No other perf change.
 10. **n1:** fix the BatchWriter.cs:23 comment: link instances pass their real ElementId.
 Files: GraphExtractor.cs, GraphExtractionMath.cs, GraphExtractionMathTests.cs, BatchWriter.cs (comment only).
+
+## 13. Orchestrator addendum 3 (2026-12-17): KG.6b audit FAIL, scope of KG.6b-fix
+Binding. Amends §5B's rollback rule and live row L4.
+1. **F1:** add `GraphChangeKind.RolledBack`. `TransactionRolledBack` and `TransactionGroupRolledBack` map to it. `Record` handles it like Undone/Redone: all three id sets go through RecordAdded, a re-read. Tests:
+   - Committed{deleted 7} + RolledBack{deleted-set or added 7} drains as an upsert with no delete-node;
+   - Committed{added 100} + RolledBack gives no write when the source reports 100 missing.
+2. **F5:** add the Revit-free `public static GraphChangeKind? KindFromOperationName(string name)` in GraphChangeRelay.cs. It maps `TransactionCommitted`, `TransactionUndone`, `TransactionRedone`, `TransactionRolledBack` and `TransactionGroupRolledBack`; anything else is null. The adapter calls it with `e.Operation.ToString()`. Add a table test. This also removes the adapter's `UndoOperation.Transaction*` case labels.
+3. **F2:** add `public bool IsTracked(string documentKey)` on the relay (never throws). The adapter computes the key, then returns before copying ids when the key is untracked.
+4. **F3:** add `public long SwallowedFaults` (Interlocked) on the relay, incremented by the composite and the slot whenever they swallow. Status wiring is deferred to KG.4's GraphOps carry list.
+Files: GraphChangeRelay.cs, GraphAppEventSink.cs, GraphChangeRelayTests.cs.
