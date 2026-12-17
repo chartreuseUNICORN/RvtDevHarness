@@ -77,6 +77,7 @@ namespace RvtDevHarness.Graph
             if (string.IsNullOrEmpty(path)) throw new ArgumentException("path must not be empty", nameof(path));
             if (nodes is null) throw new ArgumentNullException(nameof(nodes));
             if (edges is null) throw new ArgumentNullException(nameof(edges));
+            if (lastDeltaSeq != 0) throw new GraphFormatException("snapshot lastDeltaSeq must be 0");
             if (nodes.Count > MaxNodes) throw new GraphFormatException("too many nodes for a snapshot");
             if (edges.Count > MaxEdges) throw new GraphFormatException("too many edges for a snapshot");
 

@@ -430,7 +430,11 @@ namespace RvtDevHarness.Tests.Unit
             // Production always writes 0; a snapshot that claims it covers deltas is not trusted.
             foreach (var seq in new long[] { 1, 3, 99999999, -1, 100000000 })
             {
-                GraphSnapshot.Write(_path, 5, seq, Created, SampleNodes(), SampleEdges());
+                // Write refuses a non-zero value, so the claim is patched into the file (offset 16: after magic, version, generation).
+                GraphSnapshot.Write(_path, 5, 0, Created, SampleNodes(), SampleEdges());
+                var forged = File.ReadAllBytes(_path);
+                BitConverter.GetBytes(seq).CopyTo(forged, 16);
+                File.WriteAllBytes(_path, forged);
                 var data = GraphSnapshot.TryRead(_path, 5, Created, out var reason);
                 Assert.That(data, Is.Null, "seq " + seq);
                 Assert.That(reason, Does.Contain("lastDeltaSeq"), "seq " + seq);
@@ -438,6 +442,18 @@ namespace RvtDevHarness.Tests.Unit
 
             GraphSnapshot.Write(_path, 5, 0, Created, SampleNodes(), SampleEdges());
             Assert.That(GraphSnapshot.TryRead(_path, 5, Created, out _), Is.Not.Null);
+        }
+
+        [Test]
+        public void Write_NonZeroLastDeltaSeq_Throws_AndWritesNothing()
+        {
+            foreach (var seq in new long[] { 1, -1, long.MaxValue })
+            {
+                var ex = Assert.Throws<GraphFormatException>(() => GraphSnapshot.Write(_path, 5, seq, Created, SampleNodes(), SampleEdges()));
+                Assert.That(ex!.Message, Does.Contain("snapshot lastDeltaSeq must be 0"), "seq " + seq);
+                Assert.That(File.Exists(_path), Is.False, "seq " + seq);
+                Assert.That(File.Exists(_path + ".tmp"), Is.False, "seq " + seq);
+            }
         }
 
         [Test]

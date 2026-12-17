@@ -118,6 +118,14 @@ namespace RvtDevHarness.Tests.Unit
         private GraphLoader NewLoader(GraphStore store, bool snapshot = false) =>
             new GraphLoader(_root, store, snapshot ? _snap : null);
 
+        // magic(4) + version(4) + generation(8) precede lastDeltaSeq.
+        private static void ForgeLastDeltaSeq(string snapshotPath, long seq)
+        {
+            var bytes = File.ReadAllBytes(snapshotPath);
+            BitConverter.GetBytes(seq).CopyTo(bytes, 16);
+            File.WriteAllBytes(snapshotPath, bytes);
+        }
+
         private string GenDir(long gen) => Path.Combine(_root, "gen-" + gen);
 
         private static T Read<T>(GraphStore s, Func<GraphStore, T> f)
@@ -555,6 +563,69 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(r2.Error, Is.Null);
         }
 
+        // KG.2b round 2, R2-1: a prune deletes the manifest first and leaves the directory for a moment. A missing
+        // data file in that state is a prune in progress, not damage, and must not be remembered as a refusal.
+        [Test]
+        public async Task PrunedMidRead_ManifestGoneDirectoryKept_ReportsPruned_NotRemembered()
+        {
+            var w = new BatchWriter(_root);
+            Publish(w, 1);
+            var store = new GraphStore();
+            var loader = NewLoader(store);
+            var attempt = 0;
+            loader.BeforeDataRead = g =>
+            {
+                attempt++;
+                // The retry's probe needs the manifest, so the first attempt only loses a data file;
+                // the second attempt then loses the manifest as well, with the directory still there.
+                if (attempt == 1)
+                {
+                    File.Delete(Path.Combine(GenDir(g), GraphBatchFormat.NodeFileName(GraphNodeKinds.Element)));
+                }
+                else
+                {
+                    File.Delete(ManifestPath(g));
+                }
+            };
+
+            var r = await loader.CatchUpAsync();
+
+            Assert.That(attempt, Is.EqualTo(2));
+            Assert.That(Directory.Exists(GenDir(1)), Is.True);
+            Assert.That(r.Error, Does.Contain("pruned"));
+            Assert.That(r.Error, Does.Not.Contain("missing file"));
+            Assert.That(r.LoadedFullGeneration, Is.False);
+
+            // not remembered: a fresh valid generation loads
+            loader.BeforeDataRead = null;
+            Publish(w, 2, "F");
+            var r2 = await loader.CatchUpAsync();
+            Assert.That(r2.Error, Is.Null);
+            Assert.That(r2.Generation, Is.EqualTo(2));
+            Assert.That(r2.LoadedFullGeneration, Is.True);
+            Assert.That(Has(store, "F1"), Is.True);
+        }
+
+        // R2-2: a refused delta suppresses MoreDeltasPending, so a pump never spins on a refusal.
+        [Test]
+        public async Task DeltaBudget_RefusedDelta_NoMoreDeltasPending()
+        {
+            var w = new BatchWriter(_root);
+            Publish(w, 1);
+            Delta(w, Up("N1"));
+            Delta(w, GraphDeltaRecord.ReplaceOutEdges("d1|nope", new List<GraphEdge>()));
+            Delta(w, Up("N3"));
+            var store = new GraphStore();
+            var loader = NewLoader(store);
+            loader.DeltaRecordBudget = 1; // files 1 and 2 are read, and file 3 exists: pending before the refusal
+
+            var r = await loader.CatchUpAsync();
+
+            Assert.That(r.Error, Does.Contain("delta 2 refused"));
+            Assert.That(r.AppliedDeltas, Is.EqualTo(1));
+            Assert.That(r.MoreDeltasPending, Is.False);
+        }
+
         [Test]
         public async Task OverLongLine_Refused_NoOom()
         {
@@ -820,7 +891,8 @@ namespace RvtDevHarness.Tests.Unit
             Publish(w, 1);
             var b = Build();
             b.Nodes.First(n => n.Key == Key("E1")).Name = "snap";
-            GraphSnapshot.Write(_snap, 1, 1, ReadManifest(1).CreatedUtc, b.Nodes, b.EdgeList);
+            GraphSnapshot.Write(_snap, 1, 0, ReadManifest(1).CreatedUtc, b.Nodes, b.EdgeList);
+            ForgeLastDeltaSeq(_snap, 1); // Write refuses a non-zero value, so the claim is patched into the file
             Delta(w, Up("E1", "delta"));
             Delta(w, Up("Y", "why"));
 
