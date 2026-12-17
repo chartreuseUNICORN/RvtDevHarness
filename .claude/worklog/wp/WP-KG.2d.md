@@ -171,3 +171,8 @@ When the store refuses a delta, the graph does **not** recover at the next pump.
 2d-b also caps each delta file at `GraphLimits.MaxDeltaRecords = 50_000` records (define it in GraphBatchFormat in 2d-b; it is Core-side).
 - When a pump's records would exceed the cap, DeltaPump splits them across consecutive `WriteDelta` calls, in order. One element's records (its upsert, its connectors, its prune-children and its replace-out-edges) are never split across files.
 - Test: 60k upserts produce 2 files, and catch-up applies both in order.
+
+## Orchestrator addendum 3 (2026-12-17): KG.5b-fix audit m1-m3, in 2d-b's DeltaPumpTests.cs
+- m1+m2: a source with 2 foreign-From edges and the `.tmp` writer obstacle. Pump → `DroppedForeignEdges == 0`. Remove the obstacle and pump → 2. Record a second change and pump → 4. It must kill both "count in the read loop" and "Exchange instead of Add".
+- m3: clock seam starting at 10,000, +1 per call; 300 upserts; budget 25. All 3 sub-batches are read. It must kill `startMs = 0`.
+- Apply the same counting rules to the new `DroppedPrunedTargetEdges`.
