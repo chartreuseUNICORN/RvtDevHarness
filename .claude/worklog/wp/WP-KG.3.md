@@ -208,3 +208,19 @@ The store's `Trace` follows out-edges only. From an element, it reaches connecto
 - KG.3c also closes the KG.2d-a audit leftovers in GraphStore.cs/GraphStoreTests.cs:
   - F1: add two refusal cases to `Prune_UnderDelta_SimulationMirrors`: `[UpsertNode(E1#3), PruneChildren(E1, []), ReplaceOutEdges(E1#3, [])]`, and a stored `E1#2#9` with `[PruneChildren(E1, [E1#2#9]), ReplaceOutEdges(E1#2#9, [])]`. Each gives `unknown-key` with the Snapshot unchanged.
   - F2: pass 2 reuses pass 1's validated keep set per record index.
+
+## 13. Orchestrator addendum 3 (2026-12-17): KG.3a audit FAIL, decisions for KG.3a-fix
+This addendum amends §5.3, §5.5 rule 4 and §11.3.
+1. **F1:** `overlaps` gets `.Cost(20000)`. At the 210,000 field limit that admits at most about 10 overlap calls per request. Re-run `CostCalibration_MeasuresRealOps`. The defaults stay unless G3-G7's max changes; if it does, re-derive with the §5.5 rule (2× max, rounded up) and report.
+2. **F2: per-request row budget** (the binding work bound; the 16 KB refusal is only an output bound).
+   - Add `GraphQueryOptions.MaxRowsPerRequest = 5000`.
+   - Mechanism:
+     - A request-scoped counter, created per request: an HC request-scoped service or `IRequestContext.ContextData` key, whichever RS-26/HC 16.8 supports. Verify it and prove it with a test; no static state.
+     - Every resolver that returns a page or a list charges `items.Count` before returning: nodes, neighbours, level members, connectedElements, overlaps, documents, links, and any other list field.
+     - Past the budget, it throws `Error("too-many-rows", "request would return more than 5000 rows; lower limit or narrow the selection")`.
+   - Test: the auditor's two-level 500×500 shape (2 aliases) is refused with `too-many-rows`, allocates under 100 MB, and finishes under 1 s on the hub fixture. Use a smaller hub sized to exceed 5,000 rows.
+   - A second test: one page of 500 passes.
+3. **F3:** `nodes` gets `.Cost(1000)`.
+4. **F4:** add a test using an `IGraphReader` decorator whose `Nodes` waits on its own `ct`, with a 300 ms timeout; the request must return in under 5 s. It must kill the mutant where store calls get `CancellationToken.None`.
+5. **F5:** pin both HC defaults with tests: 2,049 fields gives HC0014, and a deep `__schema{types{fields{type{fields…` gives HC0086.
+6. The calibration table and constants doc comments are updated with the new weights.
