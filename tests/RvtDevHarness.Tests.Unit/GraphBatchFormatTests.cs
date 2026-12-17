@@ -713,5 +713,83 @@ namespace RvtDevHarness.Tests.Unit
             var any = new List<GraphEdge>(GraphBatchReader.ReadEdges(new StringReader(line)));
             Assert.That(any.Count, Is.EqualTo(1));
         }
+
+        // 20 (audit F1): a transform of 17 numbers is refused on encode and on decode
+        [Test]
+        public void Transform_SeventeenNumbers_Refused()
+        {
+            var long17 = MakeNode("link-instance");
+            long17.Transform = new double[17];
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.EncodeNode(long17));
+
+            var t17 = "[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1,0]";
+            Assert.Throws<GraphFormatException>(
+                () => GraphBatchFormat.DecodeNode(NodeJson(",\"transform\":" + t17, "d1|u1", "u1", "link-instance")));
+        }
+
+        // 21 (audit F2): a non-finite transform entry is refused on decode
+        [Test]
+        public void Transform_NonFiniteOnDecode_Refused()
+        {
+            var bad = "[1,0,0,1e999,0,1,0,0,0,0,1,0,0,0,0,1]";
+            Assert.Throws<GraphFormatException>(
+                () => GraphBatchFormat.DecodeNode(NodeJson(",\"transform\":" + bad, "d1|u1", "u1", "link-instance")));
+        }
+
+        // 22 (audit F3): props are written in ordinal key order ("B" sorts before "a")
+        [Test]
+        public void Props_OrdinalKeyOrder()
+        {
+            var node = MakeNode("element");
+            node.Props["a"] = 1L;
+            node.Props["B"] = 2L;
+            var line = GraphBatchFormat.EncodeNode(node);
+            var iB = line.IndexOf("\"B\":", StringComparison.Ordinal);
+            var ia = line.IndexOf("\"a\":", StringComparison.Ordinal);
+            Assert.That(iB, Is.GreaterThanOrEqualTo(0));
+            Assert.That(ia, Is.GreaterThanOrEqualTo(0));
+            Assert.That(iB, Is.LessThan(ia));
+        }
+
+        // 23 (audit F4): the exact manifest line; count keys inserted out of ordinal order
+        [Test]
+        public void Manifest_Encode_ExactLine()
+        {
+            var created = GraphManifest.FormatCreatedUtc(new DateTime(2026, 12, 17, 1, 2, 3, DateTimeKind.Utc));
+            var m = new GraphManifest { Generation = 5, CreatedUtc = created };
+            m.Documents.Add(new GraphDocumentInfo("d1", "Main \"model\"", false));
+            m.Documents.Add(new GraphDocumentInfo("d2", "Link", true));
+            m.NodeCounts["level"] = 3;
+            m.NodeCounts["element"] = 1234;
+            m.EdgeCounts[GraphBatchFormat.EdgeFileName("on-level", "element", "level")] = 7;
+            m.EdgeCounts[GraphBatchFormat.EdgeFileName("in-model", "element", "document")] = 99;
+
+            Assert.That(GraphBatchFormat.EncodeManifest(m), Is.EqualTo(
+                "{\"formatVersion\":1,\"generation\":5,\"createdUtc\":\"2026-12-17T01:02:03Z\","
+                + "\"documents\":[{\"key\":\"d1\",\"title\":\"Main \\\"model\\\"\",\"isLink\":false},"
+                + "{\"key\":\"d2\",\"title\":\"Link\",\"isLink\":true}],"
+                + "\"nodeCounts\":{\"element\":1234,\"level\":3},"
+                + "\"edgeCounts\":{\"edges.in-model.element.document.ndjson\":99,"
+                + "\"edges.on-level.element.level.ndjson\":7}}"));
+        }
+
+        // 24 (audit F5): a float prop round-trips as a double
+        [Test]
+        public void Props_Float_ComesBackAsDouble()
+        {
+            var node = MakeNode("element");
+            node.Props["f"] = 1.5f;
+            var back = GraphBatchFormat.DecodeNode(GraphBatchFormat.EncodeNode(node));
+            Assert.That(back.Props["f"], Is.TypeOf<double>());
+            Assert.That(back.Props["f"], Is.EqualTo(1.5));
+        }
+
+        // 25 (audit F7): a document containing '|' is refused on decode even when key == document|uid
+        [Test]
+        public void Decode_DocumentWithSeparator_Refused()
+        {
+            var line = "{\"key\":\"a|b|c\",\"kind\":\"element\",\"document\":\"a|b\",\"uid\":\"c\",\"name\":\"n\"}";
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeNode(line));
+        }
     }
 }
