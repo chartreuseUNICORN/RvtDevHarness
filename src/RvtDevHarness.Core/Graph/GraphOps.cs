@@ -150,6 +150,9 @@ namespace RvtDevHarness.Core.Graph
 
         public DeltaJournal Journal { get; }
 
+        /// <summary>Test seam: called on the build thread after the last chunk and before the final stop check and Complete.</summary>
+        internal Action? BeforeComplete { get; set; }
+
         /// <summary>Null until the first build got as far as opening its writer.</summary>
         public DeltaPump? Pump
         {
@@ -222,23 +225,20 @@ namespace RvtDevHarness.Core.Graph
             }
 
             FileStream lockStream;
+            var lockPath = Path.Combine(writer.Root, LockFileName);
             try
             {
                 lockStream = new FileStream(
-                    Path.Combine(writer.Root, LockFileName),
+                    lockPath,
                     FileMode.OpenOrCreate,
                     FileAccess.ReadWrite,
                     FileShare.None,
                     1,
                     FileOptions.DeleteOnClose);
             }
-            catch (UnauthorizedAccessException ex)
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                return Fail(ex.Message);
-            }
-            catch (IOException)
-            {
-                return AlreadyBuilding("another core instance holds the build lock");
+                return ClassifyLockOpenFailure(ex, ex is UnauthorizedAccessException && LockEntryPresent(writer.Root));
             }
 
             GenerationWriter gen;
@@ -320,6 +320,15 @@ namespace RvtDevHarness.Core.Graph
             try
             {
                 outcome = Extract(source, gen, out docs, out message);
+                if (outcome == Outcome.Done)
+                {
+                    var beforeComplete = BeforeComplete;
+                    if (beforeComplete != null) beforeComplete();
+
+                    // Shutdown may have run (and its join may have timed out) since the last flag check: a stopped
+                    // core publishes nothing, so this is a cancel and the generation is aborted below.
+                    if (_stopped) outcome = Outcome.Cancelled;
+                }
                 if (outcome == Outcome.Done)
                 {
                     try
@@ -434,7 +443,6 @@ namespace RvtDevHarness.Core.Graph
             docs = documents;
             _tracked = KeysOf(documents);
 
-            var sink = new UidTrackingSink(gen, Journal);
             var chunk = 0;
             var stalls = 0;
             while (true)
@@ -449,19 +457,25 @@ namespace RvtDevHarness.Core.Graph
 
                 sent = Send(
                     "graph-build-" + generation + "-" + chunk.ToString(CultureInfo.InvariantCulture),
-                    ticket => app =>
+                    ticket =>
                     {
-                        try
+                        // One sink per dispatch, bound to ITS ticket: an item that outlives its timeout (or the
+                        // core) must not record uids into a journal that has been reset since.
+                        var sink = new UidTrackingSink(gen, Journal, () => ticket.Abandoned || _stopped);
+                        return app =>
                         {
-                            if (ticket.Abandoned || _stopped) return NoOpReply();
-                            source.Attach(app);
-                            var n = source.ExtractChunk(cursor, sink, _options.ChunkBudgetMs);
-                            return OkReply(n.ToString(CultureInfo.InvariantCulture));
-                        }
-                        catch (Exception ex)
-                        {
-                            return WorkError(ex);
-                        }
+                            try
+                            {
+                                if (ticket.Abandoned || _stopped) return NoOpReply();
+                                source.Attach(app);
+                                var n = source.ExtractChunk(cursor, sink, _options.ChunkBudgetMs);
+                                return OkReply(n.ToString(CultureInfo.InvariantCulture));
+                            }
+                            catch (Exception ex)
+                            {
+                                return WorkError(ex);
+                            }
+                        };
                     },
                     out reply,
                     out message);
@@ -564,6 +578,39 @@ namespace RvtDevHarness.Core.Graph
             catch (Exception) { }
         }
 
+        /// <summary>
+        /// Maps a failure to open the build lock file. Only a sharing or lock violation (Win32 32 or 33), or an
+        /// access-denied on a lock entry that exists (a delete-pending file whose last holder is closing), means
+        /// another core instance owns the build. Anything else (missing directory, full disk, a real permission
+        /// problem) is a store problem and must not be reported as a build in progress.
+        /// </summary>
+        internal static PipeResponse ClassifyLockOpenFailure(Exception ex, bool lockEntryPresent)
+        {
+            var io = ex as IOException;
+            if (io != null)
+            {
+                var win32 = io.HResult & 0xFFFF;
+                if (win32 == 32 || win32 == 33) return AlreadyBuilding("another core instance holds the build lock");
+            }
+            else if (ex is UnauthorizedAccessException && lockEntryPresent)
+            {
+                return AlreadyBuilding("another core instance holds the build lock");
+            }
+            return Fail("graph store unavailable: " + ex.Message);
+        }
+
+        /// <summary>True when the root lists the lock file. A delete-pending file answers File.Exists false, so the directory listing is asked too.</summary>
+        private static bool LockEntryPresent(string root)
+        {
+            try
+            {
+                if (File.Exists(Path.Combine(root, LockFileName))) return true;
+                foreach (var entry in Directory.EnumerateFileSystemEntries(root, LockFileName)) return entry != null;
+            }
+            catch (Exception) { }
+            return false;
+        }
+
         private static void ReleaseLock(FileStream lockStream)
         {
             try { lockStream.Dispose(); } catch (Exception) { }
@@ -616,6 +663,7 @@ namespace RvtDevHarness.Core.Graph
 
                 var pump = _pump;
                 var pumpError = pump == null ? null : pump.LastError;
+                var droppedForeignEdges = pump == null ? 0L : pump.DroppedForeignEdges;
 
                 var documentList = new List<object?>();
                 foreach (var doc in documents)
@@ -652,6 +700,7 @@ namespace RvtDevHarness.Core.Graph
                         ["deltaFailing"] = pumpError != null,
                         ["journalOff"] = !Journal.Enabled,
                     },
+                    ["droppedForeignEdges"] = droppedForeignEdges,
                     ["elapsedMs"] = elapsed,
                 };
                 return Result(op, data);
@@ -768,17 +817,21 @@ namespace RvtDevHarness.Core.Graph
         {
             private readonly GenerationWriter _inner;
             private readonly DeltaJournal _journal;
+            private readonly Func<bool> _isStale;
 
-            public UidTrackingSink(GenerationWriter inner, DeltaJournal journal)
+            public UidTrackingSink(GenerationWriter inner, DeltaJournal journal, Func<bool> isStale)
             {
                 _inner = inner;
                 _journal = journal;
+                _isStale = isStale;
             }
 
             public void WriteNode(GraphNode node, long rawId)
             {
                 _inner.WriteNode(node, rawId);
-                if (rawId >= 0) _journal.SetUid(node.Document, rawId, node.Uid);
+                // Re-checked AFTER the write: an abandoned or stopped item may have passed the writer's own
+                // closed check just before the loop aborted the generation and reset the journal.
+                if (rawId >= 0 && !_isStale()) _journal.SetUid(node.Document, rawId, node.Uid);
             }
 
             public void WriteEdge(GraphEdge edge, string fromKind, string toKind)

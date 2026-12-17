@@ -40,6 +40,9 @@ namespace RvtDevHarness.Core
         // with Interlocked.Exchange so a second Stop does nothing.
         private GraphOps? _graph;
 
+        /// <summary>Test seam: the graph ops created by <see cref="Start"/>; null before it and after <see cref="Stop"/>.</summary>
+        internal GraphOps? Graph => _graph;
+
         /// <summary>The sink subscribed in <see cref="Start"/> via
         /// <see cref="IHarnessKernel.SubscribeAppEvents"/>; a no-op until a Phase 3 feature supplies a real
         /// one. It runs on the Revit UI thread inside a kernel bracket, so it must never call the kernel's
@@ -80,8 +83,8 @@ namespace RvtDevHarness.Core
 
         /// <summary>
         /// Disposes the app-event registration (the kernel also revokes it after this returns, so a core
-        /// that forgets cannot pin its load context), drops the router and the kernel reference. Returns
-        /// immediately: no blocking, no UI.
+        /// that forgets cannot pin its load context), drops the router and the kernel reference. No UI work;
+        /// it blocks up to ~0.9 s joining the graph build thread.
         /// </summary>
         public void Stop()
         {
@@ -89,7 +92,7 @@ namespace RvtDevHarness.Core
             var events = Interlocked.Exchange(ref _appEvents, null);
             try { events?.Dispose(); } catch (Exception) { }
             var graph = Interlocked.Exchange(ref _graph, null);
-            try { graph?.Shutdown(1000); } catch (Exception) { }
+            try { graph?.Shutdown(900); } catch (Exception) { }
             _router = null;
             _kernel = null;
 

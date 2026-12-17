@@ -366,6 +366,68 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(File.Exists(Path.Combine(GenPath(2), GraphBatchFormat.ManifestFileName)), Is.True);
         }
 
+        [Test]
+        public void Build_ForeignShareReadHolder_AlreadyBuilding()
+        {
+            Directory.CreateDirectory(_root);
+            var lockPath = Path.Combine(_root, "build.lock");
+            var rig = NewRig();
+            using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+            {
+                var error = Error(rig.Ops.Build("core.graph.build"));
+
+                Assert.That(error.Code, Is.EqualTo(ErrorCodes.Busy));
+                Assert.That(error.Message, Is.EqualTo("already-building: another core instance holds the build lock"));
+                Assert.That(GenDirs(), Is.Empty, "the refused build created no generation");
+                Assert.That(rig.Journal.Enabled, Is.False);
+            }
+
+            // The foreign holder is gone and left the file behind: an unheld leftover is reacquired.
+            Assert.That(DataOf(rig.Ops.Build("core.graph.build"))["state"], Is.EqualTo("started"));
+            WaitForState(rig.Ops, "idle");
+        }
+
+        [TestCase(32)]
+        [TestCase(33)]
+        public void ClassifyLockOpenFailure_SharingOrLockViolation_IsAlreadyBuilding(int win32)
+        {
+            var io = new IOException("held", unchecked((int)(0x80070000u | (uint)win32)));
+
+            var error = Error(GraphOps.ClassifyLockOpenFailure(io, false));
+
+            Assert.That(error.Code, Is.EqualTo(ErrorCodes.Busy));
+            Assert.That(error.Message, Is.EqualTo("already-building: another core instance holds the build lock"));
+        }
+
+        [Test]
+        public void ClassifyLockOpenFailure_UnauthorizedOnExistingLockEntry_IsAlreadyBuilding()
+        {
+            var denied = new UnauthorizedAccessException("Access to the path is denied.");
+
+            var present = Error(GraphOps.ClassifyLockOpenFailure(denied, true));
+            var absent = Error(GraphOps.ClassifyLockOpenFailure(denied, false));
+
+            Assert.That(present.Code, Is.EqualTo(ErrorCodes.Busy), "delete-pending: the other holder is closing");
+            Assert.That(present.Message, Does.StartWith("already-building"));
+            Assert.That(absent.Code, Is.EqualTo(ErrorCodes.Exception), "a genuine permission problem is not a held lock");
+            Assert.That(absent.Message, Is.EqualTo("graph store unavailable: Access to the path is denied."));
+        }
+
+        [Test]
+        public void ClassifyLockOpenFailure_OtherIoErrors_AreGraphStoreUnavailable()
+        {
+            var missing = Error(GraphOps.ClassifyLockOpenFailure(new DirectoryNotFoundException("Could not find a part of the path 'x'."), false));
+            var full = Error(GraphOps.ClassifyLockOpenFailure(new IOException("There is not enough space on the disk.", unchecked((int)0x80070070)), false));
+            var plain = Error(GraphOps.ClassifyLockOpenFailure(new IOException("plain"), true));
+
+            Assert.That(missing.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(missing.Message, Is.EqualTo("graph store unavailable: Could not find a part of the path 'x'."));
+            Assert.That(full.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(full.Message, Does.StartWith("graph store unavailable: "));
+            Assert.That(plain.Code, Is.EqualTo(ErrorCodes.Exception));
+            Assert.That(plain.Message, Is.EqualTo("graph store unavailable: plain"));
+        }
+
         // ---- dispatch handling --------------------------------------------------------------------------
 
         [Test]
@@ -566,6 +628,129 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(rig.Dispatcher.Calls, Is.Zero);
         }
 
+        [Test]
+        public void Shutdown_JoinsTheBuildThread_StateIsFinalWhenItReturns()
+        {
+            var rig = NewRig();
+            var parked = new ManualResetEventSlim(false);
+            var shutdownStarted = new ManualResetEventSlim(false);
+            var unblock = new ManualResetEventSlim(false);
+            // Call 1 is step 0; on call 2 the LOOP thread parks outside the work item (a transport waiting on the UI).
+            rig.Dispatcher.Script = k =>
+            {
+                if (k == 2)
+                {
+                    parked.Set();
+                    unblock.Wait(10000);
+                }
+                return null;
+            };
+            var helper = new Thread(() =>
+            {
+                shutdownStarted.Wait(5000);
+                Thread.Sleep(200);
+                unblock.Set();
+            }) { IsBackground = true };
+            helper.Start();
+            try
+            {
+                rig.Ops.Build("core.graph.build");
+                Assert.That(parked.Wait(5000), Is.True);
+                Assert.That(StateOf(rig.Ops), Is.EqualTo("building"));
+
+                var sw = Stopwatch.StartNew();
+                shutdownStarted.Set();
+                rig.Ops.Shutdown(3000);
+                sw.Stop();
+
+                Assert.That(StateOf(rig.Ops), Is.EqualTo("cancelled"), "Shutdown returned only after the loop ended");
+                Assert.That(sw.ElapsedMilliseconds, Is.GreaterThanOrEqualTo(150).And.LessThan(2900), "it waited for the release, not for the whole join budget");
+                Assert.That(GenDirs(), Is.Empty);
+                Assert.That(rig.Source.ExtractCalls, Is.Zero, "the late item ran as a no-op");
+            }
+            finally
+            {
+                unblock.Set();
+                helper.Join(2000);
+            }
+        }
+
+        [Test]
+        public void Shutdown_LateUiItem_IsANoOp_EvenThoughItWasNeverAbandoned()
+        {
+            var rig = NewRig();
+            var parked = new ManualResetEventSlim(false);
+            rig.Dispatcher.Script = k =>
+            {
+                if (k != 2) return null;
+                parked.Set();
+                _release.Wait(10000);
+                return new ErrorResponse { Code = ErrorCodes.Timeout, Message = "scripted late timeout" };
+            };
+            rig.Ops.Build("core.graph.build");
+            Assert.That(parked.Wait(5000), Is.True);
+            var attachesBefore = rig.Source.AttachCount;
+
+            rig.Ops.Shutdown(300);
+            // The kernel finally gets to run the item while its ticket is NOT abandoned (the transport has not
+            // answered yet): only the stopped flag keeps it off the source.
+            var late = rig.Dispatcher.Work(1)(new object());
+
+            Assert.That(late, Is.InstanceOf<CoreResultResponse>());
+            Assert.That(rig.Source.ExtractCalls, Is.Zero, "a late item after Shutdown must not extract");
+            Assert.That(rig.Source.AttachCount, Is.EqualTo(attachesBefore));
+
+            _release.Set();
+            WaitFor(() => { var s = StateOf(rig.Ops); return s == "cancelled" || s == "failed"; }, "the old loop to end");
+        }
+
+        [Test]
+        public void Shutdown_ItemInFlight_DoesNotRecordUids()
+        {
+            var rig = NewRig();
+            var entered = new ManualResetEventSlim(false);
+            bool? tracked = null;
+            var calls = 0;
+            rig.Source.OnExtractChunk = (cursor, sink, budget) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    entered.Set();
+                    _release.Wait(10000);
+                    // The generation is still open (the loop waits for this item), but the core is stopping.
+                    sink.WriteNode(FakeGraphSource.MakeNode("host", 7), 7);
+                    string uid;
+                    tracked = rig.Journal.TryGetUid("host", 7, out uid);
+                    cursor.AdvancePhase();
+                    return 1;
+                }
+                return WritingChunk(cursor, sink, budget);
+            };
+            rig.Ops.Build("core.graph.build");
+            Assert.That(entered.Wait(5000), Is.True);
+
+            rig.Ops.Shutdown(100);
+            _release.Set();
+            WaitFor(() => { var s = StateOf(rig.Ops); return s == "cancelled" || s == "failed"; }, "the old loop to end");
+
+            Assert.That(tracked, Is.EqualTo(false), "no uid is recorded once the core is stopping");
+        }
+
+        [Test]
+        public void Shutdown_JustBeforeComplete_CancelsInsteadOfPublishing()
+        {
+            var rig = NewRig();
+            rig.Ops.BeforeComplete = () => rig.Ops.Shutdown(0);
+
+            rig.Ops.Build("core.graph.build");
+            WaitFor(() => !rig.Ops.IsBuilding, "the build to end");
+
+            Assert.That(StateOf(rig.Ops), Is.EqualTo("cancelled"));
+            Assert.That(GenDirs(), Is.Empty, "nothing was published after Shutdown");
+            Assert.That(rig.Journal.Enabled, Is.False);
+            Assert.That(File.Exists(Path.Combine(_root, "build.lock")), Is.False);
+        }
+
         // ---- status -------------------------------------------------------------------------------------
 
         [Test]
@@ -575,7 +760,7 @@ namespace RvtDevHarness.Tests.Unit
 
             var idle = DataOf(rig.Ops.Status("core.graph.status"));
 
-            var keys = new[] { "state", "generation", "documents", "counts", "lastDeltaSeq", "lastError", "pendingDeltaIds", "needsRebuild", "stale", "elapsedMs" };
+            var keys = new[] { "state", "generation", "documents", "counts", "lastDeltaSeq", "lastError", "pendingDeltaIds", "needsRebuild", "stale", "droppedForeignEdges", "elapsedMs" };
             Assert.That(idle.Keys, Is.EqualTo(keys), "key set and order");
             Assert.That(idle["state"], Is.EqualTo("idle"));
             Assert.That(idle["generation"], Is.EqualTo(-1L));
@@ -593,6 +778,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(idleStale["needsRebuild"], Is.EqualTo(false));
             Assert.That(idleStale["deltaFailing"], Is.EqualTo(false));
             Assert.That(idleStale["journalOff"], Is.EqualTo(true));
+            Assert.That(idle["droppedForeignEdges"], Is.EqualTo(0L), "0 when no pump exists");
             Assert.That(idle["elapsedMs"], Is.EqualTo(0L));
 
             rig.Ops.Build("core.graph.build");
@@ -614,6 +800,28 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That((long)built["elapsedMs"]!, Is.GreaterThanOrEqualTo(0));
             var builtStale = (Dictionary<string, object?>)built["stale"]!;
             Assert.That(builtStale["journalOff"], Is.EqualTo(false));
+            Assert.That(built["droppedForeignEdges"], Is.EqualTo(0L));
+        }
+
+        [Test]
+        public void Status_SurfacesDroppedForeignEdgesFromThePump()
+        {
+            var rig = NewRig();
+            rig.Ops.Build("core.graph.build");
+            WaitForState(rig.Ops, "idle");
+            rig.Journal.RecordModified("host", new long[] { 1 });
+            rig.Source.OnRead = (doc, ids, sink) =>
+            {
+                var other = GraphKeys.NodeKey(doc, "other");
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.InModel, other, "host|u1"), GraphNodeKinds.Element, GraphNodeKinds.Element);
+                sink.WriteNode(FakeGraphSource.MakeNode(doc, 1), 1);
+            };
+            Assert.That(rig.Ops.Pump!.Pump(1000), Is.GreaterThan(0));
+
+            var status = DataOf(rig.Ops.Status("core.graph.status"));
+
+            Assert.That(status["droppedForeignEdges"], Is.EqualTo(1L));
+            Assert.That(status["droppedForeignEdges"], Is.EqualTo(rig.Ops.Pump.DroppedForeignEdges));
         }
 
         [Test]
@@ -764,6 +972,26 @@ namespace RvtDevHarness.Tests.Unit
             Assert.DoesNotThrow(() => core.Stop());
             Assert.DoesNotThrow(() => core.Stop());
             Assert.That(kernel.DispatchCalls, Is.Zero);
+        }
+
+        [Test]
+        public void HarnessCore_Stop_ShutsDownTheGraphOps()
+        {
+            var core = new HarnessCore();
+            core.Start(new FakeHarnessKernel());
+            var graph = core.Graph;
+            Assert.That(graph, Is.Not.Null);
+            var source = new FakeGraphSource();
+            graph!.Source = source;
+
+            core.Stop();
+
+            Assert.That(source.DetachCount, Is.EqualTo(1), "Stop shut the graph ops down");
+            Assert.That(graph.Source, Is.Null);
+            Assert.That(core.Graph, Is.Null);
+            Assert.That(Error(graph.Build("core.graph.build")).Message, Does.Contain("stopped"));
+            core.Stop();
+            Assert.That(source.DetachCount, Is.EqualTo(1), "a second Stop is a no-op");
         }
     }
 }
