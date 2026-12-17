@@ -205,3 +205,6 @@ The store's `Trace` follows out-edges only. From an element, it reaches connecto
   - the budget gives `truncated`;
   - start absent → store error code;
   - cancellation honoured.
+- KG.3c also closes the KG.2d-a audit leftovers in GraphStore.cs/GraphStoreTests.cs:
+  - F1: add two refusal cases to `Prune_UnderDelta_SimulationMirrors`: `[UpsertNode(E1#3), PruneChildren(E1, []), ReplaceOutEdges(E1#3, [])]`, and a stored `E1#2#9` with `[PruneChildren(E1, [E1#2#9]), ReplaceOutEdges(E1#2#9, [])]`. Each gives `unknown-key` with the Snapshot unchanged.
+  - F2: pass 2 reuses pass 1's validated keep set per record index.
