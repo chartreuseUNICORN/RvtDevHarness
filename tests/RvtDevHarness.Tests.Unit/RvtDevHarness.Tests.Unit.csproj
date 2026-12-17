@@ -24,6 +24,7 @@
     <ProjectReference Include="..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\RvtDevHarness.Graph\RvtDevHarness.Graph.csproj" />
     <!-- Copies HotTarget.dll into the test bin as a hot-load target for LoaderAlcTests. The tests never
          name its types (reflection only), so this reference never loads it into the default context. -->
     <ProjectReference Include="..\RvtDevHarness.Tests.HotLoadTarget\RvtDevHarness.Tests.HotLoadTarget.csproj" />
@@ -99,11 +100,6 @@
          ChangeSetCapture feeds it plain strings, longs and doubles, so the rules are dogfooded here. -->
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs">
       <Link>Linked\PreviewGeometryPolicy.cs</Link>
-    </Compile>
-    <!-- Same link-compile pattern: the model-graph batch layout (NDJSON node/edge/delta lines and the
-         manifest) is Revit-free by design, a codec on top of Protocol's JsonCodec. -->
-    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphBatchFormat.cs">
-      <Link>Linked\GraphBatchFormat.cs</Link>
     </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
