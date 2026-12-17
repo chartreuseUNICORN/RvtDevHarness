@@ -387,6 +387,148 @@ namespace RvtDevHarness.Tests.Unit
             WaitForState(rig.Ops, "idle");
         }
 
+        // ---- build lock, through the real Build call (KG.5c-fix2 A1/A2) ---------------------------------
+
+        private string LockPath
+        {
+            get { return Path.Combine(_root, "build.lock"); }
+        }
+
+        private static void AssertStoreUnavailable(ErrorResponse error)
+        {
+            Assert.That(error.Code, Is.EqualTo(ErrorCodes.Exception), error.Message);
+            Assert.That(error.Message, Does.StartWith("graph store unavailable: "));
+            Assert.That(error.Message, Does.Not.Contain("already-building"));
+        }
+
+        /// <summary>
+        /// Holds the lock path as a real delete-pending file: the DeleteOnClose handle (what a build holds) closes
+        /// while another handle is still open, which marks the entry delete-pending until that handle closes.
+        /// File.Delete would not do: current Windows deletes with POSIX semantics and the name vanishes at once.
+        /// </summary>
+        private FileStream HoldDeletePendingLock()
+        {
+            Directory.CreateDirectory(_root);
+            const FileShare all = FileShare.ReadWrite | FileShare.Delete;
+            var closing = new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, all, 1, FileOptions.DeleteOnClose);
+            var holder = new FileStream(LockPath, FileMode.Open, FileAccess.ReadWrite, all);
+            closing.Dispose();
+            return holder;
+        }
+
+        [Test]
+        public void Build_LockPathIsADirectory_IsStoreUnavailable_NotBusy()
+        {
+            Directory.CreateDirectory(LockPath);
+            var rig = NewRig();
+            var retries = 0;
+            rig.Ops.BeforeLockRetry = () => retries++;
+
+            var error = Error(rig.Ops.Build("core.graph.build"));
+
+            AssertStoreUnavailable(error);
+            Assert.That(retries, Is.Zero, "a directory never becomes openable: no retry");
+            Assert.That(GenDirs(), Is.Empty);
+            Assert.That(rig.Journal.Enabled, Is.False);
+            Assert.That(rig.Dispatcher.Calls, Is.Zero);
+            Assert.That(StateOf(rig.Ops), Is.EqualTo("idle"));
+
+            Directory.Delete(LockPath);
+            Assert.That(DataOf(rig.Ops.Build("core.graph.build"))["state"], Is.EqualTo("started"), "fixing the path unblocks the build");
+            WaitForState(rig.Ops, "idle");
+        }
+
+        [Test]
+        public void Build_ReadOnlyLockLeftover_IsStoreUnavailable_NotBusy()
+        {
+            Directory.CreateDirectory(_root);
+            File.WriteAllText(LockPath, "");
+            File.SetAttributes(LockPath, FileAttributes.ReadOnly);
+            var rig = NewRig();
+            var retries = 0;
+            rig.Ops.BeforeLockRetry = () => retries++;
+            try
+            {
+                var error = Error(rig.Ops.Build("core.graph.build"));
+
+                AssertStoreUnavailable(error);
+                Assert.That(retries, Is.Zero, "a read-only file never becomes openable: no retry");
+                Assert.That(GenDirs(), Is.Empty);
+                Assert.That(rig.Journal.Enabled, Is.False);
+                Assert.That(rig.Dispatcher.Calls, Is.Zero);
+            }
+            finally
+            {
+                File.SetAttributes(LockPath, FileAttributes.Normal);
+            }
+
+            Assert.That(DataOf(rig.Ops.Build("core.graph.build"))["state"], Is.EqualTo("started"), "clearing the attribute unblocks the build");
+            WaitForState(rig.Ops, "idle");
+        }
+
+        [Test]
+        public void Build_HeldLock_IsBusyAtOnce_WithoutRetry()
+        {
+            Directory.CreateDirectory(_root);
+            var rig = NewRig();
+            var retries = 0;
+            rig.Ops.BeforeLockRetry = () => retries++;
+            using (new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                var error = Error(rig.Ops.Build("core.graph.build"));
+
+                Assert.That(error.Code, Is.EqualTo(ErrorCodes.Busy));
+                Assert.That(error.Message, Is.EqualTo("already-building: another core instance holds the build lock"));
+                Assert.That(retries, Is.Zero, "a sharing violation is a held lock, not a transient");
+                Assert.That(GenDirs(), Is.Empty);
+                Assert.That(rig.Journal.Enabled, Is.False);
+            }
+        }
+
+        [Test]
+        public void Build_DeleteMarkedLock_RetriesThenAnswersBusy()
+        {
+            var rig = NewRig();
+            var retries = 0;
+            rig.Ops.BeforeLockRetry = () => retries++;
+            using (HoldDeletePendingLock())
+            {
+                var error = Error(rig.Ops.Build("core.graph.build"));
+
+                Assert.That(error.Code, Is.EqualTo(ErrorCodes.Busy));
+                Assert.That(error.Message, Is.EqualTo("already-building: another core instance holds the build lock"));
+                Assert.That(retries, Is.EqualTo(2), "three opens, two retries, then busy");
+                Assert.That(GenDirs(), Is.Empty);
+                Assert.That(rig.Journal.Enabled, Is.False);
+            }
+        }
+
+        [Test]
+        public void Build_DeleteMarkedLock_ReleasedDuringTheRetry_Starts()
+        {
+            var rig = NewRig();
+            var retries = 0;
+            var holder = HoldDeletePendingLock();
+            try
+            {
+                rig.Ops.BeforeLockRetry = () =>
+                {
+                    retries++;
+                    holder.Dispose(); // the last holder closes: the delete completes
+                };
+
+                var reply = DataOf(rig.Ops.Build("core.graph.build"));
+
+                Assert.That(reply["state"], Is.EqualTo("started"));
+                Assert.That(retries, Is.EqualTo(1), "the first retry got the lock");
+                WaitForState(rig.Ops, "idle");
+            }
+            finally
+            {
+                holder.Dispose();
+            }
+        }
+
         [TestCase(32)]
         [TestCase(33)]
         public void ClassifyLockOpenFailure_SharingOrLockViolation_IsAlreadyBuilding(int win32)
@@ -737,6 +879,70 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Timeout_WhileItemParkedInExtract_LateWriteRecordsNoUid()
+        {
+            var rig = NewRig();
+            var entered = new ManualResetEventSlim(false);
+            var proceed = new ManualResetEventSlim(false);
+            var calls = 0;
+            var wrote = false;
+            Exception? writeError = null;
+            bool? tracked = null;
+            Thread? item = null;
+            rig.Source.OnExtractChunk = (cursor, sink, budget) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    entered.Set();
+                    proceed.Wait(10000);
+                    // The loop has already marked this item abandoned; its generation is still open (BeforeAbort
+                    // holds the abort back), so the write itself succeeds and only the uid guard can refuse.
+                    try
+                    {
+                        sink.WriteNode(FakeGraphSource.MakeNode("host", 7), 7);
+                        wrote = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        writeError = ex;
+                    }
+                    string uid;
+                    tracked = rig.Journal.TryGetUid("host", 7, out uid);
+                    cursor.AdvancePhase();
+                    return 1;
+                }
+                return WritingChunk(cursor, sink, budget);
+            };
+            // Call 1 is step 0; on call 2 the work item runs on its own thread and parks inside the source while
+            // the dispatcher answers "timeout" (the transport gave up waiting, the item is still on the UI thread).
+            rig.Dispatcher.Script = k =>
+            {
+                if (k != 2) return null;
+                var work = rig.Dispatcher.Work(1);
+                item = new Thread(() => work(new object())) { IsBackground = true };
+                item.Start();
+                if (!entered.Wait(5000)) return new ErrorResponse { Code = ErrorCodes.Exception, Message = "the item never reached the source" };
+                return new ErrorResponse { Code = ErrorCodes.Timeout, Message = "scripted chunk timeout" };
+            };
+            rig.Ops.BeforeAbort = () =>
+            {
+                proceed.Set();
+                var t = item;
+                if (t != null) t.Join(5000);
+            };
+
+            rig.Ops.Build("core.graph.build");
+            WaitForState(rig.Ops, "failed");
+
+            Assert.That(LastErrorOf(rig.Ops), Does.Contain("scripted chunk timeout"));
+            Assert.That(writeError, Is.Null, "the late write reached an open generation (otherwise this test proves nothing)");
+            Assert.That(wrote, Is.True);
+            Assert.That(tracked, Is.EqualTo(false), "an abandoned item records no uid");
+            Assert.That(rig.Journal.Enabled, Is.False);
+            Assert.That(GenDirs(), Is.Empty);
+        }
+
+        [Test]
         public void Shutdown_JustBeforeComplete_CancelsInsteadOfPublishing()
         {
             var rig = NewRig();
@@ -760,7 +966,7 @@ namespace RvtDevHarness.Tests.Unit
 
             var idle = DataOf(rig.Ops.Status("core.graph.status"));
 
-            var keys = new[] { "state", "generation", "documents", "counts", "lastDeltaSeq", "lastError", "pendingDeltaIds", "needsRebuild", "stale", "droppedForeignEdges", "elapsedMs" };
+            var keys = new[] { "state", "generation", "documents", "counts", "lastDeltaSeq", "lastError", "pendingDeltaIds", "needsRebuild", "stale", "droppedForeignEdges", "droppedPrunedTargetEdges", "elapsedMs" };
             Assert.That(idle.Keys, Is.EqualTo(keys), "key set and order");
             Assert.That(idle["state"], Is.EqualTo("idle"));
             Assert.That(idle["generation"], Is.EqualTo(-1L));
@@ -779,6 +985,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(idleStale["deltaFailing"], Is.EqualTo(false));
             Assert.That(idleStale["journalOff"], Is.EqualTo(true));
             Assert.That(idle["droppedForeignEdges"], Is.EqualTo(0L), "0 when no pump exists");
+            Assert.That(idle["droppedPrunedTargetEdges"], Is.EqualTo(0L), "0 when no pump exists");
             Assert.That(idle["elapsedMs"], Is.EqualTo(0L));
 
             rig.Ops.Build("core.graph.build");
@@ -801,6 +1008,52 @@ namespace RvtDevHarness.Tests.Unit
             var builtStale = (Dictionary<string, object?>)built["stale"]!;
             Assert.That(builtStale["journalOff"], Is.EqualTo(false));
             Assert.That(built["droppedForeignEdges"], Is.EqualTo(0L));
+            Assert.That(built["droppedPrunedTargetEdges"], Is.EqualTo(0L));
+        }
+
+        [Test]
+        public void Status_DroppedPrunedTargetEdges_IsRightAfterDroppedForeignEdges()
+        {
+            var rig = NewRig();
+
+            var keys = DataOf(rig.Ops.Status("core.graph.status")).Keys.ToList();
+
+            var foreign = keys.IndexOf("droppedForeignEdges");
+            Assert.That(foreign, Is.GreaterThan(0));
+            Assert.That(keys.IndexOf("droppedPrunedTargetEdges"), Is.EqualTo(foreign + 1));
+            Assert.That(keys[foreign + 2], Is.EqualTo("elapsedMs"));
+        }
+
+        [Test]
+        public void Status_SurfacesDroppedPrunedTargetEdgesFromThePump()
+        {
+            var rig = NewRig();
+            rig.Ops.Build("core.graph.build");
+            WaitForState(rig.Ops, "idle");
+            rig.Journal.RecordModified("host", new long[] { 1, 2 });
+            rig.Source.OnRead = (doc, ids, sink) =>
+            {
+                // A#1 --connects-to--> B#2, but B's read no longer has B#2: the pump drops that edge.
+                sink.WriteNode(DeltaNode(doc, GraphNodeKinds.Element, "uA"), 1);
+                sink.WriteNode(DeltaNode(doc, GraphNodeKinds.Connector, GraphKeys.ConnectorUid("uA", 1)), -1);
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.HasConnector, "host|uA", "host|uA#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.ConnectsTo, "host|uA#1", "host|uB#2"), GraphNodeKinds.Connector, GraphNodeKinds.Connector);
+                sink.WriteNode(DeltaNode(doc, GraphNodeKinds.Element, "uB"), 2);
+                sink.WriteNode(DeltaNode(doc, GraphNodeKinds.Connector, GraphKeys.ConnectorUid("uB", 1)), -1);
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.HasConnector, "host|uB", "host|uB#1"), GraphNodeKinds.Element, GraphNodeKinds.Connector);
+            };
+            Assert.That(rig.Ops.Pump!.Pump(1000), Is.GreaterThan(0));
+
+            var status = DataOf(rig.Ops.Status("core.graph.status"));
+
+            Assert.That(status["droppedPrunedTargetEdges"], Is.EqualTo(1L));
+            Assert.That(status["droppedPrunedTargetEdges"], Is.EqualTo(rig.Ops.Pump.DroppedPrunedTargetEdges));
+            Assert.That(status["droppedForeignEdges"], Is.EqualTo(0L), "the two counters are separate");
+        }
+
+        private static GraphNode DeltaNode(string doc, string kind, string uid)
+        {
+            return new GraphNode { Key = GraphKeys.NodeKey(doc, uid), Kind = kind, Document = doc, Uid = uid, Name = uid };
         }
 
         [Test]
@@ -822,6 +1075,7 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(status["droppedForeignEdges"], Is.EqualTo(1L));
             Assert.That(status["droppedForeignEdges"], Is.EqualTo(rig.Ops.Pump.DroppedForeignEdges));
+            Assert.That(status["droppedPrunedTargetEdges"], Is.EqualTo(0L), "the two counters are separate");
         }
 
         [Test]

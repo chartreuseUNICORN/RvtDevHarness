@@ -71,6 +71,11 @@ namespace RvtDevHarness.Core.Graph
         private const string BuildOpLabel = "core.graph.build";
         private const string LockFileName = "build.lock";
 
+        // A lock open refused with access-denied is retried (about 50 ms in all) before it counts as "busy": the
+        // leftover of a core that is closing its lock right now is gone a moment later, a permanent refusal is not.
+        private const int LockOpenAttempts = 3;
+        private const int LockRetryDelayMs = 25;
+
         private const int StateIdle = 0;
         private const int StateBuilding = 1;
         private const int StateFailed = 2;
@@ -153,6 +158,12 @@ namespace RvtDevHarness.Core.Graph
         /// <summary>Test seam: called on the build thread after the last chunk and before the final stop check and Complete.</summary>
         internal Action? BeforeComplete { get; set; }
 
+        /// <summary>Test seam: called on the build thread right before a build that did not complete aborts its generation.</summary>
+        internal Action? BeforeAbort { get; set; }
+
+        /// <summary>Test seam: called on the Build caller's thread before each retry of a lock open that was refused with access-denied.</summary>
+        internal Action? BeforeLockRetry { get; set; }
+
         /// <summary>Null until the first build got as far as opening its writer.</summary>
         public DeltaPump? Pump
         {
@@ -224,22 +235,10 @@ namespace RvtDevHarness.Core.Graph
                 return Fail("graph store unavailable: " + ex.Message);
             }
 
-            FileStream lockStream;
-            var lockPath = Path.Combine(writer.Root, LockFileName);
-            try
-            {
-                lockStream = new FileStream(
-                    lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    1,
-                    FileOptions.DeleteOnClose);
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                return ClassifyLockOpenFailure(ex, ex is UnauthorizedAccessException && LockEntryPresent(writer.Root));
-            }
+            FileStream? lockStream;
+            var refused = OpenBuildLock(writer.Root, out lockStream);
+            if (refused != null) return refused;
+            if (lockStream == null) return Fail("graph store unavailable: the build lock was not opened");
 
             GenerationWriter gen;
             try
@@ -354,6 +353,11 @@ namespace RvtDevHarness.Core.Graph
                 // Build that sees "idle" can never meet the old lock.
                 if (outcome != Outcome.Completed)
                 {
+                    var beforeAbort = BeforeAbort;
+                    if (beforeAbort != null)
+                    {
+                        try { beforeAbort(); } catch (Exception) { }
+                    }
                     try { gen.Abort(); } catch (Exception) { }
                     ResetJournal();
                 }
@@ -579,6 +583,61 @@ namespace RvtDevHarness.Core.Graph
         }
 
         /// <summary>
+        /// Opens the cross-instance build lock. Null (and a stream) on success, else the answer for the caller.
+        /// A sharing or lock violation is a held lock and is answered at once. Access-denied is looked at first:
+        /// a directory or read-only file at the lock path can never be opened, so it is a store problem; any
+        /// other access-denied on an existing entry is retried (<see cref="LockOpenAttempts"/> opens,
+        /// <see cref="LockRetryDelayMs"/> ms apart) and only a persisting refusal means "busy".
+        /// </summary>
+        private PipeResponse? OpenBuildLock(string root, out FileStream? lockStream)
+        {
+            lockStream = null;
+            var lockPath = Path.Combine(root, LockFileName);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    lockStream = new FileStream(
+                        lockPath,
+                        FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite,
+                        FileShare.None,
+                        1,
+                        FileOptions.DeleteOnClose);
+                    return null;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    if (!(ex is UnauthorizedAccessException)) return ClassifyLockOpenFailure(ex, false);
+                    if (LockPathUnopenable(lockPath)) return Fail("graph store unavailable: " + LockFileName + " is a directory or a read-only file (" + ex.Message + ")");
+                    var present = LockEntryPresent(root);
+                    if (!present || attempt >= LockOpenAttempts) return ClassifyLockOpenFailure(ex, present);
+                }
+
+                var beforeRetry = BeforeLockRetry;
+                if (beforeRetry != null)
+                {
+                    try { beforeRetry(); } catch (Exception) { }
+                }
+                Thread.Sleep(LockRetryDelayMs);
+            }
+        }
+
+        /// <summary>True when the lock path is a directory or a read-only file: access-denied there is permanent. Unreadable attributes (a delete-pending entry) answer false.</summary>
+        private static bool LockPathUnopenable(string lockPath)
+        {
+            try
+            {
+                var attributes = File.GetAttributes(lockPath);
+                return (attributes & (FileAttributes.Directory | FileAttributes.ReadOnly)) != 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Maps a failure to open the build lock file. Only a sharing or lock violation (Win32 32 or 33), or an
         /// access-denied on a lock entry that exists (a delete-pending file whose last holder is closing), means
         /// another core instance owns the build. Anything else (missing directory, full disk, a real permission
@@ -664,6 +723,7 @@ namespace RvtDevHarness.Core.Graph
                 var pump = _pump;
                 var pumpError = pump == null ? null : pump.LastError;
                 var droppedForeignEdges = pump == null ? 0L : pump.DroppedForeignEdges;
+                var droppedPrunedTargetEdges = pump == null ? 0L : pump.DroppedPrunedTargetEdges;
 
                 var documentList = new List<object?>();
                 foreach (var doc in documents)
@@ -701,6 +761,7 @@ namespace RvtDevHarness.Core.Graph
                         ["journalOff"] = !Journal.Enabled,
                     },
                     ["droppedForeignEdges"] = droppedForeignEdges,
+                    ["droppedPrunedTargetEdges"] = droppedPrunedTargetEdges,
                     ["elapsedMs"] = elapsed,
                 };
                 return Result(op, data);
