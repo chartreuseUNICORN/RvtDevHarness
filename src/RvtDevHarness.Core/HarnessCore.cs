@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using RvtDevHarness.Core.Graph;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Core
@@ -35,6 +36,10 @@ namespace RvtDevHarness.Core
         // Start/Stop only; Stop takes it with Interlocked.Exchange so a second Stop disposes nothing.
         private IDisposable? _appEvents;
 
+        // The model-graph build loop and ops (WP-KG.5c). Created in Start (no I/O, no Revit), shut down in Stop
+        // with Interlocked.Exchange so a second Stop does nothing.
+        private GraphOps? _graph;
+
         /// <summary>The sink subscribed in <see cref="Start"/> via
         /// <see cref="IHarnessKernel.SubscribeAppEvents"/>; a no-op until a Phase 3 feature supplies a real
         /// one. It runs on the Revit UI thread inside a kernel bracket, so it must never call the kernel's
@@ -61,7 +66,8 @@ namespace RvtDevHarness.Core
 
             _status.MarkStarted(DateTime.UtcNow);
             _kernel = kernel;
-            _router = new CoreRouter(kernel, _status);
+            _graph = GraphOps.ForKernel(kernel);
+            _router = new CoreRouter(kernel, _status, _graph);
 
             // Honoured only because Start runs inside the kernel's start scope (WP-1.6a). The kernel
             // contract says SubscribeAppEvents never throws; Start must still succeed if it does.
@@ -82,6 +88,8 @@ namespace RvtDevHarness.Core
             var kernel = _kernel;
             var events = Interlocked.Exchange(ref _appEvents, null);
             try { events?.Dispose(); } catch (Exception) { }
+            var graph = Interlocked.Exchange(ref _graph, null);
+            try { graph?.Shutdown(1000); } catch (Exception) { }
             _router = null;
             _kernel = null;
 

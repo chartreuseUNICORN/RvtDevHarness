@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RvtDevHarness.Core.Graph;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Core
@@ -29,22 +30,29 @@ namespace RvtDevHarness.Core
     {
         private readonly IHarnessKernel _kernel;
         private readonly CoreStatus _status;
+        private readonly GraphOps _graph;
 
         // "core.<name>" handlers, looked up by exact ordinal name (the part after Ops.CorePrefix). They run
         // on the TRANSPORT thread, unbracketed, like HandleRequest/DescribeStatus (CLAUDE.md: core code runs
         // unbracketed on transport threads). A handler that needs the Revit API must go through
-        // _kernel.Dispatch, as RunHandler does; none registered here does. A registered name must satisfy
+        // _kernel.Dispatch, as RunHandler does; none registered here does: the graph.* handlers never dispatch
+        // themselves, graph.build starts a transport-side loop that calls Dispatch from its own thread.
+        // A registered name must satisfy
         // ^[a-z0-9.-]{1,64}$, not start with '.', contain no '..' and not be "reload" (the shim rejects every
         // other shape before the Core sees it). Delegate = (fullOp, requestJson) -> response.
         private readonly Dictionary<string, Func<string, string, PipeResponse>> _coreOps;
 
-        internal CoreRouter(IHarnessKernel kernel, CoreStatus status)
+        internal CoreRouter(IHarnessKernel kernel, CoreStatus status, GraphOps graph)
         {
             _kernel = kernel ?? throw new ArgumentNullException(nameof(kernel));
             _status = status ?? throw new ArgumentNullException(nameof(status));
+            _graph = graph ?? throw new ArgumentNullException(nameof(graph));
             _coreOps = new Dictionary<string, Func<string, string, PipeResponse>>(StringComparer.Ordinal)
             {
                 ["status"] = (op, requestJson) => StatusOp(op),
+                ["graph.build"] = (op, requestJson) => _graph.Build(op),
+                ["graph.status"] = (op, requestJson) => _graph.Status(op),
+                ["graph.cancel"] = (op, requestJson) => _graph.Cancel(op),
             };
         }
 

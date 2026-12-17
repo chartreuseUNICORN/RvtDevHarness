@@ -117,6 +117,10 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\Graph\DeltaPump.cs">
       <Link>Linked\DeltaPump.cs</Link>
     </Compile>
+    <!-- WP-KG.5c: the build loop and the core.graph.* ops (Revit-free; the dispatcher is a seam). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphOps.cs">
+      <Link>Linked\GraphOps.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">

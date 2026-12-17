@@ -239,11 +239,17 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void CoreOpNames_AreExactlyStatus_AndSatisfyTheNameRule()
+        public void CoreOpNames_AreStatusAndTheGraphOps_AndSatisfyTheNameRule()
         {
-            var router = new CoreRouter(new FakeHarnessKernel(), new CoreStatus());
+            var kernel = new FakeHarnessKernel();
+            var graph = new RvtDevHarness.Core.Graph.GraphOps(
+                new RvtDevHarness.Core.Graph.KernelGraphDispatcher(kernel),
+                () => throw new InvalidOperationException("the writer factory must not run here"),
+                new RvtDevHarness.Core.Graph.DeltaJournal(),
+                RvtDevHarness.Core.Graph.GraphBuildOptions.Default);
+            var router = new CoreRouter(kernel, new CoreStatus(), graph);
 
-            Assert.That(router.CoreOpNames, Is.EquivalentTo(new[] { "status" }));
+            Assert.That(router.CoreOpNames, Is.EquivalentTo(new[] { "status", "graph.build", "graph.status", "graph.cancel" }));
 
             foreach (var name in router.CoreOpNames)
             {
