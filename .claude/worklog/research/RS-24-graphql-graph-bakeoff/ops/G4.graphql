@@ -1,0 +1,17 @@
+# G4 nested traversal from one element
+query G4($doc: String!, $uid: String!) {
+  element(document: $doc, uid: $uid) {
+    uid name category
+    type { name }
+    level { uid name }
+    room {
+      uid name
+      elements(first: 50) { totalCount results { uid type { name } } }
+    }
+    host { uid }
+    connectors {
+      totalCount
+      results { uid connectedTo { totalCount results { uid owner { uid category } } } }
+    }
+  }
+}

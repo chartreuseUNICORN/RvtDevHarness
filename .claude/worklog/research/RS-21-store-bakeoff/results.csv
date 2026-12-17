@@ -1,0 +1,30 @@
+store,version,measure,median_ms,max_ms,rows,notes
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M1,3535.8,3563.96,463379/1206659,size_on_disk=71495680 bytes (68.2 MiB); 3 runs no warm-up; rows=nodes/edges
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M3,176.96,187.61,1,
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M4,10.84,13.15,7,
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M5,209.9,226.05,496,
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M6,110.25,117.06,442/17206,rows=groups/elements
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M7,111.11,123.64,15225,"plain range join, no spatial index"
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M2,546.13,3437.84,4629,"1000 nodes upserted, 4629 edges deleted+4629 inserted per run; rows=edges inserted"
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M8,400.1,421.22,1,new process: open read-only + M3 + exit; wall clock incl. .NET startup
+ladybug,LadybugDB 0.22.3 / engine 0.22.3,M9,,,refused,read-only M3 rows=1; insert-node: REFUSED: Connection exception: Cannot execute write operations in a read-only database! | write-other-file: ACCEPTED: accepted | files-in-scratch-after: ladybug-ro-copy.csv
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M1,4503.69,4561.53,463379/1206659,size_on_disk=106967040 bytes (102.0 MiB); 3 runs no warm-up; rows=nodes/edges
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M3,6.72,7.41,1,
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M4,4.47,5.02,7,
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M5,323.35,345.83,496,
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M6,20.65,22.07,442/17206,rows=groups/elements
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M7,27.45,30.46,15225,"plain range join, no spatial index"
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M2,137.03,142.81,4629,"1000 nodes upserted, 4629 edges deleted+4629 inserted per run; rows=edges inserted"
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M8,123.59,127.78,1,new process: open read-only + M3 + exit; wall clock incl. .NET startup
+duckdb,DuckDB.NET.Data.Full 1.5.6.1 / DuckDB v1.5.6,M9,,,refused,"read-only M3 rows=1; insert-node: REFUSED: Invalid Input Error: Cannot execute statement of type ""INSERT"" on database ""graph"" which is attached in read-only mode! | write-other-file: REFUSED: Permission Error: Cannot access file ""<work>/scratch/duckdb-ro-copy.csv"" - file system operations are disabled by configuration | unlock-config: REFUSED: Invalid Input Error: Cannot change configuration option ""access_mode"" - the configuration has been locked | files-in-scratch-after: none"
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M1,10076.24,10239.92,463379/1206659,size_on_disk=211451904 bytes (201.7 MiB); 3 runs no warm-up; rows=nodes/edges; R*Tree available=True
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M3,0.07,0.08,1,
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M4,0.1,0.12,7,
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M5,55.01,55.23,496,
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M6,22.67,24.58,442/17206,rows=groups/elements
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M7,156.54,157.14,15225,R*Tree join
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M2,369.19,392.53,4629,"1000 nodes upserted, 4629 edges deleted+4629 inserted per run; rows=edges inserted"
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M8,93.39,95.57,1,new process: open read-only + M3 + exit; wall clock incl. .NET startup
+sqlite,Microsoft.Data.Sqlite 10.0.15 / SQLite 3.53.3,M9,,,refused,read-only M3 rows=1; insert-node: REFUSED: SQLite Error 8: 'attempt to write a readonly database'. | write-other-file: REFUSED: SQLite Error 14: 'unable to open database: <work>/scratch/sqlite-ro-attach.sqlite'. | files-in-scratch-after: none
+duckdb+duckpgq,,M5,,,,"not run: timed out: killed after 600 s without finishing (fresh load + 1 warm-up + 5 runs requested); after M2 delta: process died, exit code -1073741819 (0xC0000005); stderr/stdout tail: "
+neo4j,,M1-M9,,,,"not run: neither docker nor a Java runtime is present on this machine (docker --version / java -version: command not found); no system-wide install allowed"

@@ -1,0 +1,4 @@
+# G11 probe: first above the documented maximum (500)
+query Big($doc: String!, $uid: String!) {
+  element(document: $doc, uid: $uid) { connectors(first: 100000) { totalCount results { uid } } }
+}

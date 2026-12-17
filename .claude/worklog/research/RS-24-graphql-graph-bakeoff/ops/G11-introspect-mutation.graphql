@@ -1,0 +1,2 @@
+# G11 probe: introspection of the mutation and subscription root types
+query I { __schema { queryType { name } mutationType { name } subscriptionType { name } } }

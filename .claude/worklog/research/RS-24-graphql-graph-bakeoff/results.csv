@@ -1,0 +1,57 @@
+backend,version,measure,median_ms,max_ms,rows,backend_queries,notes
+inmemory,.NET 8.0.34 managed structures,G1 bulk load,2226.28,2521.16,463379/1206659,,"3 runs no warm-up; rows=nodes/edges; no disk; working-set growth 347.0 MiB, managed heap growth 301.8 MiB; batch split from round-1 CSVs took 3094 ms once (excluded)"
+inmemory,.NET 8.0.34 managed structures,G9 memory after load,,,,,"process working set 380.7 MiB, managed heap 302.4 MiB"
+inmemory,.NET 8.0.34 managed structures,G3 point lookup,0.3,1.87,1 uids/0 #c4b32271c518,1,json#e5ff256cd9cd
+inmemory,.NET 8.0.34 managed structures,G4 nested traversal,3.41,3.9,59 uids/572 #c7cd1de825f5,10,json#e8cdfc53d9e8
+inmemory,.NET 8.0.34 managed structures,G5 trace maxDepth 3000,6.27,14.46,497 uids/496 #ba0f7a4a2302,2,rows: uids include the start element; json#d8781a16ff44
+inmemory,.NET 8.0.34 managed structures,G5 trace maxDepth 5,0.46,0.48,25 uids/24 #37ec8a2bd4cb,2,rows: uids include the start element; json#02d4797b214d
+inmemory,.NET 8.0.34 managed structures,G6 roomCategoryCounts,16.3,19.94,442 uids/17206 #8f8532e765c0,1,"rows: uids = groups, totals = sum of counts; json#c71545f75642"
+inmemory,.NET 8.0.34 managed structures,G7 overlaps,23.15,25.98,100 uids/15225 #bad00f9431ee,1,"rows: uids = 2 x page, totals = pair count; json#2759e30856c6"
+inmemory,.NET 8.0.34 managed structures,G9 memory after G3-G7,,,,,"process working set 414.9 MiB, managed heap 305.0 MiB"
+inmemory,.NET 8.0.34 managed structures,G11 mutation document,2.6,,refused,0,This GraphQL schema does not support `Mutation` operations.
+inmemory,.NET 8.0.34 managed structures,G11 introspect mutationType,2.4,,accepted,0,"{""data"":{""__schema"":{""queryType"":{""name"":""Query""},""mutationType"":null,""subscriptionType"":null}}}"
+inmemory,.NET 8.0.34 managed structures,G11 depth 15 > max 12,6.5,,refused,0,The GraphQL document has an execution depth of 15 which exceeds the max allowed execution depth of 12.
+inmemory,.NET 8.0.34 managed structures,G11 cost over limit,3.19,,refused,0,The maximum allowed field cost was exceeded. [HC0047]
+inmemory,.NET 8.0.34 managed structures,G11 first: 100000,0.76,,refused,0,The maximum allowed field cost was exceeded. [HC0047]
+inmemory,.NET 8.0.34 managed structures,G11 execution timeout,1009.94,,refused,1,The request exceeded the configured timeout of `00:00:00.1000000`. [HC0045]
+inmemory,.NET 8.0.34 managed structures,G2 delta,37.7,73.86,4629,1,"1000 Elements upserted, all their outgoing edges deleted and 4629 re-inserted per run, one transaction; internal write path (not GraphQL); 1 warm-up + 5; rows=edges inserted; counts after = 463379/1206659"
+inmemory,.NET 8.0.34 managed structures,G10 concurrency,9.81,118.64,4561 reads,,"8 readers x G4 for 10 s while 1 writer loops G2: reader throughput 456.1 ops/s, reader errors 0, reads differing from the steady-state G4 result 0; writer 261 deltas, median 37.2 ms, max 86.4 ms, writer errors 0; median/max = reader G4 latency"
+inmemory,.NET 8.0.34 managed structures,G8 cold start (batch files),3169.02,3233.42,1 uids/0 #c4b32271c518,,new process: load full graph from the batch files + build executor + G3 + exit; wall clock incl. .NET start-up
+inmemory,.NET 8.0.34 managed structures,G8 cold start (snapshot),2151.58,2207.91,1 uids/0 #c4b32271c518,,"new process: load the binary snapshot (95518076 bytes, post-delta) + build executor + G3 + exit"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G1 bulk load,5222.36,5253.7,463379/1206659,,3 runs no warm-up; rows=nodes/edges; size on disk 113168384 bytes (107.9 MiB); batch split from round-1 CSVs took 3094 ms once (excluded)
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G9 memory after load,,,,,"process working set 538.6 MiB, managed heap 0.6 MiB"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G3 point lookup,1.88,3.82,1 uids/0 #c4b32271c518,1,json#e5ff256cd9cd
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G4 nested traversal,1324.07,1367.55,59 uids/572 #c7cd1de825f5,10,json#e8cdfc53d9e8
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G5 trace maxDepth 3000,476.27,515.08,497 uids/496 #ba0f7a4a2302,2,rows: uids include the start element; json#d8781a16ff44
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G5 trace maxDepth 5,27.05,28.92,25 uids/24 #37ec8a2bd4cb,2,rows: uids include the start element; json#02d4797b214d
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G6 roomCategoryCounts,59.6,69.9,442 uids/17206 #8f8532e765c0,1,"rows: uids = groups, totals = sum of counts; json#c71545f75642"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G7 overlaps,749.82,750.83,100 uids/15225 #bad00f9431ee,2,"rows: uids = 2 x page, totals = pair count; json#2759e30856c6"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G9 memory after G3-G7,,,,,"process working set 706.4 MiB, managed heap 3.2 MiB"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G11 mutation document,2.8,,refused,0,This GraphQL schema does not support `Mutation` operations.
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G11 introspect mutationType,2.3,,accepted,0,"{""data"":{""__schema"":{""queryType"":{""name"":""Query""},""mutationType"":null,""subscriptionType"":null}}}"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G11 depth 15 > max 12,5.91,,refused,0,The GraphQL document has an execution depth of 15 which exceeds the max allowed execution depth of 12.
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G11 cost over limit,3.14,,refused,0,The maximum allowed field cost was exceeded. [HC0047]
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G11 first: 100000,0.78,,refused,0,The maximum allowed field cost was exceeded. [HC0047]
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G11 execution timeout,1012.44,,refused,1,The request exceeded the configured timeout of `00:00:00.1000000`. [HC0045]
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G2 delta,661.2,668.82,4629,8,"1000 Elements upserted, all their outgoing edges deleted and 4629 re-inserted per run, one transaction; internal write path (not GraphQL); 1 warm-up + 5; rows=edges inserted; counts after = 463379/1206659"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G10 concurrency,8683.3,9271.64,16 reads,,"8 readers x G4 for 10 s while 1 writer loops G2: reader throughput 1.6 ops/s, reader errors 0, reads differing from the steady-state G4 result 0; writer 2 deltas, median 8445.6 ms, max 8445.6 ms, writer errors 0; median/max = reader G4 latency"
+ladybug,LadybugDB 0.22.3 (engine 0.22.3),G8 cold start,823.25,832.89,1 uids/0 #c4b32271c518,,new process: open the existing database + build executor + G3 + exit; wall clock incl. .NET start-up
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G1 bulk load,50313.85,50538.68,463379/1206659,,"3 runs no warm-up; rows=nodes/edges; size on disk 649099701 bytes (619.0 MiB); server restarted+wiped before each run (start-up 6455/6382/6597 ms, excluded); batch split from round-1 CSVs took 3094 ms once (excluded)"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G9 memory after load,,,,,"process working set 53.2 MiB, managed heap -0.5 MiB; Neo4j server JVM working set 3070.7 MiB"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G3 point lookup,7.14,8.93,1 uids/0 #c4b32271c518,1,json#e5ff256cd9cd
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G4 nested traversal,90.25,90.89,59 uids/572 #c7cd1de825f5,10,json#e8cdfc53d9e8
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G5 trace maxDepth 3000,,,,,"not completed: first attempt failed after 32462 ms with GraphQL errors: [{""message"":""The request exceeded the configured timeout of `00:00:30`."",""extensions"":{""code"":""HC0045""}}]; backend error: ClientException: The transaction has been terminated. Retry your operation in a new transaction, and you should see a successful result. The transaction has not completed within the timeout specified at its start by the client. You may want to retry with a longer timeout. "
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G5 trace maxDepth 5,16.29,16.8,25 uids/24 #37ec8a2bd4cb,2,rows: uids include the start element; json#02d4797b214d
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G6 roomCategoryCounts,69.76,88.86,442 uids/17206 #8f8532e765c0,1,"rows: uids = groups, totals = sum of counts; json#c71545f75642"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G7 overlaps,,,,,"not completed: first attempt failed after 30936 ms with GraphQL errors: [{""message"":""The request exceeded the configured timeout of `00:00:30`."",""extensions"":{""code"":""HC0045""}}]; backend error: ClientException: The transaction has been terminated. Retry your operation in a new transaction, and you should see a successful result. The transaction has not completed within the timeout specified at its start by the client. You may want to retry with a longer timeout. "
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G9 memory after G3-G7,,,,,"process working set 89.5 MiB, managed heap 2.5 MiB; Neo4j server JVM working set 1133.6 MiB"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G11 mutation document,1.25,,refused,0,This GraphQL schema does not support `Mutation` operations.
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G11 introspect mutationType,2.23,,accepted,0,"{""data"":{""__schema"":{""queryType"":{""name"":""Query""},""mutationType"":null,""subscriptionType"":null}}}"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G11 depth 15 > max 12,5.45,,refused,0,The GraphQL document has an execution depth of 15 which exceeds the max allowed execution depth of 12.
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G11 cost over limit,2.96,,refused,0,The maximum allowed field cost was exceeded. [HC0047]
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G11 first: 100000,0.66,,refused,0,The maximum allowed field cost was exceeded. [HC0047]
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G11 execution timeout,1010.71,,refused,1,The request exceeded the configured timeout of `00:00:00.1000000`. [HC0045]
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G2 delta,326.68,398.6,4629,8,"1000 Elements upserted, all their outgoing edges deleted and 4629 re-inserted per run, one transaction; internal write path (not GraphQL); 1 warm-up + 5; rows=edges inserted; counts after = 463379/1206659"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G10 concurrency,45.41,204.69,1558 reads,,"8 readers x G4 for 10 s while 1 writer loops G2: reader throughput 155.8 ops/s, reader errors 0, reads differing from the steady-state G4 result 0; writer 30 deltas, median 323.7 ms, max 528.9 ms, writer errors 0; median/max = reader G4 latency"
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G8 cold start,791.02,811.7,1 uids/0 #c4b32271c518,,new process with the server already running: driver connect + build executor + G3 + exit; wall clock incl. .NET start-up
+neo4j,Neo4j Kernel 2026.10.2 community; Neo4j.Driver 6.5.1,G8 server start-up,6454.61,6597.18,,,"JVM launch to Bolt accepting + driver VerifyConnectivity; 3 starts (each before a G1 run, empty user database)"

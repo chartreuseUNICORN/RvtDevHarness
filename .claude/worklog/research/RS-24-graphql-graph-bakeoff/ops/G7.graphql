@@ -1,0 +1,8 @@
+# G7 spatial: host Ducts on the level whose bounding box intersects a linked Structural Framing bounding box
+query G7($levelDoc: String!, $levelUid: String!) {
+  overlaps(levelDocument: $levelDoc, levelUid: $levelUid, category: "Ducts",
+           otherDocument: "L1", otherCategory: "Structural Framing", first: 50) {
+    totalCount
+    results { element { uid } other { uid } }
+  }
+}

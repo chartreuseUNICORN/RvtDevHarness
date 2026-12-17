@@ -1,0 +1,8 @@
+# G11 probe: fan-out whose computed cost exceeds the configured limit (nested lists of 500)
+query Cost($levelDoc: String!, $levelUid: String!) {
+  level(document: $levelDoc, uid: $levelUid) {
+    rooms(first: 500) { results { elements(first: 500) { results {
+      connectors(first: 500) { results { connectedTo(first: 500) { totalCount } } }
+    } } } }
+  }
+}

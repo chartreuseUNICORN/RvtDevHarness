@@ -1,0 +1,7 @@
+# G5 system trace: elements reachable through connectors, variable depth (maxDepth = element hops)
+query G5($doc: String!, $uid: String!, $maxDepth: Int!) {
+  element(document: $doc, uid: $uid) {
+    uid
+    connectedElements(maxDepth: $maxDepth, first: 500) { totalCount results { uid category } }
+  }
+}

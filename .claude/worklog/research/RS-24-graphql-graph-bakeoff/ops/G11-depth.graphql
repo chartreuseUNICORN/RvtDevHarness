@@ -1,0 +1,10 @@
+# G11 probe: 15 levels deep, above the configured max execution depth (12)
+query Deep($doc: String!, $uid: String!) {
+  element(document: $doc, uid: $uid) {
+    room { level { rooms(first: 1) { results { elements(first: 1) { results {
+      connectors(first: 1) { results { connectedTo(first: 1) { results { owner {
+        systems(first: 1) { results { uid } }
+      } } } } }
+    } } } } } }
+  }
+}

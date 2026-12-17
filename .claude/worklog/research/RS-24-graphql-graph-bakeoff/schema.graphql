@@ -1,0 +1,249 @@
+schema {
+  query: Query
+}
+
+type Query {
+  element(document: String!, uid: String!): Element @cost(weight: "10")
+  level(document: String!, uid: String!): Level @cost(weight: "10")
+  room(document: String!, uid: String!): Room @cost(weight: "10")
+  system(document: String!, uid: String!): System @cost(weight: "10")
+  document(name: String!): Document @cost(weight: "10")
+  "Elements on the level that are in a room, counted per (room, category); ordered by room id, category."
+  roomCategoryCounts(levelDocument: String!, levelUid: String!): [RoomCategoryCount!]!
+    @listSize(assumedSize: 1000, requireOneSlicingArgument: false)
+    @cost(weight: "10")
+  "Pairs (element of `category` on the level, element of `otherCategory` in `otherDocument`) whose bounding boxes intersect; ordered by (element id, other id)."
+  overlaps(
+    levelDocument: String!
+    levelUid: String!
+    category: String!
+    otherDocument: String!
+    otherCategory: String!
+    first: Int! = 50
+  ): OverlapPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+}
+
+type BoundingBox {
+  minX: Float! @cost(weight: "10")
+  minY: Float! @cost(weight: "10")
+  minZ: Float! @cost(weight: "10")
+  maxX: Float! @cost(weight: "10")
+  maxY: Float! @cost(weight: "10")
+  maxZ: Float! @cost(weight: "10")
+}
+
+type Connector {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  owner: Element @cost(weight: "10")
+  connectedTo(first: Int! = 50): ConnectorPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+}
+
+type ConnectorPage {
+  totalCount: Int! @cost(weight: "10")
+  results: [Connector!]! @cost(weight: "10")
+}
+
+type Document {
+  uid: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  links(first: Int! = 50): LinkInstancePage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+}
+
+type Element {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+  boundingBox: BoundingBox! @cost(weight: "10")
+  p1: Float! @cost(weight: "10")
+  p2: Float! @cost(weight: "10")
+  p3: Float! @cost(weight: "10")
+  p4: Float! @cost(weight: "10")
+  p5: Int! @cost(weight: "10")
+  p6: String! @cost(weight: "10")
+  type: ElementType @cost(weight: "10")
+  level: Level @cost(weight: "10")
+  room: Room @cost(weight: "10")
+  host: Element @cost(weight: "10")
+  hostedElements(first: Int! = 50): ElementPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  connectors(first: Int! = 50): ConnectorPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  systems(first: Int! = 50): SystemPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+  "Elements reachable through connectors (element -> connector -> connected connector -> owner), at most maxDepth element hops, cycle-safe, start excluded; ordered by id."
+  connectedElements(maxDepth: Int!, first: Int! = 50): ElementPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "100")
+}
+
+type ElementPage {
+  totalCount: Int! @cost(weight: "10")
+  results: [Element!]! @cost(weight: "10")
+}
+
+type ElementType {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+}
+
+type Level {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+  elevation: Float! @cost(weight: "10")
+  rooms(first: Int! = 50): RoomPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+}
+
+type LinkInstance {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+  linkedDocument: Document @cost(weight: "10")
+}
+
+type LinkInstancePage {
+  totalCount: Int! @cost(weight: "10")
+  results: [LinkInstance!]! @cost(weight: "10")
+}
+
+type OverlapPage {
+  totalCount: Int! @cost(weight: "10")
+  results: [OverlapPair!]! @cost(weight: "10")
+}
+
+type OverlapPair {
+  element: Element! @cost(weight: "10")
+  other: Element! @cost(weight: "10")
+}
+
+type Room {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+  boundingBox: BoundingBox! @cost(weight: "10")
+  level: Level @cost(weight: "10")
+  elements(first: Int! = 50): ElementPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+}
+
+type RoomCategoryCount {
+  room: Room! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+  count: Int! @cost(weight: "10")
+}
+
+type RoomPage {
+  totalCount: Int! @cost(weight: "10")
+  results: [Room!]! @cost(weight: "10")
+}
+
+type System {
+  uid: String! @cost(weight: "10")
+  document: String! @cost(weight: "10")
+  name: String! @cost(weight: "10")
+  category: String! @cost(weight: "10")
+  elements(first: Int! = 50): ElementPage!
+    @listSize(
+      assumedSize: 500
+      slicingArguments: ["first"]
+      sizedFields: ["results"]
+      requireOneSlicingArgument: false
+    )
+    @cost(weight: "10")
+}
+
+type SystemPage {
+  totalCount: Int! @cost(weight: "10")
+  results: [System!]! @cost(weight: "10")
+}
+
+"The purpose of the `cost` directive is to define a `weight` for GraphQL types, fields, and arguments. Static analysis can use these weights when calculating the overall cost of a query or response."
+directive @cost(
+  "The `weight` argument defines what value to add to the overall cost for every appearance, or possible appearance, of a type, field, argument, etc."
+  weight: String!
+) on
+  | SCALAR
+  | OBJECT
+  | FIELD_DEFINITION
+  | ARGUMENT_DEFINITION
+  | ENUM
+  | INPUT_FIELD_DEFINITION
+
+"The purpose of the `@listSize` directive is to either inform the static analysis about the size of returned lists (if that information is statically available), or to point the analysis to where to find that information."
+directive @listSize(
+  "The `assumedSize` argument can be used to statically define the maximum length of a list returned by a field."
+  assumedSize: Int
+  "The `slicingArguments` argument can be used to define which of the field's arguments with numeric type are slicing arguments, so that their value determines the size of the list returned by that field. It may specify a list of multiple slicing arguments."
+  slicingArguments: [String!]
+  "The `slicingArgumentDefaultValue` argument can be used to define a default value for a slicing argument, which is used if the argument is not present in a query."
+  slicingArgumentDefaultValue: Int
+  "The `sizedFields` argument can be used to define that the value of the `assumedSize` argument or of a slicing argument does not affect the size of a list returned by a field itself, but that of a list returned by one of its sub-fields."
+  sizedFields: [String!]
+  "The `requireOneSlicingArgument` argument can be used to inform the static analysis that it should expect that exactly one of the defined slicing arguments is present in a query. If that is not the case (i.e., if none or multiple slicing arguments are present), the static analysis may throw an error."
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION
