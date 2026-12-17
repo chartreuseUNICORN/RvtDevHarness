@@ -31,3 +31,21 @@ Spec lessons:
 - Rule 5.1.2 says "reach" where it means "exceeds".
 - The minimum node record is 28 bytes, not 24.
 - A cache needs a performance criterion in its Done section.
+
+## Round 2 re-audit: PASS
+Base 40c8f1e plus KG.2c. F1-F6 are met, and 50 of 52 mutants were killed, including every round-1 survivor.
+- **Snapshot speed:** at 300k elements plus 600k edges, TryRead took 1.35 s against 3.6 s from NDJSON (round 1 was 5.9 s against 2.6 s).
+- **Concurrent writer:** 72 loads produced 0 "missing file" errors.
+- **Hostile manifests:** every case was refused with the store untouched.
+- **Full suite:** 3072 passed, 0 failed.
+
+| id | severity | finding | disposition |
+|---|---|---|---|
+| R2-1 | minor | No test reaches the F2 manifest/dir guard; mutant M39 (`when (true)`) survives | Follow-up KG.2b-fix: a test where manifest.json and one data file are deleted but the directory is kept |
+| R2-2 | note | No test asserts `MoreDeltasPending=false` alongside an error (M46) | KG.2b-fix: add the assert |
+| R2-3 | note | One huge delta file is not bounded per call (a 2M-record file peaked at 1.6 GiB) | Added to the KG.2d-b addendum: DeltaPump caps records per delta file |
+| R2-4 | note | A remembered missing-file error never expires | Accepted: BatchWriter publishes the manifest last and prunes it first |
+| R2-5 | note | `GraphSnapshot.Write` accepts a non-zero seq that TryRead refuses | KG.2b-fix: Write refuses a non-zero seq |
+| R2-6 | note | Perf test margin is 1.8-2.4x | Accepted |
+
+Spec amendments, recorded here: test 19 is replaced per F6; `CatchUpResult` gains a trailing `moreDeltasPending`; `BeforeDataRead` is internal.

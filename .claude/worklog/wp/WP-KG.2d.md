@@ -166,3 +166,8 @@ When the store refuses a delta, the graph does **not** recover at the next pump.
 2. Count those drops in a new `public long DroppedPrunedTargetEdges { get; }`, backed by Interlocked and counted only on success, the same rule as `DroppedForeignEdges`. KG.5c/KG.4 status reports it.
 3. Red test: one file with element A (edge `connects-to` A#1 → B#2) and element B (now writing only B#1). The resulting delta applies cleanly to a store that held B#1 and B#2. B#2 is gone, the edge is absent, and the counter is 1. Without the filter, the delta is refused `dangling-edge`.
 4. 2d-a needs no change. The store keeps refusing dangling edges atomically; that is its contract.
+
+## Orchestrator addendum 2 (2026-12-17): delta file record cap (KG.2b audit R2-3)
+2d-b also caps each delta file at `GraphLimits.MaxDeltaRecords = 50_000` records (define it in GraphBatchFormat in 2d-b; it is Core-side).
+- When a pump's records would exceed the cap, DeltaPump splits them across consecutive `WriteDelta` calls, in order. One element's records (its upsert, its connectors, its prune-children and its replace-out-edges) are never split across files.
+- Test: 60k upserts produce 2 files, and catch-up applies both in order.
