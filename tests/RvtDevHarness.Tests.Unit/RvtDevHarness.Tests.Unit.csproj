@@ -100,6 +100,11 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs">
       <Link>Linked\PreviewGeometryPolicy.cs</Link>
     </Compile>
+    <!-- Same link-compile pattern: the model-graph batch layout (NDJSON node/edge/delta lines and the
+         manifest) is Revit-free by design, a codec on top of Protocol's JsonCodec. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphBatchFormat.cs">
+      <Link>Linked\GraphBatchFormat.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
