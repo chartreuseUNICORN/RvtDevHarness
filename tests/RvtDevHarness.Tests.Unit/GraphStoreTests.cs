@@ -127,6 +127,21 @@ namespace RvtDevHarness.Tests.Unit
 
         private static List<string> Keys(GraphPage<GraphNode> page) => page.Items.Select(n => n.Key).ToList();
 
+        /// <summary>
+        /// Everything a refused call must leave alone: generation, every node key in slot order, the kind
+        /// counts, and the stale set. Call it under a lease.
+        /// </summary>
+        private static string Snapshot(GraphStore s)
+        {
+            var counts = s.CountsByKind();
+            return "gen=" + s.Generation
+                + "|nodes=" + string.Join(",", s.Nodes(new GraphNodeFilter(), null, GraphStore.MaxLimit).Items.Select(n => n.Key))
+                + "|total=" + s.Nodes(new GraphNodeFilter()).TotalCount
+                + "|nk=" + string.Join(",", counts.NodesByKind.Select(kv => kv.Key + ":" + kv.Value))
+                + "|ek=" + string.Join(",", counts.EdgesByKind.Select(kv => kv.Key + ":" + kv.Value))
+                + "|stale=" + string.Join(",", s.StaleDocuments());
+        }
+
         // ---- lease ----------------------------------------------------------------------------------------
 
         [Test]
@@ -250,6 +265,160 @@ namespace RvtDevHarness.Tests.Unit
             }
 
             Assert.That(s.Generation, Is.EqualTo(0));
+        }
+
+        [Test]
+        public async Task BulkLoad_RefusesCoordinatesBeyondMaxCoordinate()
+        {
+            var s = new GraphStore();
+            var max = GraphStore.MaxCoordinate;
+            var tooBig = new[]
+            {
+                Box(0, 0, 0, max + 1, 1, 1),
+                Box(-max - 1, 0, 0, 0, 1, 1),
+                Box(0, 0, 0, 1, max * 2, 1),
+                Box(0, -max * 2, 0, 1, 1, 1),
+                Box(0, 0, -max - 1, 1, 1, 1),
+                Box(0, 0, 0, 1, 1, max + 1),
+                Box(-1e308, -1e308, 0, -9e307, -9e307, 1),
+            };
+
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                foreach (var box in tooBig)
+                {
+                    var f = Basic();
+                    f.Nodes.Add(Node(Doc, "E9", GraphNodeKinds.Element, "Far", "Ducts", box));
+                    Refusal(() => s.BulkLoad(f.Nodes, f.Edges), "invalid-node");
+                }
+
+                Assert.That(s.Generation, Is.EqualTo(0));
+
+                // The bound itself is allowed, on either side.
+                var edge = Basic();
+                edge.Nodes.Add(Node(Doc, "E9", GraphNodeKinds.Element, "Edge", "Ducts", Box(-max, -max, -max, max, max, max)));
+                Assert.DoesNotThrow(() => s.BulkLoad(edge.Nodes, edge.Edges));
+                Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "E9")), Is.Not.Null);
+            }
+        }
+
+        [Test]
+        public async Task SharedCoordinates_ZonePrefixedEastings_LoadAndOverlap()
+        {
+            // Zone-prefixed eastings are real model coordinates: German ETRS89/UTM (EPSG:4647) is about
+            // 3.25e7 m, Chinese CGCS2000 3-degree GK about 3.95e7 m. MaxCoordinate is a grid-overflow guard, not
+            // a plausibility check, so these must load and be queryable.
+            Assert.That(GraphStore.MaxCoordinate, Is.GreaterThan(3.95e7 * 10));
+            foreach (var (easting, northing) in new[] { (32_500_000.0, 5_800_000.0), (39_500_000.0, 4_300_000.0) })
+            {
+                var f = new Fixture();
+                f.Nodes.Add(Node("d1", "A1", GraphNodeKinds.Element, "A1", "Ducts", Box(easting, northing, 10, easting + 2, northing + 2, 12)));
+                f.Nodes.Add(Node("d1", "A2", GraphNodeKinds.Element, "A2", "Ducts", Box(easting + 100, northing + 100, 10, easting + 102, northing + 102, 12)));
+                f.Nodes.Add(Node("d2", "P1", GraphNodeKinds.Element, "P1", "Pipes", Box(easting + 1, northing + 1, 11, easting + 3, northing + 3, 11.5)));
+                f.Nodes.Add(Node("d2", "P2", GraphNodeKinds.Element, "P2", "Pipes", Box(easting + 50, northing + 50, 11, easting + 51, northing + 51, 11.5)));
+                var s = await LoadedAsync(f);
+                var ducts = new GraphNodeFilter { Category = "Ducts" };
+                var pipes = new GraphNodeFilter { Category = "Pipes" };
+
+                await WithRead(s, () =>
+                {
+                    var page = s.Overlaps(ducts, pipes);
+                    Assert.That(page.Items.Select(p => p.A.Name + "-" + p.B.Name), Is.EqualTo(new[] { "A1-P1" }), "easting " + easting);
+                    Assert.That(page.Truncated, Is.False);
+                    Assert.That(s.Overlaps(pipes, ducts).Items.Select(p => p.A.Name + "-" + p.B.Name), Is.EqualTo(new[] { "P1-A1" }));
+                });
+
+                // A delta at the same coordinates moves P2 onto A2.
+                await WithWrite(s, () => s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.UpsertNode(Node("d2", "P2", GraphNodeKinds.Element, "P2", "Pipes", Box(easting + 101, northing + 101, 11, easting + 103, northing + 103, 11.5))),
+                }));
+                await WithRead(s, () =>
+                    Assert.That(s.Overlaps(ducts, pipes).Items.Select(p => p.A.Name + "-" + p.B.Name), Is.EqualTo(new[] { "A1-P1", "A2-P2" })));
+            }
+        }
+
+        [Test]
+        public async Task DocumentIsDefinedByUid_BothDirectionsRefused()
+        {
+            var s = await LoadedAsync(Basic());
+            var gen = s.Generation;
+
+            // A document-kind node must be the "$document" node.
+            var docKindWrongUid = Node("d3", "X1", GraphNodeKinds.Document, "not the document node");
+            // The "$document" uid belongs to nodes of kind document only.
+            var docUidWrongKind = Node("d3", GraphKeys.DocumentUid, GraphNodeKinds.Element, "impostor", "Ducts");
+
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+                foreach (var bad in new[] { docKindWrongUid, docUidWrongKind })
+                {
+                    var f = Basic();
+                    f.Nodes.Add(bad);
+                    Refusal(() => s.BulkLoad(f.Nodes, f.Edges), "invalid-node");
+
+                    var ex = Refusal(() => s.ApplyDelta(new[]
+                    {
+                        GraphDeltaRecord.UpsertNode(Node(Doc, "E9", GraphNodeKinds.Element, "ok", "Ducts")),
+                        GraphDeltaRecord.UpsertNode(bad),
+                    }), "invalid-node");
+                    Assert.That(ex.Message, Does.Contain("record 1"));
+                    Assert.That(Snapshot(s), Is.EqualTo(before));
+                    Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "E9")), Is.Null);
+                }
+
+                Assert.That(s.Generation, Is.EqualTo(gen));
+
+                // Turning an existing element into the document node (same key) is refused too.
+                Refusal(() => s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.UpsertNode(Node(Doc, "E1", GraphNodeKinds.Document, "now a document?")),
+                }), "invalid-node");
+                Assert.That(Snapshot(s), Is.EqualTo(before));
+            }
+        }
+
+        [Test]
+        public async Task NodeKey_MustEqualDocumentBarUid_Refused()
+        {
+            // Mirrors GraphBatchFormat.ObjectToNode: key == document + "|" + uid, and the document has no '|'.
+            GraphNode Raw(string key, string kind, string doc, string uid) =>
+                new GraphNode { Key = key, Kind = kind, Document = doc, Uid = uid, Name = "n", Props = new Dictionary<string, object?>() };
+
+            var probes = new Dictionary<string, GraphNode>
+            {
+                ["P6b document kind, uid $document, key d|other"] = Raw("d|other", GraphNodeKinds.Document, "d", GraphKeys.DocumentUid),
+                ["P6c element kind, uid X, key d|$document"] = Raw("d|" + GraphKeys.DocumentUid, GraphNodeKinds.Element, "d", "X"),
+                ["P6d document B, key A|$document"] = Raw("A|" + GraphKeys.DocumentUid, GraphNodeKinds.Document, "B", GraphKeys.DocumentUid),
+                ["document containing '|'"] = Raw("a|b|x", GraphNodeKinds.Element, "a|b", "x"),
+                ["null document"] = Raw("a|x", GraphNodeKinds.Element, null!, "x"),
+                ["null uid"] = Raw("a|x", GraphNodeKinds.Element, "a", null!),
+            };
+
+            var s = await LoadedAsync(Basic());
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+                foreach (var probe in probes)
+                {
+                    var f = Basic();
+                    f.Nodes.Add(probe.Value);
+                    Refusal(() => s.BulkLoad(f.Nodes, f.Edges), "invalid-node");
+
+                    var ex = Refusal(() => s.ApplyDelta(new[]
+                    {
+                        GraphDeltaRecord.UpsertNode(Node(Doc, "E9", GraphNodeKinds.Element, "ok", "Ducts")),
+                        GraphDeltaRecord.UpsertNode(probe.Value),
+                    }), "invalid-node");
+                    Assert.That(ex.Message, Does.Contain("record 1"), probe.Key);
+                    Assert.That(Snapshot(s), Is.EqualTo(before), probe.Key);
+                    Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "E9")), Is.Null, probe.Key);
+                }
+
+                // A consistent node is fine: the rule is the key, nothing else.
+                Assert.DoesNotThrow(() => s.ApplyDelta(new[] { GraphDeltaRecord.UpsertNode(Raw("d|X1", GraphNodeKinds.Element, "d", "X1")) }));
+            }
         }
 
         [Test]
@@ -400,6 +569,30 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.DoesNotThrow(() => s.Overlaps(new GraphNodeFilter(), new GraphNodeFilter(), null, 500));
                 Assert.DoesNotThrow(() => s.Trace(E1, 2, null, 500));
                 Assert.DoesNotThrow(() => s.Neighbours(E1, null, EdgeDirection.Out, null, 1));
+            });
+        }
+
+        [Test]
+        public async Task Cursor_LeadingZeros_Refused()
+        {
+            var s = await LoadedAsync(Basic()); // generation 1
+            await WithRead(s, () =>
+            {
+                Assert.DoesNotThrow(() => s.Nodes(new GraphNodeFilter(), "l1.0", 10), "a plain zero offset is fine");
+                Refusal(() => s.Nodes(new GraphNodeFilter(), "l01.0", 10), "bad-cursor");
+                Refusal(() => s.Nodes(new GraphNodeFilter(), "l1.00", 10), "bad-cursor");
+                Refusal(() => s.Nodes(new GraphNodeFilter(), "l1.01", 10), "bad-cursor");
+                Refusal(() => s.Nodes(new GraphNodeFilter(), "l001.0", 10), "bad-cursor");
+                Refusal(() => s.Neighbours(LevelKey, null, EdgeDirection.In, "n01.0", 10), "bad-cursor");
+                Refusal(() => s.Overlaps(new GraphNodeFilter(), new GraphNodeFilter(), "o1.00", 10), "bad-cursor");
+            });
+
+            // "0" itself is a valid generation (a store that was never written) and a valid offset.
+            var fresh = new GraphStore();
+            await WithRead(fresh, () =>
+            {
+                Assert.DoesNotThrow(() => fresh.Nodes(new GraphNodeFilter(), "l0.0", 10));
+                Refusal(() => fresh.Nodes(new GraphNodeFilter(), "l00.0", 10), "bad-cursor");
             });
         }
 
@@ -762,6 +955,13 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(overlapsPipes.Items.Select(p => p.A.Key + ">" + p.B.Key), Is.EqualTo(new[] { E1 + ">" + E3 }));
                 var overlapsDucts = s.Overlaps(renamed, new GraphNodeFilter { NameContains = "Duct Two" });
                 Assert.That(overlapsDucts.TotalCount, Is.EqualTo(0), "E1 left E2's position");
+
+                // The B side: querying FROM the pipe at E1's new position must find E1 through the grid, which
+                // only works if the grid box moved with the upsert (the A side above is a query from E1's new box).
+                var fromPipe = s.Overlaps(pipes, renamed);
+                Assert.That(fromPipe.Items.Select(p => p.A.Key + ">" + p.B.Key), Is.EqualTo(new[] { E3 + ">" + E1 }));
+                var fromOldNeighbour = s.Overlaps(new GraphNodeFilter { NameContains = "Duct Two" }, renamed);
+                Assert.That(fromOldNeighbour.TotalCount, Is.EqualTo(0), "E2 no longer reaches E1 from the other side either");
                 Assert.That(s.Overlaps(ducts, ducts).TotalCount, Is.EqualTo(0));
             });
 
@@ -778,6 +978,43 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(s.Generation, Is.EqualTo(before));
                 Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "E5")), Is.Null);
             }
+        }
+
+        [Test]
+        public async Task Delta_CoordinateBeyondMax_RefusedAtomically()
+        {
+            var s = await LoadedAsync(Basic());
+            var ducts = new GraphNodeFilter { Kind = "element", Category = "Ducts" };
+
+            var recs = new List<GraphDeltaRecord>();
+            for (var i = 0; i < 1100; i++)
+            {
+                var x = 100.0 + i * 3;
+                recs.Add(GraphDeltaRecord.UpsertNode(Node(Doc, "V" + i, GraphNodeKinds.Element, "V" + i, "Ducts", Box(x, 0, 0, x + 2, 2, 2))));
+            }
+
+            // Finite, but its extent (2e308) is not: the original audit failure was a throw from the grid
+            // rebuild AFTER the earlier records had been applied.
+            recs.Add(GraphDeltaRecord.UpsertNode(Node(Doc, "FAR", GraphNodeKinds.Element, "far", "Ducts", Box(-1e308, -1e308, 0, 1e308, 1e308, 1))));
+
+            string before;
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                before = Snapshot(s);
+                var overlapsBefore = s.Overlaps(ducts, ducts).TotalCount;
+                var ex = Refusal(() => s.ApplyDelta(recs), "invalid-node");
+                Assert.That(ex.Message, Does.Contain("record 1100"));
+                Assert.That(Snapshot(s), Is.EqualTo(before), "nothing applied, generation unchanged");
+                Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "V0")), Is.Null);
+                Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "FAR")), Is.Null);
+                Assert.That(s.Overlaps(ducts, ducts).TotalCount, Is.EqualTo(overlapsBefore));
+                Assert.That(overlapsBefore, Is.EqualTo(2), "E1<->E2, both orders");
+            }
+
+            // The same delta without the far node applies fine, so the 1100 records were valid on their own.
+            recs.RemoveAt(recs.Count - 1);
+            await WithWrite(s, () => s.ApplyDelta(recs));
+            Assert.That(await WithRead(s, () => s.GetByKey(GraphKeys.NodeKey(Doc, "V1099"))), Is.Not.Null);
         }
 
         [Test]
@@ -850,6 +1087,51 @@ namespace RvtDevHarness.Tests.Unit
                 GraphDeltaRecord.ReplaceOutEdges(E2, new[] { Edge(GraphEdgeKinds.HostedOn, E2, GraphKeys.NodeKey(Doc, "E8")) }),
             }));
             Assert.That(await WithRead(s, () => s.Neighbours(E2, GraphEdgeKinds.HostedOn, EdgeDirection.Out).TotalCount), Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task Delta_ReplaceOutEdges_EdgeFromMustMatchRecordFrom()
+        {
+            var s = await LoadedAsync(Basic());
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+                // The factory refuses a mismatched edge, but Edges is a live list: a record can still reach
+                // the store carrying an edge that starts elsewhere, and the store must not write E1's adjacency.
+                var mismatched = GraphDeltaRecord.ReplaceOutEdges(E2, new[] { Edge(GraphEdgeKinds.OnLevel, E2, LevelKey) });
+                mismatched.Edges!.Add(Edge(GraphEdgeKinds.OnLevel, E1, LevelKey));
+                var ex = Refusal(() => s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.UpsertNode(Node(Doc, "E7", GraphNodeKinds.Element, "partial?", "Ducts")),
+                    mismatched,
+                }), "invalid-edge");
+                Assert.That(ex.Message, Does.Contain("record 1"));
+                Assert.That(Snapshot(s), Is.EqualTo(before));
+                Assert.That(s.GetByKey(GraphKeys.NodeKey(Doc, "E7")), Is.Null);
+                Assert.That(s.Neighbours(E1, null, EdgeDirection.Out).TotalCount, Is.EqualTo(5));
+                Assert.That(s.Neighbours(E2, null, EdgeDirection.Out).TotalCount, Is.EqualTo(5));
+            }
+        }
+
+        [Test]
+        public async Task Delta_UpsertConnector_DeleteOwner_EdgeToConnector_Dangling()
+        {
+            var s = await LoadedAsync(Basic());
+            var fresh = GraphKeys.ConnectorKey(E3, 9); // a connector of E3 that is NOT in the store yet
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+                var ex = Refusal(() => s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.UpsertNode(Node(Doc, GraphKeys.ConnectorUid("E3", 9), GraphNodeKinds.Connector, "new connector")),
+                    GraphDeltaRecord.DeleteNode(E3), // takes E3#9 (added earlier in this call) with it
+                    GraphDeltaRecord.ReplaceOutEdges(E2, new[] { Edge(GraphEdgeKinds.ConnectsTo, E2, fresh) }),
+                }), "dangling-edge");
+                Assert.That(ex.Message, Does.Contain("record 2"));
+                Assert.That(Snapshot(s), Is.EqualTo(before));
+                Assert.That(s.GetByKey(E3), Is.Not.Null);
+                Assert.That(s.GetByKey(fresh), Is.Null);
+            }
         }
 
         [Test]
@@ -1056,6 +1338,57 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public async Task Delta_DeleteDocumentNode_ClearsStaleMark()
+        {
+            var s = await LoadedAsync(TwoDocuments());
+            await WithWrite(s, () => s.ApplyDelta(new[]
+            {
+                GraphDeltaRecord.ReplaceDocument("d1"),
+                GraphDeltaRecord.ReplaceDocument("d2"),
+            }));
+            Assert.That(await WithRead(s, () => s.StaleDocuments()), Is.EqualTo(new[] { "d1", "d2" }));
+
+            // Removing a node that is not the document node (E1 and, by the cascade, its connectors) leaves the mark.
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.DeleteNode(E1) }));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(E1), Is.Null);
+                Assert.That(s.GetByKey(GraphKeys.ConnectorKey(E1, 1)), Is.Null, "the cascade ran");
+                Assert.That(s.IsDocumentStale("d1"), Is.True, "only removing the $document node clears the mark");
+                Assert.That(s.StaleDocuments(), Is.EqualTo(new[] { "d1", "d2" }));
+            });
+
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.DeleteNode(DocKey) }));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(DocKey), Is.Null);
+                Assert.That(s.IsDocumentStale("d1"), Is.False, "the document is gone, so is its stale mark");
+                Assert.That(s.IsDocumentStale("d2"), Is.True, "another document's mark is untouched");
+                Assert.That(s.StaleDocuments(), Is.EqualTo(new[] { "d2" }));
+            });
+
+            // Re-adding the document node does not resurrect the mark, and a delete after a flag in one call clears it.
+            await WithWrite(s, () => s.ApplyDelta(new[]
+            {
+                GraphDeltaRecord.UpsertNode(Node(Doc, GraphKeys.DocumentUid, GraphNodeKinds.Document, "Doc One again")),
+            }));
+            Assert.That(await WithRead(s, () => s.IsDocumentStale("d1")), Is.False);
+
+            var d2Key = GraphKeys.NodeKey("d2", GraphKeys.DocumentUid);
+            await WithWrite(s, () => s.ApplyDelta(new[]
+            {
+                GraphDeltaRecord.ReplaceDocument("d1"),
+                GraphDeltaRecord.DeleteNode(DocKey),
+                GraphDeltaRecord.DeleteNode(d2Key),
+            }));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.StaleDocuments(), Is.Empty);
+                Assert.That(s.Documents(), Is.Empty);
+            });
+        }
+
+        [Test]
         public async Task Clear_EmptiesAndBumpsGeneration()
         {
             var s = await LoadedAsync(Basic());
@@ -1079,10 +1412,11 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task Delta_ManyBoxes_RebuildsGridAndStillFindsOverlaps()
+        public async Task Delta_ManyBoxes_StillFindsOverlaps()
         {
-            // From an EMPTY store every added box lands in the overflow list; once it grows past the rebuild
-            // threshold ApplyDelta rebuilds the grid. Overlaps must be right either way.
+            // From an EMPTY store every added box lands in the overflow list (past the rebuild threshold the
+            // end-of-delta rebuild may kick in; this test cannot observe which, only that Overlaps is right
+            // either way).
             var s = new GraphStore();
             await WithWrite(s, () => s.BulkLoad(new GraphNode[0], new GraphEdge[0]));
             var recs = new List<GraphDeltaRecord>();
@@ -1104,6 +1438,183 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(ducts.Items.Select(p => p.A.Name), Is.EqualTo(new[] { "B10" }));
                 var pipes = s.Overlaps(new GraphNodeFilter { Category = "Pipes" }, new GraphNodeFilter { NameContains = "BX" });
                 Assert.That(pipes.Items.Select(p => p.A.Name), Is.EqualTo(new[] { "B11" }));
+            });
+        }
+
+        [Test]
+        public async Task Overlaps_VisitCap_StopsScanAndTruncates()
+        {
+            // 300 boxes stacked in one grid cell (half-metre boxes, 1 m cells), and one matching B target in
+            // the LAST slot. The budget is charged one unit per grid cell visited, per cell entry examined and
+            // per candidate: a scan of the first A alone costs 1 + 300 + 300.
+            const int n = 300;
+            var f = new Fixture();
+            for (var i = 0; i < n - 1; i++)
+                f.Nodes.Add(Node(Doc, "S" + i, GraphNodeKinds.Element, "S" + i, "Ducts", Box(0, 0, 0, 0.5, 0.5, 1)));
+            f.Nodes.Add(Node(Doc, "LAST", GraphNodeKinds.Element, "LAST", "Pipes", Box(0, 0, 0, 0.5, 0.5, 1)));
+            var s = await LoadedAsync(f);
+            var any = new GraphNodeFilter();
+            var wantsLast = new GraphNodeFilter { Category = "Pipes" };
+            var wantsNothing = new GraphNodeFilter { Category = "Nope" };
+            const long ample = 10L * n * n;
+
+            await WithRead(s, () =>
+            {
+                // Non-matching filter: every candidate is visited and rejected, no pair is ever found.
+                var full = s.OverlapsCore(any, wantsNothing, null, 50, ample);
+                Assert.That(full.TotalCount, Is.EqualTo(0));
+                Assert.That(full.Truncated, Is.False, "the whole scan fits under the cap");
+
+                var capped = s.OverlapsCore(any, wantsNothing, null, 50, 1000);
+                Assert.That(capped.TotalCount, Is.EqualTo(0));
+                Assert.That(capped.Truncated, Is.True);
+
+                // The scan really stops at the cap: the only matching node is the 300th candidate of the
+                // first A. A cap of 450 runs out in that candidate loop (301 spent on the cell walk), a cap
+                // of 100 runs out inside the cell walk itself; neither reaches it. An ample cap finds all 299 pairs.
+                foreach (var cap in new long[] { 450, 100 })
+                {
+                    var early = s.OverlapsCore(any, wantsLast, null, 50, cap);
+                    Assert.That(early.TotalCount, Is.EqualTo(0), "stopped before the matching candidate, cap " + cap);
+                    Assert.That(early.Truncated, Is.True, "cap " + cap);
+                }
+
+                var all = s.OverlapsCore(any, wantsLast, null, 50, ample);
+                Assert.That(all.TotalCount, Is.EqualTo(n - 1));
+                Assert.That(all.Truncated, Is.False);
+
+                // The public call uses the real cap.
+                Assert.That(s.Overlaps(any, wantsLast).TotalCount, Is.EqualTo(n - 1));
+                Assert.That(s.Overlaps(any, wantsLast).Truncated, Is.False);
+                Assert.That(GraphStore.MaxOverlapVisits, Is.EqualTo(10_000_000L));
+            });
+        }
+
+        [Test]
+        public async Task Overlaps_VisitCap_ChargesGridCellWalk()
+        {
+            // 100 boxes, each 32 x 32 cells (the 1024-cell storage maximum), stacked. Only 100 candidates per
+            // query, but every query walks 1024 cells holding 100 entries each: 100 x 102,400 entry visits for the
+            // whole scan. A cap that counted candidates alone (100 x 100 = 10,000) would never trip at 50,000.
+            const int n = 100;
+            var f = new Fixture();
+            for (var i = 0; i < n - 1; i++)
+                f.Nodes.Add(Node(Doc, "W" + i, GraphNodeKinds.Element, "W" + i, "Ducts", Box(0, 0, 0, 31.5, 31.5, 1)));
+            f.Nodes.Add(Node(Doc, "LAST", GraphNodeKinds.Element, "LAST", "Pipes", Box(0, 0, 0, 31.5, 31.5, 1)));
+            var s = await LoadedAsync(f);
+            var any = new GraphNodeFilter();
+            var wantsLast = new GraphNodeFilter { Category = "Pipes" };
+            var wantsNothing = new GraphNodeFilter { Category = "Nope" };
+
+            await WithRead(s, () =>
+            {
+                var capped = s.OverlapsCore(any, wantsNothing, null, 50, 50_000);
+                Assert.That(capped.TotalCount, Is.EqualTo(0));
+                Assert.That(capped.Truncated, Is.True, "the cell walk alone exceeds the cap");
+
+                // Early stop: the matching node is a candidate of the first A, but the first A's cell walk
+                // already costs more than the cap, so nothing is reported.
+                var early = s.OverlapsCore(any, wantsLast, null, 50, 50_000);
+                Assert.That(early.TotalCount, Is.EqualTo(0));
+                Assert.That(early.Truncated, Is.True);
+
+                // With room for the whole walk the same query is complete.
+                var all = s.OverlapsCore(any, wantsLast, null, 50, 100_000_000);
+                Assert.That(all.TotalCount, Is.EqualTo(n - 1));
+                Assert.That(all.Truncated, Is.False);
+            });
+        }
+
+        [Test]
+        public async Task Overlaps_SiteSpanningBox_DoesNotMakeEveryQueryLinearInStoreSize()
+        {
+            // One site-spanning box in slot 0 is the first A and gathers a candidate list as long as the store.
+            // Whatever scratch state the dedupe keeps must not then cost O(that size) for every later query
+            // (HashSet.Clear() is O(capacity): 400k boxes took 13.8 s, the same model without the site box 0.6 s).
+            const int cols = 600, rows = 500; // 300,000 small boxes
+            var small = new List<GraphNode>(cols * rows);
+            for (var r = 0; r < rows; r++)
+            {
+                for (var c = 0; c < cols; c++)
+                {
+                    var x = c * 10.0;
+                    var y = r * 10.0;
+                    small.Add(Node(Doc, "B" + r + "_" + c, GraphNodeKinds.Element, "b", "Ducts", Box(x, y, 0, x + 1, y + 1, 1)));
+                }
+            }
+
+            var withSite = new Fixture();
+            withSite.Nodes.Add(Node(Doc, "SITE", GraphNodeKinds.Element, "site", "Site", Box(-5, -5, 0, cols * 10.0, rows * 10.0, 1)));
+            withSite.Nodes.AddRange(small);
+            var withoutSite = new Fixture();
+            withoutSite.Nodes.AddRange(small);
+
+            var any = new GraphNodeFilter();
+            var never = new GraphNodeFilter { Category = "Nope" };
+
+            var plain = await LoadedAsync(withoutSite);
+            var expected = await WithRead(plain, () => plain.Overlaps(any, never));
+            Assert.That(expected.TotalCount, Is.EqualTo(0));
+            Assert.That(expected.Truncated, Is.False);
+
+            var s = await LoadedAsync(withSite);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var actual = await WithRead(s, () => s.Overlaps(any, never));
+            sw.Stop();
+            Assert.That(actual.Truncated, Is.EqualTo(expected.Truncated), "same result as the model without the site box");
+            Assert.That(actual.TotalCount, Is.EqualTo(expected.TotalCount));
+            Assert.That(actual.Items, Is.Empty);
+            Assert.That(sw.Elapsed.TotalSeconds, Is.LessThan(3), "took " + sw.Elapsed.TotalSeconds.ToString("F2") + " s");
+
+            // And it still finds pairs through the site box when the B filter can match it.
+            var found = await WithRead(s, () => s.Overlaps(new GraphNodeFilter { Category = "Site" }, new GraphNodeFilter { Category = "Ducts" }, null, 3));
+            Assert.That(found.Items.Count, Is.EqualTo(3));
+            Assert.That(found.TotalCount, Is.GreaterThanOrEqualTo(3));
+        }
+
+        [Test]
+        public async Task Overlaps_PublicPath_UsesTheRealVisitCap()
+        {
+            // 4,000 stacked boxes of 1,024 cells each: one query walks about 4.1 M cell entries, so the real
+            // 10 M cap is reached during the third A. A public path that passed no cap would grind through
+            // 16 G entry visits; the token turns that into a failure after 20 s instead of a hang.
+            const int n = 4000;
+            var f = new Fixture();
+            for (var i = 0; i < n; i++)
+                f.Nodes.Add(Node(Doc, "H" + i, GraphNodeKinds.Element, "H" + i, "Ducts", Box(0, 0, 0, 31.5, 31.5, 1)));
+            var s = await LoadedAsync(f);
+
+            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+            {
+                var page = await WithRead(s, () => s.Overlaps(new GraphNodeFilter(), new GraphNodeFilter { Category = "Nope" }, null, 50, cts.Token));
+                Assert.That(page.TotalCount, Is.EqualTo(0));
+                Assert.That(page.Truncated, Is.True);
+            }
+        }
+
+        [Test]
+        public async Task Overlaps_BudgetSpentOnEmptyCells_BeforeAnyCandidate_Truncates()
+        {
+            // BIG covers the whole 257 x 257 cell grid (it is in the overflow list); the two small boxes sit in
+            // the middle. BIG's cell walk crosses about 120 empty rows before it meets a single entry, so a
+            // 1,000 budget runs out on empty-cell visits with no candidate gathered yet.
+            var f = new Fixture();
+            f.Nodes.Add(Node(Doc, "BIG", GraphNodeKinds.Element, "BIG", "Site", Box(0, 0, 0, 2560, 2560, 1)));
+            f.Nodes.Add(Node(Doc, "M1", GraphNodeKinds.Element, "M1", "Ducts", Box(1200, 1200, 0, 1201, 1201, 1)));
+            f.Nodes.Add(Node(Doc, "M2", GraphNodeKinds.Element, "M2", "Ducts", Box(1800, 1800, 0, 1801, 1801, 1)));
+            var s = await LoadedAsync(f);
+            var big = new GraphNodeFilter { NameContains = "BIG" };
+            var any = new GraphNodeFilter();
+
+            await WithRead(s, () =>
+            {
+                var starved = s.OverlapsCore(big, any, null, 50, 1000);
+                Assert.That(starved.TotalCount, Is.EqualTo(0), "no candidate was gathered");
+                Assert.That(starved.Truncated, Is.True, "running out inside the cell walk is truncation, not an empty result");
+
+                var full = s.OverlapsCore(big, any, null, 50, 1_000_000);
+                Assert.That(full.Truncated, Is.False);
+                Assert.That(full.Items.Select(p => p.B.Name), Is.EquivalentTo(new[] { "M1", "M2" }));
             });
         }
 

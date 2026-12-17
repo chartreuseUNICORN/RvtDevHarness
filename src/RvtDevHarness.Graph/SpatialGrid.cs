@@ -69,6 +69,7 @@ namespace RvtDevHarness.Graph
         private List<int>?[] _cells = new List<int>?[0];
         private readonly List<int> _overflow = new List<int>();
         private int _count;
+        private int _maxSlot = -1; // upper bound on any slot ever added since the last Rebuild
 
         public int OverflowCount => _overflow.Count;
 
@@ -90,6 +91,7 @@ namespace RvtDevHarness.Graph
         {
             _overflow.Clear();
             _count = 0;
+            _maxSlot = -1;
 
             var any = false;
             double minX = 0, minY = 0, maxX = 0, maxY = 0;
@@ -110,7 +112,10 @@ namespace RvtDevHarness.Graph
                 if (b.MaxY > maxY) maxY = b.MaxY;
             }
 
-            if (!any)
+            // No set box, or a union extent that is not finite (finite boxes near +-double.MaxValue overflow the
+            // subtraction): no usable cell layout. Every box then lives in the overflow list (TryCellRange
+            // refuses with no cells), which is slow but correct and never throws.
+            if (!any || !double.IsFinite(maxX - minX) || !double.IsFinite(maxY - minY))
             {
                 _nx = 0;
                 _ny = 0;
@@ -119,6 +124,15 @@ namespace RvtDevHarness.Graph
                 _cellY = 1.0;
                 _originX = 0;
                 _originY = 0;
+                if (any)
+                {
+                    for (var i = 0; i < boxesBySlot.Count; i++)
+                    {
+                        var b = boxesBySlot[i];
+                        if (b.IsSet) Add(i, b);
+                    }
+                }
+
                 return;
             }
 
@@ -141,6 +155,7 @@ namespace RvtDevHarness.Graph
         {
             if (!box.IsSet) return;
             _count++;
+            if (slot > _maxSlot) _maxSlot = slot;
             if (TryCellRange(box, out var ix0, out var iy0, out var ix1, out var iy1))
             {
                 for (var iy = iy0; iy <= iy1; iy++)
@@ -191,12 +206,47 @@ namespace RvtDevHarness.Graph
 
         /// <summary>
         /// Appends the distinct candidate slots for <paramref name="q"/> to <paramref name="slots"/>: every
-        /// slot in a covered cell plus every overflow slot. The order is unspecified.
+        /// slot in a covered cell plus every overflow slot. The order is unspecified. Allocates its own scratch
+        /// stamp array; a caller that queries in a loop uses the budgeted overload and shares one.
         /// </summary>
         public void Query(in Aabb q, List<int> slots)
         {
-            if (!q.IsSet) return;
-            var seen = new HashSet<int>();
+            var stamp = new int[_maxSlot + 1];
+            var epoch = 0;
+            var unlimited = long.MaxValue;
+            Query(q, slots, stamp, ref epoch, ref unlimited);
+        }
+
+        /// <summary>
+        /// The budgeted query. Duplicates (a box in several cells) are removed with a stamp array instead of a
+        /// set: a slot is unseen when <c>stamp[slot] != epoch</c>, and the epoch is bumped once per query, so
+        /// starting a query costs O(1) however large the previous result was (a HashSet.Clear() is O(capacity)).
+        /// <paramref name="stamp"/> must be longer than every slot in the grid and may be reused across queries
+        /// together with <paramref name="epoch"/> (start it at 0); at <c>int.MaxValue</c> the array is cleared
+        /// and the epoch restarts at 1.
+        ///
+        /// The real cost of a query is the cell walk, not the number of distinct candidates: a box can sit in
+        /// up to <see cref="MaxCellsPerBox"/> cells, and a query box can cover every cell. So
+        /// <paramref name="budget"/> is decremented by one for every cell visited (empty or not) and one for every
+        /// cell or overflow entry examined. When it reaches zero the walk stops and this returns false (the
+        /// slots gathered so far are an incomplete candidate set and must be discarded); true means a full walk.
+        /// </summary>
+        public bool Query(in Aabb q, List<int> slots, int[] stamp, ref int epoch, ref long budget)
+        {
+            if (stamp is null) throw new ArgumentNullException(nameof(stamp));
+            if (stamp.Length <= _maxSlot) throw new ArgumentException("the stamp array is shorter than the grid's largest slot", nameof(stamp));
+            if (epoch == int.MaxValue)
+            {
+                Array.Clear(stamp, 0, stamp.Length);
+                epoch = 1;
+            }
+            else
+            {
+                epoch++;
+            }
+
+            var mark = epoch;
+            if (!q.IsSet) return true;
 
             if (_nx > 0 && _ny > 0
                 && q.MaxX >= _originX && q.MinX < _originX + _nx * _cellX
@@ -211,11 +261,16 @@ namespace RvtDevHarness.Graph
                 {
                     for (var ix = ix0; ix <= ix1; ix++)
                     {
+                        if (--budget <= 0) return false;
                         var cell = _cells[iy * _nx + ix];
                         if (cell is null) continue;
                         for (var k = 0; k < cell.Count; k++)
                         {
-                            if (seen.Add(cell[k])) slots.Add(cell[k]);
+                            if (--budget <= 0) return false;
+                            var slot = cell[k];
+                            if (stamp[slot] == mark) continue;
+                            stamp[slot] = mark;
+                            slots.Add(slot);
                         }
                     }
                 }
@@ -223,8 +278,14 @@ namespace RvtDevHarness.Graph
 
             for (var k = 0; k < _overflow.Count; k++)
             {
-                if (seen.Add(_overflow[k])) slots.Add(_overflow[k]);
+                if (--budget <= 0) return false;
+                var slot = _overflow[k];
+                if (stamp[slot] == mark) continue;
+                stamp[slot] = mark;
+                slots.Add(slot);
             }
+
+            return true;
         }
 
         // The placement decision shared by Add and Remove. True (with the covered cell range) only when the

@@ -43,6 +43,10 @@ namespace RvtDevHarness.Graph
 
         public string? NextCursor { get; }
 
+        /// <summary>
+        /// True when a scan cap ended the query early, so <see cref="TotalCount"/> is a lower bound on the true
+        /// count. It can also be true when the scan stopped on exactly the cap without anything being left out.
+        /// </summary>
         public bool Truncated { get; }
     }
 
@@ -183,6 +187,20 @@ namespace RvtDevHarness.Graph
         public const int MaxTraceDepth = 32;
         public const int MaxOverlapScan = 100000;
 
+        /// <summary>
+        /// Work budget of one <see cref="Overlaps"/> call: one unit per grid cell visited, per cell entry examined and per
+        /// candidate slot checked (matching or not). Exhausting it stops the scan and sets <c>Truncated</c>.
+        /// </summary>
+        public const long MaxOverlapVisits = 10_000_000;
+
+        /// <summary>
+        /// Largest absolute bbox coordinate (metres) a node may carry; a node beyond it is refused as <c>invalid-node</c>.
+        /// This guards the spatial grid against overflow (an extent that is infinite or NaN); it is NOT a plausibility
+        /// check. Real shared-coordinate models sit far out: zone-prefixed eastings are about 3.25e7 m in German ETRS89/UTM
+        /// (EPSG:4647) and about 3.95e7 m in Chinese CGCS2000 3-degree GK, and all of those must load.
+        /// </summary>
+        public const double MaxCoordinate = 1e9;
+
         private const string DocumentKind = GraphNodeKinds.Document;
         private const string IsLinkProp = "isLink";
 
@@ -280,6 +298,9 @@ namespace RvtDevHarness.Graph
             if (cursor.Length < 4 || cursor[0] != tag || dot < 2 || dot >= cursor.Length - 1)
                 throw new GraphStoreException("bad-cursor", "the cursor is not valid for this query");
             if (!AllDigits(cursor, 1, dot) || !AllDigits(cursor, dot + 1, cursor.Length))
+                throw new GraphStoreException("bad-cursor", "the cursor is not valid for this query");
+            // Canonical decimal only: "0" is fine, "01" and "00" are not (one cursor, one spelling).
+            if ((dot - 1 > 1 && cursor[1] == '0') || (cursor.Length - dot - 1 > 1 && cursor[dot + 1] == '0'))
                 throw new GraphStoreException("bad-cursor", "the cursor is not valid for this query");
             if (!long.TryParse(cursor.Substring(1, dot - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var generation)
                 || !int.TryParse(cursor.Substring(dot + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
@@ -453,6 +474,12 @@ namespace RvtDevHarness.Graph
 
         public GraphPage<GraphOverlapPair> Overlaps(GraphNodeFilter a, GraphNodeFilter b, string? cursor = null, int limit = DefaultLimit, CancellationToken ct = default)
         {
+            return OverlapsCore(a, b, cursor, limit, MaxOverlapVisits, ct);
+        }
+
+        // The cap is a parameter so a test can reach it with a few boxes; the public surface always passes MaxOverlapVisits.
+        internal GraphPage<GraphOverlapPair> OverlapsCore(GraphNodeFilter a, GraphNodeFilter b, string? cursor, int limit, long maxVisits, CancellationToken ct = default)
+        {
             RequireRead();
             ct.ThrowIfCancellationRequested();
             CheckLimit(limit);
@@ -460,8 +487,11 @@ namespace RvtDevHarness.Graph
             var st = _state;
             var items = new List<GraphOverlapPair>();
             var candidates = new List<int>();
+            int[]? stamp = null; // the grid's dedupe scratch, one array per call, allocated at the first grid query
+            var epoch = 0;
             var total = 0;
             var iter = 0;
+            var budget = maxVisits;
             var truncated = false;
             for (var slotA = 0; slotA < st.SlotCount && !truncated; slotA++)
             {
@@ -473,11 +503,26 @@ namespace RvtDevHarness.Graph
                 if (!Matches(nodeA, a)) continue;
 
                 candidates.Clear();
-                st.Grid.Query(boxA, candidates);
+                stamp ??= new int[st.SlotCount];
+                if (!st.Grid.Query(boxA, candidates, stamp, ref epoch, ref budget))
+                {
+                    truncated = true;
+                    break;
+                }
+
                 candidates.Sort();
                 for (var k = 0; k < candidates.Count; k++)
                 {
                     if ((++iter & 1023) == 0) ct.ThrowIfCancellationRequested();
+
+                    // Every candidate counts too, matching or not: MaxOverlapScan bounds the pairs found, the budget
+                    // (shared with the grid's cell walk) bounds the work. Reaching it ends the whole scan.
+                    if (--budget <= 0)
+                    {
+                        truncated = true;
+                        break;
+                    }
+
                     var slotB = candidates[k];
                     if (slotB == slotA || !st.Alive[slotB]) continue;
                     var boxB = st.Boxes[slotB];
@@ -707,7 +752,24 @@ namespace RvtDevHarness.Graph
             var b = node.Bbox;
             if (b != null && !(b.MinX <= b.MaxX && b.MinY <= b.MaxY && b.MinZ <= b.MaxZ))
                 throw new GraphStoreException("invalid-node", where + ": bbox of '" + node.Key + "' has a Min greater than its Max");
+            // The key is exactly "<document>|<uid>" and the document has no '|' (what the batch format enforces on read).
+            if (node.Document is null || node.Uid is null
+                || node.Document.IndexOf(GraphKeys.DocumentSeparator) >= 0
+                || !string.Equals(node.Key, node.Document + GraphKeys.DocumentSeparator + node.Uid, StringComparison.Ordinal))
+                throw new GraphStoreException("invalid-node", where + ": key '" + node.Key + "' is not '<document>|<uid>' of a document without '|'");
+            var isDocumentKind = string.Equals(node.Kind, DocumentKind, StringComparison.Ordinal);
+            var hasDocumentUid = string.Equals(node.Uid, GraphKeys.DocumentUid, StringComparison.Ordinal);
+            if (isDocumentKind && !hasDocumentUid)
+                throw new GraphStoreException("invalid-node", where + ": '" + node.Key + "' is a document node but its uid is not '" + GraphKeys.DocumentUid + "'");
+            if (hasDocumentUid && !isDocumentKind)
+                throw new GraphStoreException("invalid-node", where + ": '" + node.Key + "' has the document uid '" + GraphKeys.DocumentUid + "' but is not a document node");
+            if (b != null && !(WithinBound(b.MinX) && WithinBound(b.MinY) && WithinBound(b.MinZ)
+                               && WithinBound(b.MaxX) && WithinBound(b.MaxY) && WithinBound(b.MaxZ)))
+                throw new GraphStoreException("invalid-node", where + ": bbox of '" + node.Key + "' has a coordinate beyond +-" + MaxCoordinate.ToString("R", CultureInfo.InvariantCulture) + " m");
         }
+
+        // False for NaN too.
+        private static bool WithinBound(double v) => Math.Abs(v) <= MaxCoordinate;
 
         private static void EnsureCapacity(State st, int needed)
         {
@@ -875,6 +937,10 @@ namespace RvtDevHarness.Graph
             st.Index.Remove(node.Key);
             st.NodeKindCount[NodeKindIndex[node.Kind]]--;
             st.DocumentSlots.Remove(slot);
+            // A document is its KEY ("<doc>|$document"); only removing that node drops the document's stale mark.
+            // (Built by hand: GraphKeys.NodeKey throws on a document key containing '|', and this runs mid-apply.)
+            if (string.Equals(node.Key, node.Document + GraphKeys.DocumentSeparator + GraphKeys.DocumentUid, StringComparison.Ordinal))
+                st.Stale.Remove(node.Document);
             foreach (var prefix in OwnerPrefixes(node.Key))
             {
                 if (st.Descendants.TryGetValue(prefix, out var set))

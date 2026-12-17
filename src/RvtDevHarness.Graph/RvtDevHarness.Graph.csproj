@@ -15,4 +15,9 @@
     <Compile Include="..\RvtDevHarness.Core\Graph\GraphBatchFormat.cs" Link="Linked\GraphBatchFormat.cs" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The overlap-visit cap is injectable (an internal overload) so a unit test can hit it with a few boxes. -->
+    <InternalsVisibleTo Include="RvtDevHarness.Tests.Unit" />
+  </ItemGroup>
+
 </Project>

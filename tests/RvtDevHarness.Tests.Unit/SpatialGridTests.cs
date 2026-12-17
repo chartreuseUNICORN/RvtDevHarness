@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
@@ -39,6 +40,11 @@ namespace RvtDevHarness.Tests.Unit
             var grid = new SpatialGrid();
             grid.Rebuild(boxes);
 
+            // Placement, not just hits: an origin fixed at 0 would push every site-coordinate box into the
+            // overflow list, which still finds them.
+            Assert.That(grid.OverflowCount, Is.EqualTo(0));
+            Assert.That(grid.Count, Is.EqualTo(3));
+
             Assert.That(Hits(grid, boxes, Box(350001, 4500001, 1, 350005, 4500005, 2)), Is.EqualTo(new[] { 0 }));
             Assert.That(Hits(grid, boxes, Box(350011, 4500011, 1, 350011.5, 4500011.5, 2)), Is.EqualTo(new[] { 1 }));
             Assert.That(Hits(grid, boxes, Box(350050, 4500050, 0, 350051, 4500051, 3)), Is.Empty);
@@ -56,6 +62,9 @@ namespace RvtDevHarness.Tests.Unit
             };
             var grid = new SpatialGrid();
             grid.Rebuild(boxes);
+
+            Assert.That(grid.OverflowCount, Is.EqualTo(0));
+            Assert.That(grid.Count, Is.EqualTo(3));
 
             Assert.That(Hits(grid, boxes, Box(-1995, -1995, 0, -1992, -1992, 0.5)), Is.EqualTo(new[] { 0 }));
             Assert.That(Hits(grid, boxes, Box(-1948, -1948, 0, -1945, -1945, 0.5)), Is.EqualTo(new[] { 1 }));
@@ -180,6 +189,120 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Candidates(grid, Box(128, 128, 0, 129, 129, 1)), Does.Contain(2));
             Assert.That(Candidates(grid, Box(0.5, 0.5, 0, 0.6, 0.6, 1)), Does.Contain(2).And.Contain(0));
             Assert.That(Candidates(grid, Box(255.5, 255.5, 0, 255.6, 255.6, 1)), Does.Contain(2).And.Contain(1));
+        }
+
+        [Test]
+        public void Rebuild_NonFiniteExtent_AllOverflow_NoThrow()
+        {
+            // Finite boxes whose union extent is not finite (1e308 - -1e308 is +Infinity): on X only, with a
+            // flat Y extent (the NaN cell count then makes the cell array size negative: the audit's
+            // OverflowException), and on both axes.
+            foreach (var (yFar, h) in new[] { (0.0, 0.0), (9e307, 1.0) })
+            {
+                var boxes = new List<Aabb>
+                {
+                    Box(-1e308, -yFar, 0, -9e307, -yFar + h, 1),
+                    Box(9e307, yFar, 0, 1e308, yFar + h, 1),
+                };
+                var grid = new SpatialGrid();
+                Assert.DoesNotThrow(() => grid.Rebuild(boxes), "yFar=" + yFar);
+
+                Assert.That(grid.Count, Is.EqualTo(2));
+                Assert.That(grid.OverflowCount, Is.EqualTo(2), "no usable cell layout, so every box is in the overflow list");
+                Assert.That(Hits(grid, boxes, Box(9.5e307, yFar, 0.2, 9.6e307, yFar + 0.5, 0.7)), Is.EqualTo(new[] { 1 }));
+                Assert.That(Hits(grid, boxes, Box(-9.9e307, -yFar, 0.2, -9.5e307, -yFar + 0.5, 0.7)), Is.EqualTo(new[] { 0 }));
+
+                // The grid is usable afterwards: Add/Remove go through the same overflow decision.
+                var extra = Box(0, 0, 0, 1, 1, 1);
+                grid.Add(2, extra);
+                Assert.That(Candidates(grid, extra), Does.Contain(2));
+                grid.Remove(2, extra);
+                Assert.That(grid.Count, Is.EqualTo(2));
+
+                // A later rebuild over sane boxes recovers a real grid.
+                var sane = new List<Aabb> { Box(0, 0, 0, 1, 1, 1), Box(5, 5, 0, 6, 6, 1) };
+                grid.Rebuild(sane);
+                Assert.That(grid.OverflowCount, Is.EqualTo(0));
+                Assert.That(grid.Count, Is.EqualTo(2));
+            }
+        }
+
+        [Test]
+        public void Query_SharedStamp_MatchesPlainQuery_AndEpochWraps()
+        {
+            var boxes = new List<Aabb> { Box(0, 0, 0, 10, 10, 10), Box(50, 50, 0, 60, 60, 10), Box(5, 5, 0, 55, 55, 10) };
+            var grid = new SpatialGrid();
+            grid.Rebuild(boxes);
+
+            // One stamp array across queries: nothing from an earlier query leaks into the next, and a box that
+            // sits in several cells is reported once.
+            var stamp = new int[boxes.Count];
+            var epoch = 0;
+            long budget = long.MaxValue;
+            foreach (var q in new[] { Box(1, 1, 0, 2, 2, 1), Box(51, 51, 0, 52, 52, 1), Box(0, 0, 0, 60, 60, 1), Box(1, 1, 0, 2, 2, 1) })
+            {
+                var got = new List<int>();
+                Assert.That(grid.Query(q, got, stamp, ref epoch, ref budget), Is.True);
+                got.Sort();
+                Assert.That(got, Is.EqualTo(Candidates(grid, q)));
+                Assert.That(got.Distinct().Count(), Is.EqualTo(got.Count), "no duplicates");
+            }
+
+            Assert.That(epoch, Is.EqualTo(4), "one epoch per query");
+
+            // At int.MaxValue the array is cleared and the epoch restarts at 1 (stale marks must not hide slots).
+            epoch = int.MaxValue;
+            for (var i = 0; i < stamp.Length; i++) stamp[i] = 1;
+            var afterWrap = new List<int>();
+            Assert.That(grid.Query(Box(1, 1, 0, 2, 2, 1), afterWrap, stamp, ref epoch, ref budget), Is.True);
+            Assert.That(epoch, Is.EqualTo(1));
+            afterWrap.Sort();
+            Assert.That(afterWrap, Is.EqualTo(Candidates(grid, Box(1, 1, 0, 2, 2, 1))));
+            Assert.That(afterWrap, Is.Not.Empty);
+
+            // A stamp array shorter than the largest slot is refused rather than indexed out of range.
+            var shortStamp = new int[1];
+            var e2 = 0;
+            Assert.Throws<ArgumentException>(() => grid.Query(Box(1, 1, 0, 2, 2, 1), new List<int>(), shortStamp, ref e2, ref budget));
+        }
+
+        [Test]
+        public void Query_Budget_ChargesCellsAndEntries_StopsWhenExhausted()
+        {
+            // Three boxes stacked in ONE 1 m cell (0.5 m boxes; a 1 m extent would make the grid 2 x 2 cells).
+            var boxes = new List<Aabb> { Box(0, 0, 0, 0.5, 0.5, 1), Box(0, 0, 0, 0.5, 0.5, 1), Box(0, 0, 0, 0.5, 0.5, 1) };
+            var grid = new SpatialGrid();
+            grid.Rebuild(boxes);
+            var stamp = new int[8];
+            var epoch = 0;
+
+            // 1 cell + 3 entries = 4 units; a complete walk leaves the rest of the budget.
+            var slots = new List<int>();
+            long budget = 100;
+            Assert.That(grid.Query(boxes[0], slots, stamp, ref epoch, ref budget), Is.True);
+            Assert.That(budget, Is.EqualTo(96));
+            Assert.That(slots.OrderBy(x => x), Is.EqualTo(new[] { 0, 1, 2 }));
+
+            // Exhausted mid-walk (4 units are needed to finish and the budget reaches 0 first): false, early.
+            foreach (var start in new long[] { 1, 2, 3, 4 })
+            {
+                slots.Clear();
+                budget = start;
+                Assert.That(grid.Query(boxes[0], slots, stamp, ref epoch, ref budget), Is.False, "budget " + start);
+                Assert.That(slots.Count, Is.LessThan(3), "budget " + start);
+            }
+
+            // The overflow list is charged too.
+            var far = Box(1000, 1000, 0, 1001, 1001, 1);
+            grid.Add(3, far);
+            slots.Clear();
+            budget = 5; // 1 cell + 3 entries, then the overflow entry would take it to 0
+            Assert.That(grid.Query(boxes[0], slots, stamp, ref epoch, ref budget), Is.False);
+
+            // The plain overload is unlimited and sizes its own stamp.
+            slots.Clear();
+            grid.Query(boxes[0], slots);
+            Assert.That(slots.OrderBy(x => x), Is.EqualTo(new[] { 0, 1, 2, 3 }));
         }
 
         [Test]
