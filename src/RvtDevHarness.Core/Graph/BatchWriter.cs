@@ -20,7 +20,7 @@ namespace RvtDevHarness.Core.Graph
     /// <summary>Where extraction writes records; implemented by <see cref="GenerationWriter"/>.</summary>
     internal interface IGraphBatchSink
     {
-        /// <summary>rawId is -1 when the node has no ElementId (document, connector, link instance).</summary>
+        /// <summary>rawId is -1 when the node has no ElementId (document, connector). A link instance is a real element and passes its own ElementId.</summary>
         void WriteNode(GraphNode node, long rawId);
 
         /// <summary>The kinds of the two end nodes pick the edges.&lt;edge&gt;.&lt;from&gt;.&lt;to&gt;.ndjson file.</summary>

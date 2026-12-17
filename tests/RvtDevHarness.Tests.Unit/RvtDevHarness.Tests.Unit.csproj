@@ -121,6 +121,15 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphOps.cs">
       <Link>Linked\GraphOps.cs</Link>
     </Compile>
+    <!-- WP-KG.6a: the Revit-free rules behind GraphExtractor (document keys, units, 4x4 and box math). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphExtractionMath.cs">
+      <Link>Linked\GraphExtractionMath.cs</Link>
+    </Compile>
+    <!-- WP-KG.6b: the Revit-free change relay and the composite/switchable app-event sinks (the Revit adapter of
+         the change sink is deliberately NOT linked). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphChangeRelay.cs">
+      <Link>Linked\GraphChangeRelay.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
