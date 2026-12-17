@@ -110,6 +110,13 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\Graph\BatchWriter.cs">
       <Link>Linked\BatchWriter.cs</Link>
     </Compile>
+    <!-- WP-KG.5b: the Revit-free source contract (IGraphSource, ExtractionCursor) and the delta pump. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphSource.cs">
+      <Link>Linked\GraphSource.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\DeltaPump.cs">
+      <Link>Linked\DeltaPump.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\ShimLog.cs">
