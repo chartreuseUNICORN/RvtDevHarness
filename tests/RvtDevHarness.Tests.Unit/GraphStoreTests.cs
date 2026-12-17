@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1639,6 +1640,452 @@ namespace RvtDevHarness.Tests.Unit
                 "sorted ordinally by document key (the key the manifest and replace-document use)");
             Assert.That(docs.Select(d => d.Title), Is.EqualTo(new[] { "Linked arch", "Explicit false", "Stringly", "Main model" }));
             Assert.That(docs.Select(d => d.IsLink), Is.EqualTo(new[] { true, false, false, false }));
+        }
+
+        // ---- prune-children (WP-KG.2d) ---------------------------------------------------------------------
+
+        private static string C(string owner, int n) => GraphKeys.ConnectorKey(owner, n);
+
+        [Test]
+        public async Task Prune_RemovesNonKept_KeepsKept()
+        {
+            var s = await LoadedAsync(Basic());
+            var e1c1 = C(E1, 1);
+            var e1c2 = C(E1, 2);
+            var e2c1 = C(E2, 1);
+            long conn0 = 0, hasConn0 = 0, connTo0 = 0, edges0 = 0;
+            await WithRead(s, () =>
+            {
+                var c = s.CountsByKind();
+                conn0 = c.NodesByKind[GraphNodeKinds.Connector];
+                hasConn0 = c.EdgesByKind[GraphEdgeKinds.HasConnector];
+                connTo0 = c.EdgesByKind[GraphEdgeKinds.ConnectsTo];
+                edges0 = c.EdgesByKind.Values.Sum();
+            });
+            var gen = s.Generation;
+
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E1, new[] { e1c1 }) }));
+
+            Assert.That(s.Generation, Is.EqualTo(gen + 1));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(e1c2), Is.Null, "the non-kept connector is gone");
+                Assert.That(s.GetByKey(e1c1), Is.Not.Null);
+                Assert.That(s.GetByKey(E1), Is.Not.Null, "the owner is never touched");
+                Assert.That(s.Neighbours(E1, GraphEdgeKinds.HasConnector, EdgeDirection.Out).Items.Select(n => n.Key),
+                    Is.EqualTo(new[] { e1c1 }), "its has-connector edge went with it, the kept one stays");
+                Assert.That(s.Neighbours(e2c1, GraphEdgeKinds.ConnectsTo, EdgeDirection.In).TotalCount, Is.EqualTo(0),
+                    "E1#2 -> E2#1 went with E1#2");
+                Assert.That(s.Neighbours(e2c1, GraphEdgeKinds.HasConnector, EdgeDirection.In).TotalCount, Is.EqualTo(1));
+
+                var c = s.CountsByKind();
+                Assert.That(c.NodesByKind[GraphNodeKinds.Connector], Is.EqualTo(conn0 - 1));
+                Assert.That(c.EdgesByKind[GraphEdgeKinds.HasConnector], Is.EqualTo(hasConn0 - 1));
+                Assert.That(c.EdgesByKind[GraphEdgeKinds.ConnectsTo], Is.EqualTo(connTo0 - 1));
+                Assert.That(c.EdgesByKind.Values.Sum(), Is.EqualTo(edges0 - 2), "exactly two edges drop");
+            });
+        }
+
+        [Test]
+        public async Task Prune_EmptyKeep_RemovesAllChildren_NotTheOwner()
+        {
+            var s = await LoadedAsync(Basic());
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E1, new string[0]) }));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(E1), Is.Not.Null);
+                Assert.That(s.GetByKey(C(E1, 1)), Is.Null);
+                Assert.That(s.GetByKey(C(E1, 2)), Is.Null);
+                Assert.That(s.Neighbours(E1, GraphEdgeKinds.HasConnector, EdgeDirection.Out).TotalCount, Is.EqualTo(0));
+                Assert.That(s.Neighbours(E1, GraphEdgeKinds.InModel, EdgeDirection.Out).TotalCount, Is.EqualTo(1), "the owner's own edges stay");
+                Assert.That(s.CountsByKind().NodesByKind[GraphNodeKinds.Connector], Is.EqualTo(4));
+            });
+        }
+
+        [Test]
+        public async Task Prune_CascadesToGrandchildren()
+        {
+            var grand = GraphKeys.NodeKey(Doc, "E1#2#9");
+            var grandNode = Node(Doc, "E1#2#9", GraphNodeKinds.Connector, "grandchild");
+
+            var s = await LoadedAsync(Basic());
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.UpsertNode(grandNode) }));
+            await WithRead(s, () => Assert.That(s.GetByKey(grand), Is.Not.Null));
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E1, new string[0]) }));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(grand), Is.Null);
+                Assert.That(s.GetByKey(C(E1, 2)), Is.Null);
+                Assert.That(s.GetByKey(C(E1, 1)), Is.Null);
+            });
+
+            // Variant: keeping only the grandchild does not save it when its parent E1#2 is not kept (rule: the cascade).
+            var s2 = await LoadedAsync(Basic());
+            await WithWrite(s2, () => s2.ApplyDelta(new[] { GraphDeltaRecord.UpsertNode(grandNode) }));
+            await WithWrite(s2, () => s2.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E1, new[] { grand }) }));
+            await WithRead(s2, () =>
+            {
+                Assert.That(s2.GetByKey(grand), Is.Null, "its existing ancestor E1#2 is not kept, so it goes with it");
+                Assert.That(s2.GetByKey(C(E1, 2)), Is.Null);
+                Assert.That(s2.GetByKey(C(E1, 1)), Is.Null);
+            });
+
+            // Keeping the parent AND the grandchild keeps both; E1#1 goes.
+            var s3 = await LoadedAsync(Basic());
+            await WithWrite(s3, () => s3.ApplyDelta(new[] { GraphDeltaRecord.UpsertNode(grandNode) }));
+            await WithWrite(s3, () => s3.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E1, new[] { C(E1, 2), grand }) }));
+            await WithRead(s3, () =>
+            {
+                Assert.That(s3.GetByKey(grand), Is.Not.Null);
+                Assert.That(s3.GetByKey(C(E1, 2)), Is.Not.Null);
+                Assert.That(s3.GetByKey(C(E1, 1)), Is.Null);
+            });
+        }
+
+        [Test]
+        public async Task Prune_OtherOwners_Untouched()
+        {
+            var f = Basic();
+            // E10 shares the textual prefix "d1|E1" with E1 but is NOT its owner (no '#').
+            var e10 = GraphKeys.NodeKey(Doc, "E10");
+            f.Nodes.Add(Node(Doc, "E10", GraphNodeKinds.Element, "Ten", "Ducts"));
+            f.Nodes.Add(Node(Doc, GraphKeys.ConnectorUid("E10", 1), GraphNodeKinds.Connector, "Ten/1"));
+            f.Edges.Add(Edge(GraphEdgeKinds.HasConnector, e10, C(e10, 1)));
+            var s = await LoadedAsync(f);
+
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E1, new string[0]) }));
+
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(C(E1, 1)), Is.Null);
+                Assert.That(s.GetByKey(C(E1, 2)), Is.Null);
+                Assert.That(s.GetByKey(e10), Is.Not.Null);
+                Assert.That(s.GetByKey(C(e10, 1)), Is.Not.Null, "d1|E10#1 does not start with 'd1|E1#'");
+                Assert.That(s.GetByKey(C(E2, 1)), Is.Not.Null);
+                Assert.That(s.GetByKey(C(E2, 2)), Is.Not.Null);
+                Assert.That(s.GetByKey(C(E3, 1)), Is.Not.Null);
+                Assert.That(s.Neighbours(e10, GraphEdgeKinds.HasConnector, EdgeDirection.Out).TotalCount, Is.EqualTo(1));
+            });
+        }
+
+        [Test]
+        public async Task Prune_AbsentOwner_IsNoOp_ButBumpsGeneration()
+        {
+            var s = await LoadedAsync(Basic());
+            var gen = s.Generation;
+
+            var beforeNoop = "";
+            await WithRead(s, () => beforeNoop = Snapshot(s));
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren("d1|NOPE", new string[0]) }));
+            await WithRead(s, () => Assert.That(Snapshot(s).Replace("gen=" + s.Generation, ""), Is.EqualTo(beforeNoop.Replace("gen=" + gen, "")),
+                "an absent owner changes nothing but the generation"));
+            // A kept key that is not in the store is ignored and never creates a node.
+            await WithWrite(s, () => s.ApplyDelta(new[] { GraphDeltaRecord.PruneChildren(E3, new[] { C(E3, 1), C(E3, 77) }) }));
+
+            Assert.That(s.Generation, Is.EqualTo(gen + 2));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(C(E3, 77)), Is.Null);
+                Assert.That(s.GetByKey(C(E3, 2)), Is.Null, "E3#2 was not kept");
+                Assert.That(s.GetByKey(C(E3, 1)), Is.Not.Null);
+                Assert.That(s.GetByKey(E3), Is.Not.Null);
+                Assert.That(s.Nodes(new GraphNodeFilter()).TotalCount, Is.EqualTo(11));
+            });
+        }
+
+        // The factory cannot build an invalid record, so the store's own re-check is exercised with records built
+        // through the private constructor (what a hostile in-process caller could do).
+        private static GraphDeltaRecord ForgedPrune(string? key, List<string>? keep)
+        {
+            var ctor = typeof(GraphDeltaRecord).GetConstructor(
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, null, new[] { typeof(string) }, null)!;
+            var rec = (GraphDeltaRecord)ctor.Invoke(new object[] { GraphDeltaOps.PruneChildren });
+            typeof(GraphDeltaRecord).GetProperty("Key")!.SetValue(rec, key);
+            typeof(GraphDeltaRecord).GetProperty("Keep")!.SetValue(rec, keep);
+            return rec;
+        }
+
+        [Test]
+        public async Task Prune_StoreRevalidates_ForgedRecords()
+        {
+            var s = await LoadedAsync(Basic());
+            var tooMany = new List<string>();
+            for (var i = 1; i <= GraphLimits.MaxPruneKeep + 1; i++) tooMany.Add(E1 + "#" + i);
+            var bad = new[]
+            {
+                ForgedPrune(null, new List<string>()),
+                ForgedPrune("", new List<string>()),
+                ForgedPrune(E1, null),
+                ForgedPrune(E1, new List<string> { E1 }),
+                ForgedPrune(E1, new List<string> { E1 + "#" }),
+                ForgedPrune(E1, new List<string> { GraphKeys.NodeKey(Doc, "E10") + "#1" }),
+                ForgedPrune(E1, new List<string> { GraphKeys.NodeKey("d2", "E1") + "#1" }),
+                ForgedPrune(E1, new List<string> { GraphKeys.NodeKey(Doc, "e1") + "#1" }),
+                ForgedPrune(E1, new List<string> { "" }),
+                ForgedPrune(E1, new List<string> { C(E1, 1), C(E1, 1) }),
+                ForgedPrune(E1, tooMany),
+            };
+
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+                for (var i = 0; i < bad.Length; i++)
+                {
+                    var rec = bad[i];
+                    // preceded by a harmless valid record so the refusal also proves "nothing applied"
+                    var ex = Refusal(() => s.ApplyDelta(new[] { GraphDeltaRecord.DeleteNode(E3), rec }), "invalid-node");
+                    Assert.That(ex.Message, Does.Contain("record 1"), "case " + i);
+                    Assert.That(Snapshot(s), Is.EqualTo(before), "case " + i);
+                }
+            }
+        }
+
+        [Test]
+        public async Task Prune_UnderDelta_SimulationMirrors()
+        {
+            var s = await LoadedAsync(Basic());
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+
+                // 1. a pruned child can no longer be the source of replace-out-edges
+                var ex = Refusal(() => s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.PruneChildren(E1, new[] { C(E1, 1) }),
+                    GraphDeltaRecord.ReplaceOutEdges(C(E1, 2), new[] { Edge(GraphEdgeKinds.ConnectsTo, C(E1, 2), C(E2, 2)) }),
+                }), "unknown-key");
+                Assert.That(ex.Message, Does.Contain("record 1"));
+                Assert.That(Snapshot(s), Is.EqualTo(before));
+                Assert.That(s.GetByKey(C(E1, 2)), Is.Not.Null);
+
+                // 2. ... nor the target of an edge
+                ex = Refusal(() => s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.PruneChildren(E1, new[] { C(E1, 1) }),
+                    GraphDeltaRecord.ReplaceOutEdges(E1, new[] { Edge(GraphEdgeKinds.HasConnector, E1, C(E1, 2)) }),
+                }), "dangling-edge");
+                Assert.That(ex.Message, Does.Contain("record 1"));
+                Assert.That(Snapshot(s), Is.EqualTo(before));
+
+                // 3. the kept child stays a valid source and target in the same call
+                s.ApplyDelta(new[]
+                {
+                    GraphDeltaRecord.PruneChildren(E1, new[] { C(E1, 1) }),
+                    GraphDeltaRecord.ReplaceOutEdges(E1, new[] { Edge(GraphEdgeKinds.HasConnector, E1, C(E1, 1)) }),
+                    GraphDeltaRecord.ReplaceOutEdges(C(E1, 1), new[] { Edge(GraphEdgeKinds.ConnectsTo, C(E1, 1), C(E2, 2)) }),
+                });
+                Assert.That(s.GetByKey(C(E1, 2)), Is.Null);
+                Assert.That(s.Neighbours(C(E1, 1), GraphEdgeKinds.ConnectsTo, EdgeDirection.Out).Items.Select(n => n.Key),
+                    Is.EqualTo(new[] { C(E2, 2) }));
+            }
+        }
+
+        [Test]
+        public async Task Prune_UpsertThenPrune_SameDelta()
+        {
+            var e1c3 = C(E1, 3);
+            var c3 = Node(Doc, GraphKeys.ConnectorUid("E1", 3), GraphNodeKinds.Connector, "fresh");
+
+            var s = await LoadedAsync(Basic());
+            await WithWrite(s, () => s.ApplyDelta(new[]
+            {
+                GraphDeltaRecord.UpsertNode(c3),
+                GraphDeltaRecord.PruneChildren(E1, new[] { e1c3 }),
+            }));
+            await WithRead(s, () =>
+            {
+                Assert.That(s.GetByKey(e1c3), Is.Not.Null);
+                Assert.That(s.GetByKey(C(E1, 1)), Is.Null);
+                Assert.That(s.GetByKey(C(E1, 2)), Is.Null);
+            });
+
+            var s2 = await LoadedAsync(Basic());
+            await WithWrite(s2, () => s2.ApplyDelta(new[]
+            {
+                GraphDeltaRecord.UpsertNode(c3),
+                GraphDeltaRecord.PruneChildren(E1, new string[0]),
+            }));
+            await WithRead(s2, () =>
+            {
+                Assert.That(s2.GetByKey(e1c3), Is.Null, "an upsert earlier in the same delta is pruned too");
+                Assert.That(s2.GetByKey(C(E1, 1)), Is.Null);
+            });
+
+            var s3 = await LoadedAsync(Basic());
+            var again = Node(Doc, GraphKeys.ConnectorUid("E1", 1), GraphNodeKinds.Connector, "back");
+            await WithWrite(s3, () => s3.ApplyDelta(new[]
+            {
+                GraphDeltaRecord.PruneChildren(E1, new string[0]),
+                GraphDeltaRecord.UpsertNode(again),
+                GraphDeltaRecord.ReplaceOutEdges(E1, new[] { Edge(GraphEdgeKinds.HasConnector, E1, C(E1, 1)) }),
+            }));
+            await WithRead(s3, () =>
+            {
+                Assert.That(s3.GetByKey(C(E1, 1))!.Name, Is.EqualTo("back"), "an upsert after the prune re-adds the key");
+                Assert.That(s3.GetByKey(C(E1, 2)), Is.Null);
+            });
+        }
+
+        [Test]
+        public async Task Prune_Interop_BatchWriterDelta_AppliedByStore()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "rvtharness-kg2d-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var w = new BatchWriter(root);
+                using (var g = w.BeginGeneration())
+                {
+                    g.WriteNode(Node(Doc, "E1", GraphNodeKinds.Element, "Duct One", "Ducts", Box(0, 0, 0, 2, 2, 2)), 1);
+                    g.Complete(new[] { new GraphDocumentInfo(Doc, "D1.rvt", false) }, new DateTime(2026, 12, 17, 10, 30, 0, DateTimeKind.Utc));
+                }
+
+                var seq = w.WriteDelta(new[]
+                {
+                    GraphDeltaRecord.UpsertNode(Node(Doc, "E1", GraphNodeKinds.Element, "Duct One (re-read)", "Ducts", Box(0, 0, 0, 2, 2, 2))),
+                    GraphDeltaRecord.PruneChildren(E1, new[] { C(E1, 1) }),
+                    GraphDeltaRecord.ReplaceOutEdges(E1, new GraphEdge[0]),
+                });
+
+                var path = Path.Combine(root, GraphBatchFormat.GenerationDirName(w.CurrentGeneration()), GraphBatchFormat.DeltaFileName(seq));
+                List<GraphDeltaRecord> records;
+                using (var reader = File.OpenText(path))
+                {
+                    records = new List<GraphDeltaRecord>(GraphBatchReader.ReadDeltas(reader));
+                }
+
+                Assert.That(records.Select(r => r.Op), Is.EqualTo(new[] { GraphDeltaOps.UpsertNode, GraphDeltaOps.PruneChildren, GraphDeltaOps.ReplaceOutEdges }));
+                Assert.That(records[1].Keep, Is.EqualTo(new[] { C(E1, 1) }));
+
+                var s = await LoadedAsync(Basic());
+                await WithWrite(s, () => s.ApplyDelta(records));
+                await WithRead(s, () =>
+                {
+                    Assert.That(s.GetByKey(C(E1, 2)), Is.Null);
+                    Assert.That(s.GetByKey(C(E1, 1)), Is.Not.Null);
+                    Assert.That(s.GetByKey(E1)!.Name, Is.EqualTo("Duct One (re-read)"));
+                });
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(root)) Directory.Delete(root, true);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        // R3-1 (KG.2c audit round 3): the overlap dedupe stamp and epoch are PER CALL. Many readers hold one read
+        // lease each and scan the same store at once; every result must equal the serial baseline.
+        [Test]
+        public async Task Overlaps_ConcurrentReaders_EqualSerialBaseline()
+        {
+            const int columns = 55;
+            const int elements = 3000;
+            var f = new Fixture();
+            f.Nodes.Add(Node(Doc, "SITE", GraphNodeKinds.Element, "Site", "Site", Box(0, 0, 0, 1000, 1000, 10)));
+            for (var i = 0; i < elements; i++)
+            {
+                var x = (i % columns) * 10.0;
+                var y = (i / columns) * 10.0;
+                // 12 m boxes on a 10 m pitch: each overlaps its neighbours
+                f.Nodes.Add(Node(Doc, "G" + i, GraphNodeKinds.Element, "G" + i, i % 2 == 0 ? "Ducts" : "Pipes",
+                    Box(x, y, 0, x + 12, y + 12, 2)));
+            }
+
+            var s = await LoadedAsync(f);
+            var ducts = new GraphNodeFilter { Category = "Ducts" };
+            var pipes = new GraphNodeFilter { Category = "Pipes" };
+            var site = new GraphNodeFilter { Category = "Site" };
+            var any = new GraphNodeFilter();
+            var pairs = new[]
+            {
+                Tuple.Create(site, any),
+                Tuple.Create(ducts, pipes),
+                Tuple.Create(pipes, ducts),
+                Tuple.Create(ducts, any),
+            };
+
+            Func<string> runAll = () =>
+            {
+                var sb = new System.Text.StringBuilder();
+                foreach (var p in pairs)
+                {
+                    var page = s.Overlaps(p.Item1, p.Item2, null, 500);
+                    sb.Append(page.TotalCount).Append(page.Truncated ? "T" : "F").Append(':');
+                    foreach (var pair in page.Items) sb.Append(pair.A.Key).Append('|').Append(pair.B.Key).Append(';');
+                    sb.Append('\n');
+                }
+
+                return sb.ToString();
+            };
+
+            string baseline;
+            using (await s.Lease.AcquireReadAsync())
+            {
+                baseline = runAll();
+                foreach (var p in pairs) Assert.That(s.Overlaps(p.Item1, p.Item2, null, 500).TotalCount, Is.GreaterThan(0), "non-trivial");
+            }
+
+            const int taskCount = 12;
+            const int reps = 20;
+            var barrier = new ManualResetEventSlim(false);
+            var tasks = new List<Task<List<string>>>();
+            using (await s.Lease.AcquireReadAsync())
+            {
+                for (var t = 0; t < taskCount; t++)
+                {
+                    // LongRunning gives each task its own thread, so all twelve really run at once.
+                    tasks.Add(Task.Factory.StartNew(() =>
+                    {
+                        barrier.Wait();
+                        var mismatches = new List<string>();
+                        for (var r = 0; r < reps; r++)
+                        {
+                            var got = runAll();
+                            if (!string.Equals(got, baseline, StringComparison.Ordinal)) mismatches.Add(got);
+                        }
+
+                        return mismatches;
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+                }
+
+                barrier.Set();
+                var results = await Task.WhenAll(tasks);
+                var wrong = results.Sum(m => m.Count);
+                Assert.That(wrong, Is.EqualTo(0), "every concurrent result equals the serial baseline");
+            }
+        }
+
+        // R3-2 (KG.2c audit round 3): an empty document or uid is refused (the old `is null` check let "|u" through).
+        [Test]
+        public async Task ValidateNode_EmptyDocumentOrUid_Refused()
+        {
+            var emptyDoc = new GraphNode { Key = "|u", Kind = GraphNodeKinds.Element, Document = "", Uid = "u", Name = "n" };
+            var emptyUid = new GraphNode { Key = "d1|", Kind = GraphNodeKinds.Element, Document = "d1", Uid = "", Name = "n" };
+
+            var s = await LoadedAsync(Basic());
+            using (await s.Lease.AcquireWriteAsync())
+            {
+                var before = Snapshot(s);
+                foreach (var bad in new[] { emptyDoc, emptyUid })
+                {
+                    var f = Basic();
+                    f.Nodes.Add(bad);
+                    Refusal(() => s.BulkLoad(f.Nodes, f.Edges), "invalid-node");
+                    Refusal(() => s.ApplyDelta(new[] { GraphDeltaRecord.UpsertNode(bad) }), "invalid-node");
+                    Assert.That(Snapshot(s), Is.EqualTo(before));
+                }
+            }
+
+            var fresh = new GraphStore();
+            using (await fresh.Lease.AcquireWriteAsync())
+            {
+                Refusal(() => fresh.BulkLoad(new[] { emptyDoc }, new GraphEdge[0]), "invalid-node");
+                Refusal(() => fresh.BulkLoad(new[] { emptyUid }, new GraphEdge[0]), "invalid-node");
+                Assert.That(fresh.Generation, Is.EqualTo(0));
+            }
         }
     }
 }

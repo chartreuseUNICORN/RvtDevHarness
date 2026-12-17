@@ -657,6 +657,11 @@ namespace RvtDevHarness.Graph
             Interlocked.Increment(ref _generation);
         }
 
+        // Atomic two-pass apply. Ops: upsert-node, replace-out-edges, delete-node, replace-document, prune-children.
+        // The producer (DeltaPump) orders a file: replace-document, deletes, upserts, prune-children, replace-out-edges.
+        // Prune runs after the upserts so the element's own re-read connectors exist and are kept, and before
+        // replace-out-edges so no edge is rebuilt toward a connector the prune is about to remove (pass 1 simulates the
+        // prune and refuses such an edge as dangling-edge, leaving the store untouched).
         public void ApplyDelta(IEnumerable<GraphDeltaRecord> records, CancellationToken ct = default)
         {
             RequireWrite();
@@ -704,6 +709,13 @@ namespace RvtDevHarness.Graph
                         sim.Delete(rec.Key!);
                         break;
 
+                    case GraphDeltaOps.PruneChildren:
+                        if (string.IsNullOrEmpty(rec.Key) || rec.Keep is null)
+                            throw new GraphStoreException("invalid-node", where + "prune-children needs a key and a keep list");
+                        var keepSet = ValidatedKeepSet(rec.Key!, rec.Keep, where);
+                        sim.Prune(rec.Key!, keepSet);
+                        break;
+
                     case GraphDeltaOps.ReplaceDocument:
                         if (string.IsNullOrEmpty(rec.Document)
                             || !sim.Exists(rec.Document + GraphKeys.DocumentSeparator + GraphKeys.DocumentUid))
@@ -730,6 +742,9 @@ namespace RvtDevHarness.Graph
                     case GraphDeltaOps.DeleteNode:
                         DeleteWithCascade(st, rec.Key!);
                         break;
+                    case GraphDeltaOps.PruneChildren:
+                        PruneChildren(st, rec.Key!, new HashSet<string>(rec.Keep!, StringComparer.Ordinal));
+                        break;
                     case GraphDeltaOps.ReplaceDocument:
                         // The document's data stays queryable; it is only flagged as needing a rebuild.
                         st.Stale.Add(rec.Document!);
@@ -739,6 +754,29 @@ namespace RvtDevHarness.Graph
 
             if (st.Grid.NeedsRebuild) st.Grid.Rebuild(st.BoxView);
             Interlocked.Increment(ref _generation);
+        }
+
+        // Pass 1's re-check of a prune-children record (the same rules as GraphDeltaRecord.PruneChildren, which a hand-built
+        // or decoded record has already passed; the store does not trust that): at most MaxPruneKeep entries, each a
+        // strict descendant of the key (key + "#" + something, ordinal), no duplicates.
+        private static HashSet<string> ValidatedKeepSet(string key, List<string> keep, string where)
+        {
+            if (keep.Count > GraphLimits.MaxPruneKeep)
+                throw new GraphStoreException("invalid-node", where + "prune-children 'keep' has more than " + GraphLimits.MaxPruneKeep.ToString(CultureInfo.InvariantCulture) + " entries");
+            var prefix = key + GraphKeys.ConnectorSeparator;
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < keep.Count; i++)
+            {
+                var k = keep[i];
+                if (string.IsNullOrEmpty(k))
+                    throw new GraphStoreException("invalid-node", where + "prune-children keep entry is empty");
+                if (!k.StartsWith(prefix, StringComparison.Ordinal) || k.Length == prefix.Length)
+                    throw new GraphStoreException("invalid-node", where + "prune-children keep entry '" + k + "' is not a descendant of '" + key + "'");
+                if (!set.Add(k))
+                    throw new GraphStoreException("invalid-node", where + "prune-children duplicate keep entry '" + k + "'");
+            }
+
+            return set;
         }
 
         // ---- node / edge mechanics -------------------------------------------------------------------------
@@ -753,7 +791,7 @@ namespace RvtDevHarness.Graph
             if (b != null && !(b.MinX <= b.MaxX && b.MinY <= b.MaxY && b.MinZ <= b.MaxZ))
                 throw new GraphStoreException("invalid-node", where + ": bbox of '" + node.Key + "' has a Min greater than its Max");
             // The key is exactly "<document>|<uid>" and the document has no '|' (what the batch format enforces on read).
-            if (node.Document is null || node.Uid is null
+            if (string.IsNullOrEmpty(node.Document) || string.IsNullOrEmpty(node.Uid)
                 || node.Document.IndexOf(GraphKeys.DocumentSeparator) >= 0
                 || !string.Equals(node.Key, node.Document + GraphKeys.DocumentSeparator + node.Uid, StringComparison.Ordinal))
                 throw new GraphStoreException("invalid-node", where + ": key '" + node.Key + "' is not '<document>|<uid>' of a document without '|'");
@@ -904,6 +942,27 @@ namespace RvtDevHarness.Graph
             for (var i = 0; i < slots.Count; i++) RemoveSlot(st, slots[i]);
         }
 
+        // prune-children: delete-node on the filtered set of the key's descendants. Removes every stored descendant of
+        // `key` (key + "#" + ...) whose key is not in `keep`, with the usual cascade (a doomed node takes ITS descendants
+        // with it). The owner itself is never touched and need not exist; an absent or childless owner is a no-op. Cascade
+        // consequence: a kept key whose EXISTING ancestor under `key` is not kept goes with that ancestor; a kept key that
+        // is not in the store is ignored. Kept keys keep their slot, edges and box untouched. The doomed keys are
+        // snapshotted before anything is removed because RemoveSlot edits st.Descendants; a key a previous cascade already
+        // removed is a no-op in DeleteWithCascade. Never throws.
+        private static void PruneChildren(State st, string key, HashSet<string> keep)
+        {
+            if (!st.Descendants.TryGetValue(key, out var set)) return;
+            var doomed = new List<string>();
+            foreach (var slot in set)
+            {
+                var k = st.Nodes[slot]!.Key;
+                if (!keep.Contains(k)) doomed.Add(k);
+            }
+
+            doomed.Sort(StringComparer.Ordinal);
+            for (var i = 0; i < doomed.Count; i++) DeleteWithCascade(st, doomed[i]);
+        }
+
         private static void RemoveSlot(State st, int slot)
         {
             var node = st.Nodes[slot]!;
@@ -1014,6 +1073,31 @@ namespace RvtDevHarness.Graph
                 {
                     foreach (var slot in stored) _removed.Add(_st.Nodes[slot]!.Key);
                 }
+            }
+
+            // Mirrors PruneChildren over the simulated key set: every stored or added-in-this-delta descendant of `key`
+            // that is not kept is deleted (with its own descendants). Collect first: Delete mutates the sets.
+            public void Prune(string key, HashSet<string> keep)
+            {
+                var doomed = new List<string>();
+                if (_st.Descendants.TryGetValue(key, out var stored))
+                {
+                    foreach (var slot in stored)
+                    {
+                        var k = _st.Nodes[slot]!.Key;
+                        if (!_removed.Contains(k) && !keep.Contains(k)) doomed.Add(k);
+                    }
+                }
+
+                if (_addedDescendants.TryGetValue(key, out var added))
+                {
+                    foreach (var k in added)
+                    {
+                        if (!keep.Contains(k)) doomed.Add(k);
+                    }
+                }
+
+                foreach (var k in doomed) Delete(k);
             }
 
             private void Kill(string key)

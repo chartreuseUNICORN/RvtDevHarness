@@ -791,5 +791,97 @@ namespace RvtDevHarness.Tests.Unit
             var line = "{\"key\":\"a|b|c\",\"kind\":\"element\",\"document\":\"a|b\",\"uid\":\"c\",\"name\":\"n\"}";
             Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeNode(line));
         }
+
+        // ---- prune-children (WP-KG.2d) ---------------------------------------------------------------------
+
+        [Test]
+        public void PruneChildren_RoundTrip()
+        {
+            var rec = GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E1#2", "d1|E1#1" });
+            var line = GraphBatchFormat.EncodeDelta(rec);
+            Assert.That(line, Is.EqualTo("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[\"d1|E1#2\",\"d1|E1#1\"]}"));
+
+            var back = GraphBatchFormat.DecodeDelta(line);
+            Assert.That(back.Op, Is.EqualTo(GraphDeltaOps.PruneChildren));
+            Assert.That(back.Key, Is.EqualTo("d1|E1"));
+            Assert.That(back.Keep, Is.Not.Null);
+            Assert.That(back.Keep, Is.EqualTo(new[] { "d1|E1#2", "d1|E1#1" }), "order is preserved");
+            Assert.That(GraphBatchFormat.EncodeDelta(back), Is.EqualTo(line), "decode then encode is the same line");
+        }
+
+        [Test]
+        public void PruneChildren_EmptyKeep_RoundTrips()
+        {
+            var line = GraphBatchFormat.EncodeDelta(GraphDeltaRecord.PruneChildren("d1|E1", new string[0]));
+            Assert.That(line, Is.EqualTo("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[]}"));
+            var back = GraphBatchFormat.DecodeDelta(line);
+            Assert.That(back.Keep, Is.Not.Null);
+            Assert.That(back.Keep!.Count, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PruneChildren_Factory_Refuses()
+        {
+            // 1024 entries is the cap and passes; 1025 does not
+            var atCap = new List<string>();
+            for (var i = 1; i <= GraphLimits.MaxPruneKeep; i++) atCap.Add("d1|E1#" + i);
+            Assert.That(GraphLimits.MaxPruneKeep, Is.EqualTo(1024));
+            Assert.That(GraphDeltaRecord.PruneChildren("d1|E1", atCap).Keep!.Count, Is.EqualTo(1024));
+            var over = new List<string>(atCap) { "d1|E1#1025" };
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", over));
+
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("", new[] { "d1|E1#1" }));
+            Assert.Throws<ArgumentNullException>(() => GraphDeltaRecord.PruneChildren("d1|E1", null!));
+            // the owner key itself, the bare prefix, a shared prefix without '#', another document, another case
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E1" }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E10#1" }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E1#" }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d2|E1#1" }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|e1#1" }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "" }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new string[] { null! }));
+            Assert.Throws<GraphFormatException>(() => GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E1#1", "d1|E1#1" }));
+            // a grandchild is a descendant (the store's cascade rule is by prefix)
+            Assert.That(GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E1#2#9" }).Keep!.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PruneChildren_Decode_Refuses()
+        {
+            const string ok = "\"key\":\"d1|E1\",\"keep\":[\"d1|E1#1\"]";
+            Assert.That(GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\"," + ok + "}").Keep!.Count, Is.EqualTo(1));
+
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\"}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":null}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":\"x\"}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[1]}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[null]}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"keep\":[]}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"\",\"keep\":[]}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[\"d1|E10#1\"]}"));
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[\"d1|E1#1\",\"d1|E1#1\"]}"));
+
+            // more than 1024 entries is refused by the decoder too (the factory enforces the cap)
+            var sb = new System.Text.StringBuilder("{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[");
+            for (var i = 1; i <= GraphLimits.MaxPruneKeep + 1; i++)
+            {
+                if (i > 1) sb.Append(',');
+                sb.Append("\"d1|E1#").Append(i).Append('"');
+            }
+
+            sb.Append("]}");
+            Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeDelta(sb.ToString()));
+        }
+
+        [Test]
+        public void PruneChildren_ReaderLineNumber()
+        {
+            var good = GraphBatchFormat.EncodeDelta(GraphDeltaRecord.PruneChildren("d1|E1", new[] { "d1|E1#1" }));
+            var bad = "{\"op\":\"prune-children\",\"key\":\"d1|E1\",\"keep\":[\"d1|E10#1\"]}";
+            var ex = Assert.Throws<GraphFormatException>(
+                () => new List<GraphDeltaRecord>(GraphBatchReader.ReadDeltas(new StringReader(good + "\n" + bad + "\n"))))!;
+            Assert.That(ex.LineNumber, Is.EqualTo(2));
+            Assert.That(ex.Message, Does.StartWith("line 2:"));
+        }
     }
 }

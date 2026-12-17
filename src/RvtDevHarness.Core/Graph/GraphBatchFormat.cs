@@ -159,6 +159,9 @@ namespace RvtDevHarness.Core.Graph
     {
         public const int MaxProps = 64;
         public const int MaxPropString = 256;
+
+        /// <summary>Most keys one <c>prune-children</c> record may keep (bounds the keep set built by the store).</summary>
+        public const int MaxPruneKeep = 1024;
     }
 
     /// <summary>
@@ -242,9 +245,10 @@ namespace RvtDevHarness.Core.Graph
         public const string ReplaceOutEdges = "replace-out-edges";
         public const string DeleteNode = "delete-node";
         public const string ReplaceDocument = "replace-document";
+        public const string PruneChildren = "prune-children";
     }
 
-    /// <summary>One line of a delta file. Build with the four factories; which members are set depends on <see cref="Op"/>.</summary>
+    /// <summary>One line of a delta file. Build with the five factories; which members are set depends on <see cref="Op"/>.</summary>
     public sealed class GraphDeltaRecord
     {
         private GraphDeltaRecord(string op)
@@ -258,6 +262,9 @@ namespace RvtDevHarness.Core.Graph
         public string? From { get; private set; }
         public List<GraphEdge>? Edges { get; private set; }
         public string? Document { get; private set; }
+
+        /// <summary>The kept descendant keys of a <c>prune-children</c> record (set only for that op; may be empty).</summary>
+        public List<string>? Keep { get; private set; }
 
         public static GraphDeltaRecord UpsertNode(GraphNode node)
         {
@@ -290,6 +297,20 @@ namespace RvtDevHarness.Core.Graph
         {
             if (string.IsNullOrEmpty(documentKey)) throw new GraphFormatException("replace-document: 'document' must not be empty");
             return new GraphDeltaRecord(GraphDeltaOps.ReplaceDocument) { Document = documentKey };
+        }
+
+        /// <summary>
+        /// Removes every descendant (<c>key + "#" + ...</c>) of <paramref name="key"/> that is not in
+        /// <paramref name="keep"/>; the owner itself is never touched. <paramref name="keep"/> may be empty (remove every
+        /// descendant); it is bounded by <see cref="GraphLimits.MaxPruneKeep"/>, every entry must be a descendant of
+        /// <paramref name="key"/> and entries must be unique. Order is preserved.
+        /// </summary>
+        public static GraphDeltaRecord PruneChildren(string key, IReadOnlyList<string> keep)
+        {
+            if (string.IsNullOrEmpty(key)) throw new GraphFormatException("prune-children: 'key' must not be empty");
+            if (keep is null) throw new ArgumentNullException(nameof(keep));
+            var list = GraphBatchFormat.ValidatedKeep(key, keep);
+            return new GraphDeltaRecord(GraphDeltaOps.PruneChildren) { Key = key, Keep = list };
         }
     }
 
@@ -451,10 +472,50 @@ namespace RvtDevHarness.Core.Graph
                     if (string.IsNullOrEmpty(rec.Document)) throw new GraphFormatException("replace-document: 'document' must not be empty");
                     obj["document"] = rec.Document;
                     break;
+                case GraphDeltaOps.PruneChildren:
+                {
+                    obj["op"] = rec.Op;
+                    if (string.IsNullOrEmpty(rec.Key)) throw new GraphFormatException("prune-children: 'key' must not be empty");
+                    if (rec.Keep is null) throw new GraphFormatException("prune-children: 'keep' is missing");
+                    var keepChecked = ValidatedKeep(rec.Key, rec.Keep);
+                    obj["key"] = rec.Key;
+                    var keepOut = new List<object?>(keepChecked.Count);
+                    foreach (var k in keepChecked)
+                    {
+                        keepOut.Add(k);
+                    }
+                    obj["keep"] = keepOut;
+                    break;
+                }
                 default:
                     throw new GraphFormatException("unknown op '" + rec.Op + "'");
             }
             return Serialize(obj);
+        }
+
+        /// <summary>
+        /// The one place the <c>prune-children</c> keep rules live (factory and encoder share it): at most
+        /// <see cref="GraphLimits.MaxPruneKeep"/> entries, each non-empty, each a strict descendant of
+        /// <paramref name="key"/> (starts with <c>key + "#"</c> and is longer; ordinal, the store's cascade rule),
+        /// no duplicates. Returns a fresh list in the given order.
+        /// </summary>
+        internal static List<string> ValidatedKeep(string key, IReadOnlyList<string> keep)
+        {
+            if (keep.Count > GraphLimits.MaxPruneKeep)
+                throw new GraphFormatException("prune-children: 'keep' has more than " + GraphLimits.MaxPruneKeep.ToString(CultureInfo.InvariantCulture) + " entries");
+            var prefix = key + GraphKeys.ConnectorSeparator;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var list = new List<string>(keep.Count);
+            for (var i = 0; i < keep.Count; i++)
+            {
+                var k = keep[i];
+                if (string.IsNullOrEmpty(k)) throw new GraphFormatException("prune-children: keep entry must not be empty");
+                if (!k.StartsWith(prefix, StringComparison.Ordinal) || k.Length == prefix.Length)
+                    throw new GraphFormatException("prune-children: keep entry '" + k + "' is not a descendant of '" + key + "'");
+                if (!seen.Add(k)) throw new GraphFormatException("prune-children: duplicate keep entry '" + k + "'");
+                list.Add(k);
+            }
+            return list;
         }
 
         public static string EncodeManifest(GraphManifest m)
@@ -724,6 +785,24 @@ namespace RvtDevHarness.Core.Graph
                     return GraphDeltaRecord.DeleteNode(RequireString(obj, "key", false));
                 case GraphDeltaOps.ReplaceDocument:
                     return GraphDeltaRecord.ReplaceDocument(RequireString(obj, "document", false));
+                case GraphDeltaOps.PruneChildren:
+                {
+                    var key = RequireString(obj, "key", false);
+                    object? rawKeep;
+                    if (!obj.TryGetValue("keep", out rawKeep) || rawKeep is null)
+                        throw new GraphFormatException("missing 'keep'");
+                    var keepRaw = rawKeep as List<object?>;
+                    if (keepRaw is null) throw new GraphFormatException("'keep' must be an array");
+                    var keepList = new List<string>(keepRaw.Count);
+                    foreach (var item in keepRaw)
+                    {
+                        var ks = item as string;
+                        if (ks is null) throw new GraphFormatException("'keep' entries must be strings");
+                        keepList.Add(ks);
+                    }
+                    // the factory enforces the cap, the descendant rule and uniqueness
+                    return GraphDeltaRecord.PruneChildren(key, keepList);
+                }
                 default:
                     throw new GraphFormatException("unknown op '" + op + "'");
             }
