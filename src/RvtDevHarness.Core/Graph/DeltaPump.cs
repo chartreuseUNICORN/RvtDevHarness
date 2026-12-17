@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 
 namespace RvtDevHarness.Core.Graph
 {
@@ -25,10 +26,13 @@ namespace RvtDevHarness.Core.Graph
         private readonly BatchWriter _writer;
         private readonly Func<IGraphSource?> _source;
         private readonly Func<bool> _isBuildRunning;
+        private readonly Func<long> _clockMs;
         private volatile string? _lastError;
         private int _failures; // UI thread only
+        private long _droppedForeignEdges; // Interlocked
 
-        public DeltaPump(DeltaJournal journal, BatchWriter writer, Func<IGraphSource?> source, Func<bool> isBuildRunning)
+        /// <param name="clockMs">Test seam: a monotonic millisecond clock. Null = a Stopwatch started at construction.</param>
+        public DeltaPump(DeltaJournal journal, BatchWriter writer, Func<IGraphSource?> source, Func<bool> isBuildRunning, Func<long>? clockMs = null)
         {
             if (journal is null) throw new ArgumentNullException(nameof(journal));
             if (writer is null) throw new ArgumentNullException(nameof(writer));
@@ -38,6 +42,12 @@ namespace RvtDevHarness.Core.Graph
             _writer = writer;
             _source = source;
             _isBuildRunning = isBuildRunning;
+            if (clockMs is null)
+            {
+                var stopwatch = Stopwatch.StartNew();
+                clockMs = () => stopwatch.ElapsedMilliseconds;
+            }
+            _clockMs = clockMs;
         }
 
         /// <summary>The message of the last failed pump; null after a pump that succeeded (or was skipped, which is not an error). Safe to read from any thread.</summary>
@@ -47,11 +57,22 @@ namespace RvtDevHarness.Core.Graph
         }
 
         /// <summary>
+        /// Edges the source wrote whose From key was not a node written in the same ReadElements call, summed
+        /// over every successful pump. Such an edge is dropped (the pump only replaces the out-edges of the
+        /// nodes it writes), so a non-zero value means the delta graph can diverge from the build graph.
+        /// Safe to read from any thread.
+        /// </summary>
+        public long DroppedForeignEdges
+        {
+            get { return Interlocked.Read(ref _droppedForeignEdges); }
+        }
+
+        /// <summary>
         /// Drains the journal, reads, and writes one delta file. Returns the number of delta records written
         /// (0 = nothing to do, skipped, out of budget before anything could be written, or failed). Never
         /// throws. UI thread only.
         /// </summary>
-        /// <param name="budgetMs">Stop starting new element reads once this many ms have elapsed since entry (deletes and replace markers need no read and are always written).</param>
+        /// <param name="budgetMs">Stop starting new element reads once this many ms have elapsed since entry (deletes and replace markers need no read and are always written). At least one sub-batch is read per call when there are upserts, however small the budget; 0 (or less) reads nothing.</param>
         public int Pump(int budgetMs)
         {
             JournalBatch? batch = null;
@@ -63,7 +84,9 @@ namespace RvtDevHarness.Core.Graph
                 if (source is null) return 0;
                 if (_writer.CurrentGeneration() < 0) return 0;
 
-                var clock = Stopwatch.StartNew();
+                var startMs = _clockMs();
+                var readAny = false; // the first sub-batch of a pump is exempt from the budget check (progress guarantee)
+                var dropped = 0;     // foreign-From edges seen in this pump; counted only once the pump succeeds
                 batch = _journal.Drain(MaxIdsPerPump);
 
                 // The file order is fixed: replace-document, deletes, upserts, replace-out-edges.
@@ -95,14 +118,17 @@ namespace RvtDevHarness.Core.Graph
 
                     for (var start = 0; start < doc.Upserts.Count; start += ReadBatch)
                     {
-                        if (clock.ElapsedMilliseconds >= budgetMs)
+                        // budgetMs <= 0 is the explicit off switch: read nothing. Otherwise at least ONE sub-batch is
+                        // read per pump, so a Drain that alone spends the budget cannot starve the journal forever.
+                        if (budgetMs <= 0 || (readAny && _clockMs() - startMs >= budgetMs))
                         {
                             // out of time: everything not yet read stays pending for the next pump
                             _journal.RecordModified(doc.DocumentKey, doc.Upserts.GetRange(start, doc.Upserts.Count - start));
                             break;
                         }
                         var slice = doc.Upserts.GetRange(start, Math.Min(ReadBatch, doc.Upserts.Count - start));
-                        ReadSlice(source, doc.DocumentKey, slice, upsertRecords, edgeRecords, deleteRecords, forget);
+                        readAny = true;
+                        dropped += ReadSlice(source, doc.DocumentKey, slice, upsertRecords, edgeRecords, deleteRecords, forget);
                     }
 
                     if (forget.Count > 0) deletedIds.Add(new KeyValuePair<string, List<long>>(doc.DocumentKey, forget));
@@ -124,6 +150,7 @@ namespace RvtDevHarness.Core.Graph
                     foreach (var key in replacedDocs) _journal.MarkNeedsRebuild(key);
                 }
 
+                if (dropped > 0) Interlocked.Add(ref _droppedForeignEdges, dropped);
                 _lastError = null;
                 _failures = 0;
                 return records.Count;
@@ -135,7 +162,8 @@ namespace RvtDevHarness.Core.Graph
             }
         }
 
-        private void ReadSlice(
+        /// <summary>Reads one sub-batch; returns the number of edges dropped because their From key was not a node written in this call.</summary>
+        private int ReadSlice(
             IGraphSource source,
             string documentKey,
             List<long> ids,
@@ -147,8 +175,10 @@ namespace RvtDevHarness.Core.Graph
             var collector = new CollectorSink(_journal);
             source.ReadElements(documentKey, ids, collector);
 
+            var writtenKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var node in collector.Nodes)
             {
+                writtenKeys.Add(node.Key);
                 upsertRecords.Add(GraphDeltaRecord.UpsertNode(node));
                 List<GraphEdge>? edges;
                 if (!collector.EdgesByFrom.TryGetValue(node.Key, out edges)) edges = new List<GraphEdge>();
@@ -164,6 +194,14 @@ namespace RvtDevHarness.Core.Graph
                 deleteRecords.Add(GraphDeltaRecord.DeleteNode(GraphKeys.NodeKey(documentKey, uid)));
                 forget.Add(id);
             }
+
+            // Only the out-edges of written nodes are replaced; an edge from any other node has no record to go in.
+            var dropped = 0;
+            foreach (var pair in collector.EdgesByFrom)
+            {
+                if (!writtenKeys.Contains(pair.Key)) dropped += pair.Value.Count;
+            }
+            return dropped;
         }
 
         private void RecordFailure(Exception ex, JournalBatch? batch, string? failingDocument)

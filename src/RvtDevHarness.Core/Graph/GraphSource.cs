@@ -40,6 +40,9 @@ namespace RvtDevHarness.Core.Graph
         /// Writes node (and edge) records for the given raw element ids of one document. An id that no longer
         /// exists is simply not written. Ids arrive as <c>long</c>; the implementation converts them (an
         /// <c>#if R23</c> int conversion for Revit 2023's 32-bit ElementId).
+        /// For every node written, also write its COMPLETE set of out-edges: the pump replaces that node's
+        /// out-edges with exactly what is written in this call. Write only nodes this element owns (the
+        /// element itself and its connectors).
         /// </summary>
         void ReadElements(string documentKey, IReadOnlyCollection<long> elementIds, IGraphBatchSink sink);
     }

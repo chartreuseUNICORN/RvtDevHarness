@@ -344,6 +344,56 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(ops.Count(o => o == GraphDeltaOps.ReplaceOutEdges), Is.EqualTo(2));
         }
 
+        [Test]
+        public void Pump_DuplicateNodeKey_LastWriteWins()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                var first = FakeGraphSource.MakeNode(doc, 1);
+                first.Name = "first";
+                var second = FakeGraphSource.MakeNode(doc, 1);
+                second.Name = "second";
+                sink.WriteNode(first, 1);
+                sink.WriteNode(second, 1);
+            };
+
+            Assert.That(_pump.Pump(1000), Is.EqualTo(2));
+
+            var recs = ReadDelta(1);
+            Assert.That(recs.Count(r => r.Op == GraphDeltaOps.UpsertNode), Is.EqualTo(1), "one upsert per key");
+            Assert.That(recs.Single(r => r.Op == GraphDeltaOps.UpsertNode).Node!.Name, Is.EqualTo("second"), "the last write of a key wins");
+            Assert.That(recs.Count(r => r.Op == GraphDeltaOps.ReplaceOutEdges && r.From == "host|u1"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Pump_EdgeWithForeignFrom_IsDroppedAndCounted()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1 });
+            _source.OnRead = (doc, ids, sink) =>
+            {
+                // the foreign edges come BEFORE the node they would belong to: order must not matter
+                var other = GraphKeys.NodeKey(doc, "other");
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.InModel, other, "host|u1"), GraphNodeKinds.Element, GraphNodeKinds.Element);
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.InModel, other, "host|u2"), GraphNodeKinds.Element, GraphNodeKinds.Element);
+                var node = FakeGraphSource.MakeNode(doc, 1);
+                sink.WriteNode(node, 1);
+                sink.WriteEdge(new GraphEdge(GraphEdgeKinds.InModel, node.Key, other), GraphNodeKinds.Element, GraphNodeKinds.Element);
+            };
+            Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(0));
+
+            int written = -1;
+            Assert.That(() => written = _pump.Pump(1000), Throws.Nothing);
+
+            Assert.That(written, Is.EqualTo(2));
+            Assert.That(_pump.DroppedForeignEdges, Is.EqualTo(2), "only the two edges whose From is not a written node");
+            Assert.That(_pump.LastError, Is.Null, "a dropped edge is counted, not an error");
+            var recs = ReadDelta(1);
+            Assert.That(recs.Single(r => r.Op == GraphDeltaOps.ReplaceOutEdges).Edges!.Count, Is.EqualTo(1));
+        }
+
         // ---- DeltaPump: deletes ---------------------------------------------------------------------
 
         [Test]
@@ -435,6 +485,51 @@ namespace RvtDevHarness.Tests.Unit
             _source.SleepPerReadMs = 0;
             _pump.Pump(5000);
             Assert.That(_journal.PendingIdCount, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Pump_Budget_AlwaysReadsOneSubBatch()
+        {
+            PublishGeneration();
+            var ids = Enumerable.Range(1, DeltaPump.ReadBatch * 3).Select(i => (long)i).ToList();
+            _journal.RecordModified("host", ids);
+            // a clock that jumps 100 ms per call: the 1 ms budget is spent before ANY read (audit N1)
+            long now = 0;
+            var pump = new DeltaPump(_journal, _writer, () => _source, () => false, () => now += 100);
+
+            var written = pump.Pump(1);
+
+            Assert.That(_source.ReadCalls, Is.EqualTo(1), "progress guarantee: the first sub-batch is read even when the budget is already spent");
+            Assert.That(_source.ReadBatches[0].Value.Length, Is.EqualTo(DeltaPump.ReadBatch));
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(DeltaPump.ReadBatch * 2), "the rest is pending again");
+            Assert.That(written, Is.EqualTo(DeltaPump.ReadBatch * 2));
+        }
+
+        [Test]
+        public void Pump_Budget_GuaranteeIsPerPump_NotPerDocument()
+        {
+            PublishGeneration();
+            _journal.RecordModified("a", new long[] { 1 });
+            _journal.RecordModified("b", new long[] { 2 });
+            long now = 0;
+            var pump = new DeltaPump(_journal, _writer, () => _source, () => false, () => now += 100);
+
+            pump.Pump(1);
+
+            Assert.That(_source.ReadBatches.Select(b => b.Key), Is.EqualTo(new[] { "a" }), "only the first sub-batch of the whole pump is exempt");
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(1), "document b is pending again");
+        }
+
+        [Test]
+        public void Pump_Budget0_ReadsNothing_EvenWithUpserts()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 1, 2 });
+
+            Assert.That(_pump.Pump(0), Is.EqualTo(0));
+
+            Assert.That(_source.ReadCalls, Is.EqualTo(0), "a budget of 0 is the explicit off switch");
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(2));
         }
 
         [Test]
@@ -558,6 +653,9 @@ namespace RvtDevHarness.Tests.Unit
         {
             PublishGeneration();
             _journal.RecordModified("host", new long[] { 1, 2 });
+            // a known-uid delete: its uid-map entry must survive a failed write (audit F2)
+            _journal.SetUid("host", 9, "u9");
+            _journal.RecordDeleted("host", new long[] { 9 });
             // a DIRECTORY where the temp delta file must go makes BatchWriter.WriteDelta throw
             var gen = _writer.CurrentGeneration();
             var tmp = Path.Combine(_root, GraphBatchFormat.GenerationDirName(gen), GraphBatchFormat.DeltaFileName(1) + ".tmp");
@@ -568,14 +666,52 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(result, Is.EqualTo(0));
             Assert.That(_pump.LastError, Is.Not.Null.And.Not.Empty);
-            Assert.That(_journal.PendingIdCount, Is.EqualTo(2), "the drained batch was requeued");
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(3), "the drained batch was requeued");
             Assert.That(DeltaFiles().Where(n => !n.EndsWith(".tmp", StringComparison.Ordinal)), Is.Empty);
+            string uid;
+            Assert.That(_journal.TryGetUid("host", 9, out uid), Is.True, "ForgetIds must run only AFTER the delta was written");
 
-            // once the obstacle is gone the same ids go through
+            // once the obstacle is gone the same ids go through, including the delete
             Directory.Delete(tmp);
             Assert.That(_pump.Pump(1000), Is.GreaterThan(0));
             Assert.That(_pump.LastError, Is.Null);
             Assert.That(_journal.PendingIdCount, Is.EqualTo(0));
+            var recs = ReadDelta(1);
+            Assert.That(recs.Where(r => r.Op == GraphDeltaOps.DeleteNode).Select(r => r.Key), Is.EqualTo(new[] { "host|u9" }));
+            Assert.That(_journal.TryGetUid("host", 9, out uid), Is.False, "forgotten once the delete was written");
+        }
+
+        [Test]
+        public void Pump_CollapsedDocument_NotFlaggedUntilTheWriteSucceeds()
+        {
+            PublishGeneration();
+            _journal.RecordAdded("host", Enumerable.Range(0, DeltaJournal.MaxPendingPerDocument + 1).Select(i => (long)i));
+            var gen = _writer.CurrentGeneration();
+            var tmp = Path.Combine(_root, GraphBatchFormat.GenerationDirName(gen), GraphBatchFormat.DeltaFileName(1) + ".tmp");
+            Directory.CreateDirectory(tmp);
+
+            Assert.That(() => _pump.Pump(1000), Throws.Nothing);
+
+            Assert.That(_pump.LastError, Is.Not.Null.And.Not.Empty);
+            Assert.That(_journal.NeedsRebuild, Is.Empty, "a failed write must not flag the document (audit F3)");
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(1), "the replace marker was requeued");
+        }
+
+        [Test]
+        public void Pump_FailureCounter_ResetsAfterFlagging()
+        {
+            PublishGeneration();
+            _source.ThrowOnRead = new InvalidOperationException("boom");
+            _journal.RecordModified("a", new long[] { 1 });
+            for (var i = 0; i < DeltaPump.MaxConsecutiveFailures; i++) _pump.Pump(1000);
+            Assert.That(_journal.NeedsRebuild, Is.EqualTo(new[] { "a" }));
+
+            // a new document: it gets a full fresh allowance, so two failures must not flag it (audit F3)
+            _journal.RecordModified("b", new long[] { 2 });
+            for (var i = 1; i < DeltaPump.MaxConsecutiveFailures; i++) _pump.Pump(1000);
+
+            Assert.That(_journal.NeedsRebuild, Is.EqualTo(new[] { "a" }), "b is not flagged after only MaxConsecutiveFailures-1 failures");
+            Assert.That(_journal.PendingIdCount, Is.EqualTo(1));
         }
 
         [Test]
