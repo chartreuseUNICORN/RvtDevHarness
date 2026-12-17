@@ -187,3 +187,21 @@ Source: `.claude\worklog\research\RS-26-hotchocolate-16.8-api-gaps.md`. Each ans
    - The field-cost refusal code is HC0047. The type-cost code is unverified: tests assert "an error whose code starts with HC00", plus the specific code once observed. Record the observed code in the report.
 4. **Error codes.** Use `throw new GraphQLException(ErrorBuilder.New().SetMessage(m).SetCode(code).Build())`. This gives `errors[0].extensions.code` even with `IncludeExceptionDetails = false`. Set `IncludeExceptionDetails = false` **explicitly**, because the default is `Debugger.IsAttached`. Drop the message-prefix fallback.
 5. **Timeout.** `ExecuteAsync` returns HC0045 and does not throw. `RequestAborted` fires. A resolver that ignores the token holds the call open, so every store loop must pass `ctx.RequestAborted`; the store already checks its token. A caller-token cancel returns HC0049, not a throw. The service maps HC0045 to `request-timeout` and HC0049 to `cancelled` in its own envelope. Timeouts are skipped while a debugger is attached; note this as a doc remark only.
+
+## 12. Orchestrator addendum 2 (2026-12-17): element-level trace (KG.3a finding)
+The store's `Trace` follows out-edges only. From an element, it reaches connector nodes (`E1#1`) and never their owners, so `connectedElements` cannot answer "which elements are connected to this duct". Decision: `connectedElements` means **elements**, with depth counted in element hops. The work is in a new part **KG.3c**: the store plus the schema, after KG.2d-a and KG.3b commit (GraphStore.cs and GraphTypes.cs overlap).
+- Store: add `GraphTraceResult TraceElements(string startKey, int maxDepth, int limit = 50, CancellationToken ct = default)` to `IGraphReader`/`GraphStore`.
+  - BFS over elements. From element X: out `has-connector` → connector c → out `connects-to` → connector d → **in** `has-connector` (the in-adjacency index) → owner Y.
+  - One element hop = depth+1. `viaEdgeKind` = "connects-to". `parentKey` = X's key.
+  - Visited set by node slot. It is bounded by `MaxTraceDepth` and limit, charged to the same work budget as Trace, and `Truncated` follows Trace's rules. Start node not returned. Each owner returned once, at its minimum depth.
+  - Mixed-document (link) connections are followed as stored.
+- Schema: `Element.connectedElements(maxDepth, pagination)` resolves through `TraceElements`. `TraceHit.element` is the owner element. `TraceHit.node` stays (it is the element itself).
+- The raw connector-level BFS stays reachable through `neighbours` (no change).
+- Tests:
+  - fixture chain e1-e2-e3-e4, depth 3 → e2, e3, e4 at depths 1, 2, 3;
+  - depth 1 → e2 only;
+  - a branching tee returns both branches once;
+  - a cycle terminates;
+  - the budget gives `truncated`;
+  - start absent → store error code;
+  - cancellation honoured.
