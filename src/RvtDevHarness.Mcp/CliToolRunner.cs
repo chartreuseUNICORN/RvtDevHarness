@@ -18,6 +18,13 @@ namespace RvtDevHarness.Mcp
         public string Stdout { get; }
         public string Stderr { get; }
 
+        /// <summary>The session a pinned server ran this against; null when the verb targets none or it is unknown.</summary>
+        public string? Session { get; init; }
+        public string? RevitVersion { get; init; }
+
+        /// <summary>A short machine-readable reason for a refusal made before any verb ran.</summary>
+        public string? ErrorCode { get; init; }
+
         public ToolOutcome(int exitCode, string stdout, string stderr)
         {
             ExitCode = exitCode;
@@ -38,6 +45,7 @@ namespace RvtDevHarness.Mcp
         private readonly string? _defaultRepo;
         private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
         private readonly McpAuditLog? _auditLog;
+        private readonly SessionPin? _pin;
         private int _inFlight;
         private const int MaxQueued = 4; // waiters behind the one holding the gate
 
@@ -51,11 +59,17 @@ namespace RvtDevHarness.Mcp
         /// that register the runner without ever invoking it (the static catalog). A production caller
         /// that wants the real ledger passes <see cref="McpAuditLog.CreateDefault"/> explicitly.
         /// </param>
-        public CliToolRunner(Func<string?, CliEnvironment> environmentFactory, string? defaultRepo, McpAuditLog? auditLog)
+        /// <param name="pin">
+        /// The one Revit this runner may act on. Null only for tests and for a server started by hand without
+        /// <c>--pid</c>.
+        /// </param>
+        public CliToolRunner(
+            Func<string?, CliEnvironment> environmentFactory, string? defaultRepo, McpAuditLog? auditLog, SessionPin? pin = null)
         {
             _environmentFactory = environmentFactory ?? throw new ArgumentNullException(nameof(environmentFactory));
             _defaultRepo = defaultRepo;
             _auditLog = auditLog;
+            _pin = pin;
         }
 
         /// <param name="args">
@@ -68,6 +82,26 @@ namespace RvtDevHarness.Mcp
         /// </param>
         public ToolOutcome Run(ICommand command, string[] args, string? repo, string? toolName = null)
         {
+            SessionEntry? own = null;
+            var pinned = _pin != null && args.Length > 0 && SessionPin.Applies(args[0]);
+            if (pinned)
+            {
+                own = _pin!.Find();
+                var bound = _pin.Bind(args, own, out var pinError);
+                if (bound == null)
+                {
+                    var refused = new ToolOutcome(ExitCodes.UsageOrConfig, string.Empty, pinError!)
+                    {
+                        Session = own?.Id,
+                        RevitVersion = own?.RevitVersion,
+                        ErrorCode = SessionChoice.SessionMismatch,
+                    };
+                    _auditLog?.Record(toolName, args, refused.ExitCode, 0, own?.Id);
+                    return refused;
+                }
+                args = bound;
+            }
+
             var originalArgsForAudit = args; // before verb stripping: the verb itself was actually invoked.
 
             if (args.Length > 0 && string.Equals(args[0], command.Name, StringComparison.Ordinal))
@@ -86,7 +120,7 @@ namespace RvtDevHarness.Mcp
                 Interlocked.Decrement(ref _inFlight);
                 var refusal = new ToolOutcome(ExitCodes.BusyOrTimeout, string.Empty,
                     $"rvtharness MCP queue is full ({MaxQueued} already waiting); try again shortly.");
-                _auditLog?.Record(toolName, originalArgsForAudit, refusal.ExitCode, started.ElapsedMilliseconds);
+                _auditLog?.Record(toolName, originalArgsForAudit, refusal.ExitCode, started.ElapsedMilliseconds, own?.Id);
                 return refusal;
             }
 
@@ -95,6 +129,9 @@ namespace RvtDevHarness.Mcp
                 _gate.Wait();
                 try
                 {
+                    ToolOutcome Outcome(int exitCode, string stdout, string stderr) =>
+                        new ToolOutcome(exitCode, stdout, stderr) { Session = own?.Id, RevitVersion = own?.RevitVersion };
+
                     ToolOutcome outcome;
                     try
                     {
@@ -102,19 +139,19 @@ namespace RvtDevHarness.Mcp
                         try
                         {
                             var exitCode = command.Run(args, env);
-                            outcome = new ToolOutcome(exitCode, Text(env.Out), Text(env.Error));
+                            outcome = Outcome(exitCode, Text(env.Out), Text(env.Error));
                         }
                         catch (Exception ex)
                         {
-                            outcome = new ToolOutcome(1, Text(env.Out), Append(Text(env.Error), $"Unhandled error: {ex.Message}"));
+                            outcome = Outcome(1, Text(env.Out), Append(Text(env.Error), $"Unhandled error: {ex.Message}"));
                         }
                     }
                     catch (Exception ex)
                     {
-                        outcome = new ToolOutcome(1, string.Empty, $"Unhandled error: {ex.Message}");
+                        outcome = Outcome(1, string.Empty, $"Unhandled error: {ex.Message}");
                     }
 
-                    _auditLog?.Record(toolName, originalArgsForAudit, outcome.ExitCode, started.ElapsedMilliseconds);
+                    _auditLog?.Record(toolName, originalArgsForAudit, outcome.ExitCode, started.ElapsedMilliseconds, own?.Id);
                     return outcome;
                 }
                 finally
@@ -168,6 +205,16 @@ namespace RvtDevHarness.Mcp
                 }
             }
 
+            if (outcome.Session != null)
+            {
+                fields["session"] = outcome.Session;
+                fields["revitVersion"] = outcome.RevitVersion;
+            }
+            if (outcome.ErrorCode != null)
+            {
+                fields["errorCode"] = outcome.ErrorCode;
+            }
+
             fields["exitCode"] = outcome.ExitCode;
 
             var (cappedText, textTruncated) = HarnessToolResult.CapUtf8(text.ToString(), 16384);
@@ -186,9 +233,17 @@ namespace RvtDevHarness.Mcp
 
             var structured = JsonSerializer.SerializeToElement(fields);
 
+            // A block of its own, so the first one stays exactly the verb's output (often JSON) and a capped
+            // output can never cut the session off.
+            var content = new List<ContentBlock> { new TextContentBlock { Text = cappedText } };
+            if (outcome.Session != null)
+            {
+                content.Add(new TextContentBlock { Text = $"Session: {outcome.Session} (Revit {outcome.RevitVersion})" });
+            }
+
             return new CallToolResult
             {
-                Content = new List<ContentBlock> { new TextContentBlock { Text = cappedText } }, // was text.ToString()
+                Content = content,
                 StructuredContent = structured,
                 IsError = outcome.ExitCode != 0,
             };

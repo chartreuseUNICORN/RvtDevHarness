@@ -23,6 +23,7 @@ namespace RvtDevHarness.Tests.Unit
             "harness_config",
             "harness_logs",
             "harness_reload_core",
+            "harness_sessions",
             "harness_status",
             "harness_test",
             "revit_eval",
@@ -33,7 +34,7 @@ namespace RvtDevHarness.Tests.Unit
         };
 
         [Test]
-        public void Tools_FromTheAttributedToolType_AreTheElevenHarnessTools()
+        public void Tools_FromTheAttributedToolType_AreTheTwelveHarnessTools()
         {
             var catalog = new StaticCatalog();
 
@@ -130,6 +131,7 @@ namespace RvtDevHarness.Tests.Unit
                 ["harness_reload_core"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["harness_test"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["harness_logs"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["harness_sessions"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["harness_config"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
             };
 
@@ -154,7 +156,7 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(attr.OpenWorld, Is.EqualTo(row.OpenWorld), $"{attr.Name}.OpenWorld");
             }
 
-            Assert.That(seen.Count, Is.EqualTo(11), "expected exactly 11 methods to carry [McpServerTool]");
+            Assert.That(seen.Count, Is.EqualTo(12), "expected exactly 12 methods to carry [McpServerTool]");
         }
 
         /// <summary>What a client actually sees in tools/list: ProtocolTool.Annotations.*Hint, not the
@@ -183,6 +185,7 @@ namespace RvtDevHarness.Tests.Unit
                 ["harness_reload_core"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["harness_test"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["harness_logs"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["harness_sessions"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["harness_config"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
             };
 

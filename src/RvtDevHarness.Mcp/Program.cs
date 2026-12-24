@@ -83,14 +83,14 @@ namespace RvtDevHarness.Mcp
             error.WriteLine("  RvtDevHarness.Mcp stdio [--pid <revitPid>] [--repo <dir>]");
             error.WriteLine();
             error.WriteLine("serve hosts a Streamable-HTTP MCP endpoint at http://127.0.0.1:<port>/mcp .");
-            error.WriteLine("--port 0 binds any free loopback port. --pid ties the server's lifetime to that Revit process.");
+            error.WriteLine("--port 0 binds any free loopback port. --pid ties the server to that Revit process: its lifetime and its only target.");
             error.WriteLine("--repo is the directory whose hotreload.json the harness verbs default to.");
             error.WriteLine();
             error.WriteLine("stdio is the MCP entry point for a desktop client: it speaks MCP on stdin/stdout and bridges");
             error.WriteLine("to the loopback server the RvtDevHarness ribbon's \"MCP Server\" button starts inside Revit.");
             error.WriteLine("It connects lazily and reconnects on its own; while no server is running it still lists the");
             error.WriteLine("tools and answers every call with an error saying to click that ribbon button.");
-            error.WriteLine("--pid selects one Revit session when several are running an MCP server.");
+            error.WriteLine("--pid limits the bridge to one Revit; without it, each tool call names its session (see harness_sessions).");
         }
     }
 }

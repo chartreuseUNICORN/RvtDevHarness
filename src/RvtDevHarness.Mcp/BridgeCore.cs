@@ -2,57 +2,88 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
+using RvtDevHarness.Cli;
+using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Mcp
 {
     /// <summary>
-    /// The SDK-handler-free heart of the stdio bridge: it decides where to connect, keeps at most one
-    /// upstream connection alive, relays the four supported operations, and degrades to a static catalog
-    /// plus an explanatory error whenever the Revit-owned MCP server is not there.
+    /// The SDK-handler-free heart of the stdio bridge: it answers <c>harness_sessions</c> itself, decides which
+    /// Revit session every other call goes to (<see cref="SessionRouter"/>), keeps one upstream connection per
+    /// session, relays the four supported operations, and degrades to a static catalog plus an explanatory error
+    /// whenever no Revit-owned MCP server is there.
     /// <para>
-    /// Security shape: the only thing that can cause an outbound connection is a
-    /// <see cref="SessionLocation"/> the <see cref="ISessionLocator"/> produced from a live Revit pid plus a
-    /// range-checked port, and the connect seam turns that int into a fixed loopback URI. Tool names are
-    /// checked against a catalog before they are relayed, so an arbitrary name from the MCP client is never
-    /// forwarded. Nothing here writes to stdout: diagnostics go through the injected log action, which the
-    /// host points at stderr, because stdout is the MCP framing channel.
+    /// Security shape: the only thing that can cause an outbound connection is a <see cref="SessionEntry"/> the
+    /// <see cref="ISessionSource"/> produced from a live Revit pid plus a range-checked port, and the connect seam
+    /// turns that int into a fixed loopback URI. The caller's <c>session</c> is only compared with ids from that
+    /// listing. Tool names are checked against a catalog before they are relayed, so an arbitrary name from the
+    /// MCP client is never forwarded. Nothing here writes to stdout: diagnostics go through the injected log
+    /// action, which the host points at stderr, because stdout is the MCP framing channel.
     /// </para>
     /// </summary>
     public sealed class BridgeCore : IAsyncDisposable
     {
-        private readonly ISessionLocator _locator;
+        private readonly ISessionSource _sessions;
         private readonly Func<int, CancellationToken, Task<IUpstream>> _connect;
         private readonly StaticCatalog _catalog;
         private readonly string? _defaultRepo;
         private readonly Action<string> _log;
-        private readonly int? _preferredPid;
+        private readonly int? _pinnedPid;
 
-        private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
-
-        private IUpstream? _upstream;
-        private int _upstreamPid;
-        private int _upstreamPort;
-        private HashSet<string>? _upstreamToolNames;
+        // Guards the three fields below and every Slot field. Never held across an await, so a session that is slow
+        // to connect cannot hold up a call to another one.
+        private readonly object _sync = new object();
+        private readonly Dictionary<string, Slot> _slots = new Dictionary<string, Slot>(StringComparer.Ordinal);
+        private readonly HashSet<string> _used = new HashSet<string>(StringComparer.Ordinal);
         private bool _disposed;
+
+        /// <summary>The connection to one session's MCP server.</summary>
+        private sealed class Slot
+        {
+            public Slot(int pid, int port)
+            {
+                Pid = pid;
+                Port = port;
+            }
+
+            public int Pid { get; }
+
+            public int Port { get; }
+
+            /// <summary>Serialises connecting, so concurrent calls to one session share a single connection.</summary>
+            public SemaphoreSlim Connecting { get; } = new SemaphoreSlim(1, 1);
+
+            public IUpstream? Upstream { get; set; }
+            public HashSet<string>? ToolNames { get; set; }
+
+            /// <summary>The session is gone or moved port: a connect still in progress must not be kept.</summary>
+            public bool Retired { get; set; }
+        }
 
         /// <summary>The argument name the bridge fills in for the client when it was not supplied.</summary>
         public const string RepoArgument = "repo";
 
+        public const string SessionArgument = "session";
+        public const string PidArgument = "pid";
+        public const string RevitVersionArgument = "revitVersion";
+
+        /// <param name="pinnedPid">The bridge's <c>--pid</c>: the only Revit it may use. Null for "any the caller names".</param>
         public BridgeCore(
-            ISessionLocator locator,
+            ISessionSource sessions,
             Func<int, CancellationToken, Task<IUpstream>> connect,
             StaticCatalog catalog,
             string? defaultRepo,
             Action<string> log,
-            int? preferredPid = null)
+            int? pinnedPid = null)
         {
-            _locator = locator ?? throw new ArgumentNullException(nameof(locator));
+            _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
             _connect = connect ?? throw new ArgumentNullException(nameof(connect));
             _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
 
@@ -62,54 +93,42 @@ namespace RvtDevHarness.Mcp
             // against a different directory.
             _defaultRepo = RepoPath.Normalize(defaultRepo);
             _log = log ?? (_ => { });
-            _preferredPid = preferredPid;
+            _pinnedPid = pinnedPid;
         }
 
         /// <summary>The message every not-active answer carries, so the client always learns the one fix.</summary>
         public static string NotActiveMessage(string? problem)
         {
             return "RvtDevHarness MCP server is not active — click 'MCP Server' on the RvtDevHarness ribbon in Revit. ("
-                + (problem ?? SessionLocator.NothingActive) + ")";
+                + (problem ?? "no active RvtDevHarness MCP server") + ")";
         }
 
         // ---- relayed operations -------------------------------------------------------------------
 
         public async Task<ListToolsResult> ListToolsAsync(CancellationToken cancellationToken = default)
         {
-            var connection = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
-            if (connection.Upstream == null)
+            var target = AnyActive(await RefreshAsync().ConfigureAwait(false));
+            if (target == null)
             {
                 return new ListToolsResult { Tools = _catalog.Tools() };
             }
 
-            try
-            {
-                return new ListToolsResult { Tools = await connection.Upstream.ListToolsAsync(cancellationToken).ConfigureAwait(false) };
-            }
-            catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
-            {
-                await DropAsync(connection.Upstream, "list_tools", ex).ConfigureAwait(false);
-                return new ListToolsResult { Tools = _catalog.Tools() };
-            }
+            var outcome = await RelayAsync(target, "list_tools", u => u.ListToolsAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            return new ListToolsResult { Tools = outcome.Failure == null ? outcome.Value! : _catalog.Tools() };
         }
 
         public async Task<ListResourcesResult> ListResourcesAsync(CancellationToken cancellationToken = default)
         {
-            var connection = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
-            if (connection.Upstream == null)
+            var target = AnyActive(await RefreshAsync().ConfigureAwait(false));
+            if (target == null)
             {
                 return new ListResourcesResult { Resources = _catalog.Resources() };
             }
 
-            try
-            {
-                return new ListResourcesResult { Resources = await connection.Upstream.ListResourcesAsync(cancellationToken).ConfigureAwait(false) };
-            }
-            catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
-            {
-                await DropAsync(connection.Upstream, "list_resources", ex).ConfigureAwait(false);
-                return new ListResourcesResult { Resources = _catalog.Resources() };
-            }
+            var outcome = await RelayAsync(target, "list_resources", u => u.ListResourcesAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            return new ListResourcesResult { Resources = outcome.Failure == null ? outcome.Value! : _catalog.Resources() };
         }
 
         public async Task<CallToolResult> CallToolAsync(
@@ -117,173 +136,277 @@ namespace RvtDevHarness.Mcp
         {
             if (string.IsNullOrEmpty(name))
             {
-                return ErrorResult("A tool call must name a tool.");
+                return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, "A tool call must name a tool.", null);
             }
 
-            var connection = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
-            if (connection.Upstream == null)
+            var entries = await RefreshAsync().ConfigureAwait(false);
+
+            // Answered here, before any routing: this is the call that has to work when nothing is on, when several
+            // sessions are, and when a session is busy. It opens no connection and reads no token.
+            if (string.Equals(name, SessionListing.ToolName, StringComparison.Ordinal))
             {
-                return ErrorResult(NotActiveMessage(connection.Problem));
+                return SessionListing.Answer(entries);
             }
 
-            var upstream = connection.Upstream;
+            SessionEntry target;
+            if (_catalog.TargetsSession(name))
+            {
+                if (!TryReadSelector(args, out var selector, out var badArgument))
+                {
+                    return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, badArgument!, entries);
+                }
 
-            bool known;
-            try
-            {
-                known = await IsKnownToolAsync(upstream, name, cancellationToken).ConfigureAwait(false);
+                // Choosing and recording are one step, so two concurrent first calls cannot both look like the first.
+                SessionChoice choice;
+                lock (_sync)
+                {
+                    choice = SessionRouter.Choose(entries, selector, _pinnedPid, _catalog.MayChange(name), _used);
+                    if (choice.Entry != null)
+                    {
+                        _used.Add(choice.Entry.Id!);
+                    }
+                }
+
+                if (choice.Entry == null)
+                {
+                    return Refusal(choice.ExitCode, choice.Code!, choice.Message!, entries);
+                }
+                target = choice.Entry;
             }
-            catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
+            else
             {
-                await DropAsync(upstream, "list_tools", ex).ConfigureAwait(false);
-                return ErrorResult(NotActiveMessage(Describe(ex)));
+                // Build, test, config and logs never touch Revit; any active server can answer them.
+                var any = AnyActive(entries);
+                if (any == null)
+                {
+                    var none = SessionRouter.Choose(entries, SessionSelector.None, _pinnedPid, mayChange: false, Array.Empty<string>());
+                    return Refusal(none.ExitCode, none.Code!, none.Message!, entries);
+                }
+                target = any;
             }
 
-            if (!known)
+            if (!_catalog.ToolNames().Contains(name))
             {
-                // Never relay a name the catalog does not contain: the bridge advertises a fixed surface, so
-                // an unrecognised name is a client error, not something to pass through to Revit.
-                return ErrorResult($"unknown tool '{name}'.");
+                var known = await IsUpstreamToolAsync(target, name, cancellationToken).ConfigureAwait(false);
+                if (known.Failure != null)
+                {
+                    return Refusal(known.Failure, entries);
+                }
+
+                if (!known.Value)
+                {
+                    // Never relay a name the catalog does not contain: the bridge advertises a fixed surface, so
+                    // an unrecognised name is a client error, not something to pass through to Revit.
+                    return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, $"unknown tool '{SessionId.Echo(name)}'.", null);
+                }
             }
 
-            try
-            {
-                return await upstream.CallToolAsync(name, WithDefaultRepo(args), cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
-            {
-                await DropAsync(upstream, "call_tool", ex).ConfigureAwait(false);
-                return ErrorResult(NotActiveMessage(Describe(ex)));
-            }
+            var outcome = await RelayAsync(
+                target, "call_tool", u => u.CallToolAsync(name, WithDefaultRepo(args), cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            return outcome.Failure == null ? outcome.Value! : Refusal(outcome.Failure, entries);
         }
 
         public async Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken = default)
         {
-            var connection = await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false);
-            if (connection.Upstream == null)
+            var target = AnyActive(await RefreshAsync().ConfigureAwait(false));
+            if (target == null)
             {
-                return NotActiveResource(uri, NotActiveMessage(connection.Problem));
+                return NotActiveResource(uri, NotActiveMessage(null));
             }
 
-            try
-            {
-                return await connection.Upstream.ReadResourceAsync(uri, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
-            {
-                await DropAsync(connection.Upstream, "read_resource", ex).ConfigureAwait(false);
-                return NotActiveResource(uri, NotActiveMessage(Describe(ex)));
-            }
+            var outcome = await RelayAsync(target, "read_resource", u => u.ReadResourceAsync(uri, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            return outcome.Failure == null ? outcome.Value! : NotActiveResource(uri, outcome.Failure.Message);
         }
 
         // ---- connection management ----------------------------------------------------------------
 
-        private readonly struct Connection
+        /// <summary>Why a relayed operation did not produce the server's own answer.</summary>
+        private sealed class Failure
         {
-            public Connection(IUpstream? upstream, string? problem)
+            public Failure(int exitCode, string code, string message)
             {
-                Upstream = upstream;
-                Problem = problem;
+                ExitCode = exitCode;
+                Code = code;
+                Message = message;
             }
 
-            public IUpstream? Upstream { get; }
-            public string? Problem { get; }
+            public int ExitCode { get; }
+            public string Code { get; }
+            public string Message { get; }
         }
 
-        /// <summary>
-        /// Re-locates the session on every call and reuses the cached upstream only while its pid AND port
-        /// still match. That makes "Revit restarted", "the ribbon button was toggled off and on" and "the
-        /// server moved to another port" all self-healing, at the cost of one cheap local lookup per request.
-        /// </summary>
-        private async Task<Connection> EnsureConnectedAsync(CancellationToken cancellationToken)
+        private readonly struct Relayed<T>
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            public Relayed(T? value, Failure? failure)
+            {
+                Value = value;
+                Failure = failure;
+            }
+
+            public T? Value { get; }
+            public Failure? Failure { get; }
+        }
+
+        /// <summary>The active session with the lowest pid (the pinned one when pinned), for work no session owns.</summary>
+        private SessionEntry? AnyActive(IReadOnlyList<SessionEntry> entries) =>
+            entries.Where(e => e.McpOn && (_pinnedPid == null || e.Pid == _pinnedPid.Value))
+                .OrderBy(e => e.Pid)
+                .FirstOrDefault();
+
+        /// <summary>
+        /// Runs one operation against one session. A failure drops that session's connection only, so the NEXT
+        /// request to it reconnects and calls to other sessions are unaffected.
+        /// </summary>
+        private async Task<Relayed<T>> RelayAsync<T>(
+            SessionEntry target, string operation, Func<IUpstream, Task<T>> run, CancellationToken cancellationToken)
+        {
+            IUpstream? upstream = null;
+            Slot? slot = null;
             try
+            {
+                slot = SlotFor(target);
+                upstream = await ConnectedAsync(slot, target, cancellationToken).ConfigureAwait(false);
+                return new Relayed<T>(await run(upstream).ConfigureAwait(false), null);
+            }
+            catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
+            {
+                _log($"{operation} failed against session {target.Id}: {Describe(ex)}");
+                if (slot != null && upstream != null)
+                {
+                    await DropAsync(slot, upstream).ConfigureAwait(false);
+                }
+                return new Relayed<T>(default, FailureFor(target, ex));
+            }
+        }
+
+        private Slot SlotFor(SessionEntry target)
+        {
+            lock (_sync)
             {
                 if (_disposed)
                 {
-                    return new Connection(null, "the bridge is shutting down");
+                    throw new ObjectDisposedException(nameof(BridgeCore), "the bridge is shutting down");
                 }
 
-                var location = _locator.Locate(_preferredPid);
+                // Another call may have seen the session on a different port; this call's own listing decides.
+                if (!_slots.TryGetValue(target.Id!, out var slot) || slot.Port != target.McpPort)
+                {
+                    if (slot != null)
+                    {
+                        slot.Retired = true;
+                        if (slot.Upstream != null)
+                        {
+                            _ = SafeDisposeAsync(slot.Upstream);
+                            slot.Upstream = null;
+                        }
+                    }
 
-                if (!location.Found)
+                    slot = new Slot(target.Pid, target.McpPort);
+                    _slots[target.Id!] = slot;
+                }
+                return slot;
+            }
+        }
+
+        private async Task<IUpstream> ConnectedAsync(Slot slot, SessionEntry target, CancellationToken cancellationToken)
+        {
+            await slot.Connecting.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                lock (_sync)
                 {
-                    await DropLockedAsync("session gone").ConfigureAwait(false);
-                    return new Connection(null, location.Problem);
+                    if (slot.Upstream != null)
+                    {
+                        return slot.Upstream;
+                    }
                 }
 
-                if (_upstream != null && (_upstreamPid != location.Pid || _upstreamPort != location.McpPort))
+                var upstream = await _connect(slot.Port, cancellationToken).ConfigureAwait(false);
+
+                bool keep;
+                lock (_sync)
                 {
-                    await DropLockedAsync($"session moved to pid {location.Pid} port {location.McpPort}").ConfigureAwait(false);
+                    keep = !slot.Retired && !_disposed;
+                    if (keep)
+                    {
+                        slot.Upstream = upstream;
+                        slot.ToolNames = null;
+                    }
                 }
 
-                if (_upstream != null)
+                if (!keep)
                 {
-                    return new Connection(_upstream, null);
+                    await SafeDisposeAsync(upstream).ConfigureAwait(false);
+                    throw new InvalidOperationException("the session closed or moved while connecting");
                 }
 
-                try
-                {
-                    var upstream = await _connect(location.McpPort, cancellationToken).ConfigureAwait(false);
-                    _upstream = upstream;
-                    _upstreamPid = location.Pid;
-                    _upstreamPort = location.McpPort;
-                    _upstreamToolNames = null;
-                    _log($"connected to the RvtDevHarness MCP server for Revit pid {location.Pid} on 127.0.0.1:{location.McpPort}");
-                    return new Connection(upstream, null);
-                }
-                catch (Exception ex) when (IsUpstreamFailure(ex, cancellationToken))
-                {
-                    _log($"could not connect to 127.0.0.1:{location.McpPort}: {Describe(ex)}");
-                    return new Connection(null, Describe(ex));
-                }
+                _log($"connected to the MCP server of session {target.Id} on 127.0.0.1:{slot.Port}");
+                return upstream;
             }
             finally
             {
-                _gate.Release();
+                slot.Connecting.Release();
             }
         }
 
         /// <summary>
-        /// Drops the cached connection after a failure so the NEXT request re-locates and reconnects. It is
-        /// a no-op when someone else already replaced the connection, so two concurrent failures cannot
-        /// dispose a freshly established upstream.
+        /// Every call re-reads the directory, so "Revit restarted" (a new id), "the button was toggled" and "the
+        /// server moved to another port" are all self-healing. Drops the connections whose session is gone, off or
+        /// moved, and returns the listing the call should use.
         /// </summary>
-        private async Task DropAsync(IUpstream failed, string operation, Exception ex)
+        private async Task<IReadOnlyList<SessionEntry>> RefreshAsync()
         {
-            _log($"{operation} failed against the RvtDevHarness MCP server: {Describe(ex)}");
+            var entries = _sessions.List();
+            var now = entries.ToDictionary(e => e.Pid);
 
-            await _gate.WaitAsync().ConfigureAwait(false);
-            try
+            var doomed = new List<IUpstream>();
+            lock (_sync)
             {
-                if (!ReferenceEquals(_upstream, failed))
+                foreach (var pair in _slots.ToList())
                 {
-                    return;
+                    var entry = now.GetValueOrDefault(pair.Value.Pid);
+
+                    // No id means the stamp could not be read just now, which says nothing about the session: keep the
+                    // connection rather than cut off a call another agent has in progress.
+                    if (entry != null && (entry.Id == null || (entry.Id == pair.Key && entry.McpPort == pair.Value.Port)))
+                    {
+                        continue;
+                    }
+
+                    _slots.Remove(pair.Key);
+                    pair.Value.Retired = true;
+                    if (pair.Value.Upstream != null)
+                    {
+                        doomed.Add(pair.Value.Upstream);
+                        pair.Value.Upstream = null;
+                    }
+                    _log($"session {pair.Key} closed or moved; dropping its connection");
                 }
-                await DropLockedAsync("upstream error").ConfigureAwait(false);
             }
-            finally
+
+            foreach (var upstream in doomed)
             {
-                _gate.Release();
+                await SafeDisposeAsync(upstream).ConfigureAwait(false);
+            }
+
+            return entries;
+        }
+
+        /// <summary>Drops a failed connection unless a newer one already took its place.</summary>
+        private async Task DropAsync(Slot slot, IUpstream failed)
+        {
+            lock (_sync)
+            {
+                if (ReferenceEquals(slot.Upstream, failed))
+                {
+                    slot.Upstream = null;
+                    slot.ToolNames = null;
+                }
             }
 
             await SafeDisposeAsync(failed).ConfigureAwait(false);
-        }
-
-        private async Task DropLockedAsync(string reason)
-        {
-            var upstream = _upstream;
-            _upstream = null;
-            _upstreamPid = 0;
-            _upstreamPort = 0;
-            _upstreamToolNames = null;
-
-            if (upstream != null)
-            {
-                _log($"dropping the upstream connection ({reason})");
-                await SafeDisposeAsync(upstream).ConfigureAwait(false);
-            }
         }
 
         private static async Task SafeDisposeAsync(IUpstream upstream)
@@ -300,52 +423,108 @@ namespace RvtDevHarness.Mcp
 
         public async ValueTask DisposeAsync()
         {
-            await _gate.WaitAsync().ConfigureAwait(false);
-            try
+            List<IUpstream> open;
+            lock (_sync)
             {
                 _disposed = true;
-                await DropLockedAsync("shutdown").ConfigureAwait(false);
+                open = _slots.Values.Where(s => s.Upstream != null).Select(s => s.Upstream!).ToList();
+                foreach (var slot in _slots.Values)
+                {
+                    slot.Retired = true;
+                    slot.Upstream = null;
+                }
+                _slots.Clear();
             }
-            finally
+
+            foreach (var upstream in open)
             {
-                _gate.Release();
+                await SafeDisposeAsync(upstream).ConfigureAwait(false);
             }
         }
 
         // ---- helpers ------------------------------------------------------------------------------
 
         /// <summary>
-        /// The compiled-in catalog is the primary allow-list; the upstream's own list is consulted only for
-        /// a name the catalog does not know, and cached for the life of the connection.
+        /// Whether the server itself advertises a tool the compiled-in catalog (the primary allow-list) does not
+        /// know. The server's list is cached for the life of its connection.
         /// </summary>
-        private async Task<bool> IsKnownToolAsync(IUpstream upstream, string name, CancellationToken cancellationToken)
+        private async Task<Relayed<bool>> IsUpstreamToolAsync(SessionEntry target, string name, CancellationToken cancellationToken)
         {
-            if (_catalog.ToolNames().Contains(name))
+            lock (_sync)
+            {
+                if (_slots.TryGetValue(target.Id!, out var slot) && slot.Port == target.McpPort && slot.ToolNames != null)
+                {
+                    return new Relayed<bool>(slot.ToolNames.Contains(name), null);
+                }
+            }
+
+            var listed = await RelayAsync(target, "list_tools", u => u.ListToolsAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            if (listed.Failure != null)
+            {
+                return new Relayed<bool>(false, listed.Failure);
+            }
+
+            var names = new HashSet<string>(listed.Value!.Select(t => t.Name), StringComparer.Ordinal);
+            lock (_sync)
+            {
+                if (_slots.TryGetValue(target.Id!, out var slot) && slot.Port == target.McpPort && slot.Upstream != null)
+                {
+                    slot.ToolNames = names;
+                }
+            }
+            return new Relayed<bool>(names.Contains(name), null);
+        }
+
+        /// <summary>
+        /// Reads the three session selectors. A value of the wrong type is an error, never "not supplied": ignoring
+        /// it could send the call to a session the caller did not mean.
+        /// </summary>
+        private static bool TryReadSelector(IDictionary<string, JsonElement>? args, out SessionSelector selector, out string? error)
+        {
+            selector = SessionSelector.None;
+            error = null;
+
+            if (!TryReadText(args, SessionArgument, out var session, out error) ||
+                !TryReadText(args, RevitVersionArgument, out var revitVersion, out error))
+            {
+                return false;
+            }
+
+            int? pid = null;
+            if (args != null && args.TryGetValue(PidArgument, out var element) &&
+                element.ValueKind != JsonValueKind.Null && element.ValueKind != JsonValueKind.Undefined)
+            {
+                if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var number))
+                {
+                    error = "'pid' must be a whole number. Nothing was run.";
+                    return false;
+                }
+                pid = number;
+            }
+
+            selector = new SessionSelector(session, pid, revitVersion);
+            return true;
+        }
+
+        private static bool TryReadText(IDictionary<string, JsonElement>? args, string name, out string? value, out string? error)
+        {
+            value = null;
+            error = null;
+            if (args == null || !args.TryGetValue(name, out var element) ||
+                element.ValueKind == JsonValueKind.Null || element.ValueKind == JsonValueKind.Undefined)
             {
                 return true;
             }
 
-            var cached = _upstreamToolNames;
-            if (cached == null)
+            if (element.ValueKind != JsonValueKind.String)
             {
-                var tools = await upstream.ListToolsAsync(cancellationToken).ConfigureAwait(false);
-                cached = new HashSet<string>(tools.Select(t => t.Name), StringComparer.Ordinal);
-
-                await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    if (ReferenceEquals(_upstream, upstream))
-                    {
-                        _upstreamToolNames = cached;
-                    }
-                }
-                finally
-                {
-                    _gate.Release();
-                }
+                error = $"'{name}' must be a string. Nothing was run.";
+                return false;
             }
 
-            return cached.Contains(name);
+            value = element.GetString();
+            return true;
         }
 
         /// <summary>
@@ -377,13 +556,49 @@ namespace RvtDevHarness.Mcp
             return forwarded.Count == 0 ? null : forwarded;
         }
 
-        private static CallToolResult ErrorResult(string message)
+        /// <summary>
+        /// A bridge-made error in the same envelope the server uses, so an agent reads <c>exitCode</c> either way.
+        /// <paramref name="entries"/> rides along so that a refused call already contains what to do next.
+        /// </summary>
+        private static CallToolResult Refusal(int exitCode, string code, string message, IReadOnlyList<SessionEntry>? entries)
         {
-            return new CallToolResult
+            var extra = new Dictionary<string, object?>();
+            if (entries != null)
             {
-                Content = new List<ContentBlock> { new TextContentBlock { Text = message } },
-                IsError = true,
-            };
+                extra["sessions"] = SessionListing.ToJson(entries);
+            }
+
+            return CliToolRunner.ToCallToolResult(
+                new ToolOutcome(exitCode, message, string.Empty) { ErrorCode = code }, null, extra);
+        }
+
+        private static CallToolResult Refusal(Failure failure, IReadOnlyList<SessionEntry> entries) =>
+            Refusal(failure.ExitCode, failure.Code, failure.Message, entries);
+
+        /// <summary>
+        /// A 401 is a token problem, not a server that is off: "click the button" would send the human the wrong
+        /// way (finding 1.3c-ii F9).
+        /// </summary>
+        private static Failure FailureFor(SessionEntry target, Exception ex)
+        {
+            for (Exception? e = ex; e != null; e = e.InnerException)
+            {
+                if (e is HttpRequestException http && http.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    return new Failure(
+                        ExitCodes.Unauthorized,
+                        ErrorCodes.Unauthorized,
+                        $"The MCP server of session {target.Id} rejected the session token. Ask the user to turn the 'MCP Server' " +
+                        "ribbon button off and on in that Revit; if it happens again, the installed shim and MCP server are " +
+                        "different builds and both need updating (install-shim with Revit closed, and install-mcp).");
+                }
+            }
+
+            // The connection can die after the server received the call, so never claim that nothing ran.
+            return new Failure(
+                ExitCodes.Failure,
+                "mcp-unreachable",
+                NotActiveMessage($"session {target.Id}: {Describe(ex)}. If this call could change the model, check its state before repeating it"));
         }
 
         /// <summary>
