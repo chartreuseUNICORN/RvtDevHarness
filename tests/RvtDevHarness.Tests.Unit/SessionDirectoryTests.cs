@@ -174,6 +174,9 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Only().Problem, Does.Contain("no session file"));
             Assert.That(Only().Unreadable, Is.False);
 
+            _pipes.PidsWithPipe.Add(100);
+            Assert.That(Only().Problem, Does.Contain("session file is missing"));
+
             _lister.Pids.Clear();
             Revit(100);
             _pipes.PidsWithPipe.Clear();
