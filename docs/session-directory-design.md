@@ -212,10 +212,8 @@ SD-1 and SD-2 are useful alone. SD-3 and SD-4 must ship together, because the br
 
 **Order against other work**
 
-- **PR 13** adds five `revit_doc_*` tools that take `pid`, and touches `ServeHost.cs` and `StaticCatalog.cs`. Merge it
-  first; SD-3 then gives those tools `session` too. SD-1 and SD-2 can start before that.
-- **`feat/onstart-settings`** is not on GitHub, so its overlap is unchecked. This plan avoids shim files to keep it
-  small. SD-3 and SD-4 should land before or together with MCP auto-start.
+- **PR 13** (document navigation) and **PR 15** (startup settings) were merged first; the five `revit_doc_*` tools take
+  `session` too.
 - **`chore/cli-on-path`** edits `CONNECTIONS.md`, `templates\README.md` and the skill, so SD-5 will need a merge.
 
 ## 7. Optional shim follow-up
@@ -245,6 +243,12 @@ Existing tests that pin the tool count need updating. The usual definition of do
 | L6 | Open a dialog in one Revit and list sessions | The list still returns promptly |
 | L7 | Restart one Revit and reuse its old id | `session-gone` |
 | L8 | List sessions with a floating view, on the Revit home screen, and with a Revit run as administrator (SD-0) | A useful title or none; never an error |
+
+**Log**
+
+- 2026-12-24, Revit 2024.3 and 2025.4 open, CLI `sessions` only: window titles read `Autodesk Revit 2024.3 - [AISC 10.5 -
+  3D View: {3D}]` and `Autodesk Revit 2025.4 - [Home]`, so a title names the open document and its active view (part of
+  L8). L1 to L7 have not been run.
 
 ## 9. Decisions (approved with the build, 2026-12-24)
 
