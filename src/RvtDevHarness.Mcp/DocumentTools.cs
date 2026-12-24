@@ -42,11 +42,12 @@ namespace RvtDevHarness.Mcp
                      "revit_doc_close. Read-only; works while the transaction gate is closed." + RefusalNote + ExitCodeTail)]
         public static CallToolResult RevitDocList(
             CliToolRunner runner,
-            [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
+            [Description(HarnessTools.SessionParameter)] string? session = null,
+            [Description("Older way to choose a session, by Revit process id. Prefer 'session'.")] int? pid = null,
             [Description("Timeout in seconds (default 60).")] int? timeoutSeconds = null)
         {
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new DocCommand(), DocumentToolArgs.List(pid, timeoutSeconds), null, toolName: "revit_doc_list"));
+                runner.Run(new DocCommand(), DocumentToolArgs.List(pid, timeoutSeconds, session), null, toolName: "revit_doc_list"));
         }
 
         [McpServerTool(Name = "revit_doc_recent", ReadOnly = true, Destructive = false, OpenWorld = false)]
@@ -56,11 +57,12 @@ namespace RvtDevHarness.Mcp
                      "missing from it. Read-only; works while the transaction gate is closed." + RefusalNote + ExitCodeTail)]
         public static CallToolResult RevitDocRecent(
             CliToolRunner runner,
-            [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
+            [Description(HarnessTools.SessionParameter)] string? session = null,
+            [Description("Older way to choose a session, by Revit process id. Prefer 'session'.")] int? pid = null,
             [Description("Timeout in seconds (default 60).")] int? timeoutSeconds = null)
         {
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new DocCommand(), DocumentToolArgs.Recent(pid, timeoutSeconds), null, toolName: "revit_doc_recent"));
+                runner.Run(new DocCommand(), DocumentToolArgs.Recent(pid, timeoutSeconds, session), null, toolName: "revit_doc_recent"));
         }
 
         [McpServerTool(Name = "revit_doc_open", Destructive = false, OpenWorld = false)]
@@ -74,7 +76,8 @@ namespace RvtDevHarness.Mcp
             CliToolRunner runner,
             [Description("Absolute path to the .rvt/.rfa/.rte/.rft file to open. Give this or 'index', not both.")] string? path = null,
             [Description("1-based index into revit_doc_recent's list. Give this or 'path', not both.")] int? index = null,
-            [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
+            [Description(HarnessTools.SessionParameter)] string? session = null,
+            [Description("Older way to choose a session, by Revit process id. Prefer 'session'.")] int? pid = null,
             [Description("Timeout in seconds (default 300).")] int? timeoutSeconds = null)
         {
             if (!DocumentToolArgs.TryValidateOpen(path, index, out var error))
@@ -82,7 +85,7 @@ namespace RvtDevHarness.Mcp
                 return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, error!));
             }
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new DocCommand(), DocumentToolArgs.Open(path, index, pid, timeoutSeconds), null, toolName: "revit_doc_open"));
+                runner.Run(new DocCommand(), DocumentToolArgs.Open(path, index, pid, timeoutSeconds, session), null, toolName: "revit_doc_open"));
         }
 
         [McpServerTool(Name = "revit_doc_switch", Destructive = false, OpenWorld = false)]
@@ -94,7 +97,8 @@ namespace RvtDevHarness.Mcp
             CliToolRunner runner,
             [Description("Absolute path of the open document to activate. Give this or 'title', not both.")] string? path = null,
             [Description("Exact title of the open document to activate, as revit_doc_list reports it. Give this or 'path', not both.")] string? title = null,
-            [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
+            [Description(HarnessTools.SessionParameter)] string? session = null,
+            [Description("Older way to choose a session, by Revit process id. Prefer 'session'.")] int? pid = null,
             [Description("Timeout in seconds (default 60).")] int? timeoutSeconds = null)
         {
             if (!DocumentToolArgs.TryValidatePathOrTitle("revit_doc_switch", path, title, out var error))
@@ -102,7 +106,7 @@ namespace RvtDevHarness.Mcp
                 return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, error!));
             }
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new DocCommand(), DocumentToolArgs.Switch(path, title, pid, timeoutSeconds), null, toolName: "revit_doc_switch"));
+                runner.Run(new DocCommand(), DocumentToolArgs.Switch(path, title, pid, timeoutSeconds, session), null, toolName: "revit_doc_switch"));
         }
 
         [McpServerTool(Name = "revit_doc_close", Destructive = false, OpenWorld = false)]
@@ -114,7 +118,8 @@ namespace RvtDevHarness.Mcp
             CliToolRunner runner,
             [Description("Absolute path of the open document to close. Give this or 'title', not both.")] string? path = null,
             [Description("Exact title of the open document to close, as revit_doc_list reports it. Give this or 'path', not both.")] string? title = null,
-            [Description("Target a specific Revit process id (only needed when several Revit sessions are running).")] int? pid = null,
+            [Description(HarnessTools.SessionParameter)] string? session = null,
+            [Description("Older way to choose a session, by Revit process id. Prefer 'session'.")] int? pid = null,
             [Description("Timeout in seconds (default 60).")] int? timeoutSeconds = null)
         {
             if (!DocumentToolArgs.TryValidatePathOrTitle("revit_doc_close", path, title, out var error))
@@ -122,13 +127,13 @@ namespace RvtDevHarness.Mcp
                 return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, error!));
             }
             return CliToolRunner.ToCallToolResult(
-                runner.Run(new DocCommand(), DocumentToolArgs.Close(path, title, pid, timeoutSeconds), null, toolName: "revit_doc_close"));
+                runner.Run(new DocCommand(), DocumentToolArgs.Close(path, title, pid, timeoutSeconds, session), null, toolName: "revit_doc_close"));
         }
     }
 
     /// <summary>
     /// Builds the <c>rvtharness doc</c> argument vectors: always <c>doc &lt;verb&gt; --json</c>, then the target,
-    /// then <c>--timeout</c>, then <c>--pid</c>. A null or blank <c>path</c>/<c>title</c> counts as absent. The builders
+    /// then <c>--timeout</c>, <c>--session</c> and <c>--pid</c>. A null or blank <c>path</c>/<c>title</c> counts as absent. The builders
     /// themselves do not rewrite or check a path; the <c>revit_doc_*</c> tools refuse a relative (non-fully-qualified)
     /// path with exit 7 in <see cref="TryValidateOpen"/>/<see cref="TryValidatePathOrTitle"/> before any builder is
     /// reached, because the CLI would resolve it against the MCP server's working directory (the server is spawned
@@ -136,18 +141,18 @@ namespace RvtDevHarness.Mcp
     /// </summary>
     public static class DocumentToolArgs
     {
-        public static string[] List(int? pid, int? timeoutSeconds) => Build("list", null, null, null, pid, timeoutSeconds);
+        public static string[] List(int? pid, int? timeoutSeconds, string? session = null) => Build("list", null, null, null, pid, timeoutSeconds, session);
 
-        public static string[] Recent(int? pid, int? timeoutSeconds) => Build("recent", null, null, null, pid, timeoutSeconds);
+        public static string[] Recent(int? pid, int? timeoutSeconds, string? session = null) => Build("recent", null, null, null, pid, timeoutSeconds, session);
 
-        public static string[] Open(string? path, int? index, int? pid, int? timeoutSeconds) =>
-            Build("open", path, index, null, pid, timeoutSeconds);
+        public static string[] Open(string? path, int? index, int? pid, int? timeoutSeconds, string? session = null) =>
+            Build("open", path, index, null, pid, timeoutSeconds, session);
 
-        public static string[] Switch(string? path, string? title, int? pid, int? timeoutSeconds) =>
-            Build("switch", path, null, title, pid, timeoutSeconds);
+        public static string[] Switch(string? path, string? title, int? pid, int? timeoutSeconds, string? session = null) =>
+            Build("switch", path, null, title, pid, timeoutSeconds, session);
 
-        public static string[] Close(string? path, string? title, int? pid, int? timeoutSeconds) =>
-            Build("close", path, null, title, pid, timeoutSeconds);
+        public static string[] Close(string? path, string? title, int? pid, int? timeoutSeconds, string? session = null) =>
+            Build("close", path, null, title, pid, timeoutSeconds, session);
 
         public static bool TryValidateOpen(string? path, int? index, out string? error)
         {
@@ -183,13 +188,14 @@ namespace RvtDevHarness.Mcp
             return true;
         }
 
-        private static string[] Build(string verb, string? path, int? index, string? title, int? pid, int? timeoutSeconds)
+        private static string[] Build(string verb, string? path, int? index, string? title, int? pid, int? timeoutSeconds, string? session)
         {
             var args = new List<string> { "doc", verb, "--json" };
             if (Present(path)) { args.Add("--path"); args.Add(path!); }
             if (index.HasValue) { args.Add("--index"); args.Add(Text(index.Value)); }
             if (Present(title)) { args.Add("--title"); args.Add(title!); }
             if (timeoutSeconds.HasValue) { args.Add("--timeout"); args.Add(Text(timeoutSeconds.Value)); }
+            if (Present(session)) { args.Add("--session"); args.Add(session!.Trim()); }
             if (pid.HasValue) { args.Add("--pid"); args.Add(Text(pid.Value)); }
             return args.ToArray();
         }

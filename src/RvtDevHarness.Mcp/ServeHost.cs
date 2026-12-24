@@ -14,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.AspNetCore;
+using RvtDevHarness.Cli;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Mcp
@@ -41,7 +42,9 @@ namespace RvtDevHarness.Mcp
             "open the gate instead of retrying. Every tool result carries structuredContent.exitCode with the rvtharness " +
             "CLI meaning (0 ok; 2 no Revit; 3 no shim; 5 busy/timeout; 7 usage or preflight refusal; 8 gate closed; 9 core " +
             "contract mismatch; 10 unauthorized - the session token was missing or rejected, so tell the user to update the " +
-            "CLI and shim together instead of retrying; 11 no Python host); read it before interpreting the text.";
+            "CLI and shim together instead of retrying; 11 no Python host); read it before interpreting the text. " +
+            "Several Revit sessions can be open: call harness_sessions first, pick the one the user means by its window title or " +
+            "year, and pass its id as 'session' on every call. Each result names the session it came from.";
 
         /// <summary>
         /// The environment variable the shim's ribbon launcher puts the session token in (WP-1.3c). Mirrors
@@ -118,7 +121,7 @@ namespace RvtDevHarness.Mcp
         /// 64 lower-case hex) means "refuse everything", <c>/healthz</c> included. <paramref name="portOverride"/>
         /// (0 for "any free loopback port") lets a test bind without racing the configured port.
         /// </summary>
-        public static WebApplication Build(ServeOptions options, CliToolRunner runner, ResourcePaths paths, string? bearerToken, int? portOverride = null)
+        public static WebApplication Build(ServeOptions options, CliToolRunner runner, ResourcePaths paths, string? bearerToken, int? portOverride = null, SessionListing? sessions = null)
         {
             // Captured ONLY by the Bearer middleware's closure below: never registered in DI, never passed to a
             // logger, and the copy CreateBuilder imports from the environment into IConfiguration is overwritten
@@ -161,6 +164,7 @@ namespace RvtDevHarness.Mcp
 
             builder.Services.AddSingleton(runner);
             builder.Services.AddSingleton(paths);
+            builder.Services.AddSingleton(sessions ?? new SessionListing(SessionDirectory.CreateDefault()));
             builder.Services.AddSingleton(options);
             builder.Services.AddHostedService<ParentWatchdog>();
 
@@ -283,7 +287,7 @@ namespace RvtDevHarness.Mcp
                     return ExitCodes.UsageOrConfig;
                 }
 
-                var runner = new CliToolRunner(CliToolRunner.CreateProductionEnvironment, options.Repo, McpAuditLog.CreateDefault());
+                var runner = new CliToolRunner(CliToolRunner.CreateProductionEnvironment, options.Repo, McpAuditLog.CreateDefault(), SessionPin.ForServer(options.RevitPid));
                 var paths = ResourcePaths.CreateDefault(options.Repo);
                 var app = Build(options, runner, paths, token);
                 app.Run();

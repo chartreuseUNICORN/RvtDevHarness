@@ -11,7 +11,8 @@ namespace RvtDevHarness.Mcp
     {
         public int Port { get; set; }
 
-        /// <summary>Revit's process id; the watchdog stops the server when it exits. 0 disables the watchdog.</summary>
+        /// <summary>Revit's process id: the only session this server's tools act on (<see cref="SessionPin"/>), and
+        /// the watchdog stops the server when it exits. 0 disables both.</summary>
         public int RevitPid { get; set; }
 
         /// <summary>Default working directory for CLI verbs. Null means "the server's own current directory".</summary>

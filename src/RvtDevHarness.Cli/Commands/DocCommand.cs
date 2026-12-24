@@ -8,7 +8,7 @@ namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
     /// <c>rvtharness doc &lt;list|recent|open|switch|close&gt; [--path P | --index N | --title T]
-    /// [--pid N] [--pipe NAME] [--timeout S] [--json]</c> — document navigation in the live Revit session. Sends one
+    /// [--session ID] [--pid N] [--pipe NAME] [--timeout S] [--json]</c> — document navigation in the live Revit session. Sends one
     /// <c>core.doc.&lt;verb&gt;</c> request over the PIPE (wire contract: WP-DOC §1) and reports the core's answer.
     ///
     /// Target-option rules are checked here before anything contacts Revit (exit 7): list/recent take none; open takes
@@ -21,7 +21,7 @@ namespace RvtDevHarness.Cli.Commands
         public string Name => "doc";
 
         internal const string UsageLine =
-            "doc <list|recent|open|switch|close> [--path P | --index N | --title T] [--pid N] [--pipe NAME] [--timeout S] [--json]";
+            "doc <list|recent|open|switch|close> [--path P | --index N | --title T] [--session ID] [--pid N] [--pipe NAME] [--timeout S] [--json]";
 
         private static readonly string[] Verbs = { "list", "recent", "open", "switch", "close" };
 
@@ -45,7 +45,7 @@ namespace RvtDevHarness.Cli.Commands
             var rest = new string[args.Length - 1];
             Array.Copy(args, 1, rest, 0, rest.Length);
 
-            var valueOptions = new[] { "--pid", "--pipe", "--timeout", "--path", "--index", "--title" };
+            var valueOptions = new[] { "--session", "--pid", "--pipe", "--timeout", "--path", "--index", "--title" };
             var flagOptions = new[] { "--json" };
             if (!ArgParsing.TryParse(rest, valueOptions, flagOptions, out var values, out var flags, out var error))
             {

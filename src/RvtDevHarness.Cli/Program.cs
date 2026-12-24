@@ -80,6 +80,7 @@ namespace RvtDevHarness.Cli
                 var commands = new List<ICommand>
                 {
                     new StatusCommand(),
+                    new SessionsCommand(),
                     new ConfigCommand(),
                     new BuildCommand(),
                     new RunCommand(),

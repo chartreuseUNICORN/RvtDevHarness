@@ -17,7 +17,7 @@ Revit restart, shim install or ribbon click is a request to the human.
 | exit 6, or behaviour contradicts the code on disk | The canary caught a stale load; results are void. Check `assemblyPath` resolves to the DLL you build and that the csproj imports `HotReload.targets` (without it every run exits 6). Rebuild and rerun; persistent means the human restarts Revit. |
 | `MissingMethodException` / `InvalidCastException` after editing a shared library | net48 keeps the first-loaded copy for the session. Ask the human to restart Revit, rerun once clean, only then debug. |
 | First `query` takes long | NuGet restore of the scratch project, once per Revit version. |
-| Two sessions, everything exits 7 | Expected. Route with `--revit-version` or `--pid`. |
+| Two sessions, everything exits 7 | Expected. `rvtharness sessions` (MCP: `harness_sessions`), then route with `--session <id>` (MCP: `session`). |
 | `rvtharness run` loaded the wrong year's build | You ran it from a folder whose `hotreload.json` names another configuration. Run from the intended folder or pass `--revit-version`. |
 | `SaveSyncGuard blocked ...` in logs | By design, for API saves and the human's own Ctrl+S alike. Only the human's **Allow Save/Sync** lifts it. |
 | `SECURITY: hot-loaded '...' changed gate/save guard` in logs | Your code tried to flip a rail; the shim reverted it. Remove that code. |

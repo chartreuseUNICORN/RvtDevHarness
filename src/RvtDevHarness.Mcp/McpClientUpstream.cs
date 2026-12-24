@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using RvtDevHarness.Cli;
@@ -37,10 +38,14 @@ namespace RvtDevHarness.Mcp
         /// </summary>
         private readonly HttpClientTransport _transport;
 
-        private McpClientUpstream(McpClient client, HttpClientTransport transport)
+        /// <summary>Kept only to redact it from error messages.</summary>
+        private readonly string _token;
+
+        private McpClientUpstream(McpClient client, HttpClientTransport transport, string token)
         {
             _client = client;
             _transport = transport;
+            _token = token;
         }
 
         /// <summary>Builds the one endpoint this bridge is allowed to use. Throws on an out-of-range port.</summary>
@@ -169,7 +174,7 @@ namespace RvtDevHarness.Mcp
                 throw;
             }
 
-            return new McpClientUpstream(client, transport);
+            return new McpClientUpstream(client, transport, token);
         }
 
         private static bool MentionsToken(Exception ex, string token)
@@ -194,13 +199,36 @@ namespace RvtDevHarness.Mcp
                 : new InvalidOperationException(ex.GetType().Name + ": " + message);
         }
 
-        public async Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
+        /// <summary>
+        /// The connect-time scrub, for every later request: another process can take the port over while a
+        /// connection is cached, and quote the Bearer back in an error or in a successful reply.
+        /// </summary>
+        private async Task<T> ScrubAsync<T>(Func<Task<T>> operation)
+        {
+            T reply;
+            try
+            {
+                reply = await operation().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && MentionsToken(ex, _token))
+            {
+                throw Scrubbed(ex, _token);
+            }
+
+            // The token is hex, which JSON never escapes on writing, so looking at the serialized reply finds it anywhere.
+            var json = JsonSerializer.Serialize(reply, McpJsonUtilities.DefaultOptions);
+            return json.IndexOf(_token, StringComparison.OrdinalIgnoreCase) < 0
+                ? reply
+                : JsonSerializer.Deserialize<T>(PipeClient.Redact(json, _token), McpJsonUtilities.DefaultOptions)!;
+        }
+
+        public Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken) => ScrubAsync<IList<Tool>>(async () =>
         {
             var tools = await _client.ListToolsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             return tools.Select(t => t.ProtocolTool).ToList();
-        }
+        });
 
-        public async Task<CallToolResult> CallToolAsync(
+        public Task<CallToolResult> CallToolAsync(
             string name, IReadOnlyDictionary<string, object?>? args, CancellationToken cancellationToken)
         {
             // Go through CallToolRequestParams rather than the string overload so the JsonElement values the
@@ -218,19 +246,17 @@ namespace RvtDevHarness.Mcp
                 request.Arguments = arguments;
             }
 
-            return await _client.CallToolAsync(request, cancellationToken).ConfigureAwait(false);
+            return ScrubAsync(() => _client.CallToolAsync(request, cancellationToken).AsTask());
         }
 
-        public async Task<IList<Resource>> ListResourcesAsync(CancellationToken cancellationToken)
+        public Task<IList<Resource>> ListResourcesAsync(CancellationToken cancellationToken) => ScrubAsync<IList<Resource>>(async () =>
         {
             var resources = await _client.ListResourcesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             return resources.Select(r => r.ProtocolResource).ToList();
-        }
+        });
 
-        public async Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken)
-        {
-            return await _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).ConfigureAwait(false);
-        }
+        public Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken) =>
+            ScrubAsync(() => _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).AsTask());
 
         public async ValueTask DisposeAsync()
         {

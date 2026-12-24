@@ -7,7 +7,7 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
-    /// <c>rvtharness reload-run [name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]</c> —
+    /// <c>rvtharness reload-run [name] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]</c> —
     /// the core hot-reload verb: build the impl (reusing <see cref="BuildCommand"/>), run it over the pipe
     /// (reusing <see cref="RunPlumbing"/>), then gate on the freshness canary — the loaded assembly's stamp
     /// (in the run payload) must match the just-built sidecar, else exit 6 (design §3/§5/§6).
@@ -26,7 +26,7 @@ namespace RvtDevHarness.Cli.Commands
                 rest = args.Skip(1).ToArray();
             }
 
-            var valueOptions = new[] { "--pid", "--revit-version", "--timeout", "--pipe" };
+            var valueOptions = new[] { "--session", "--pid", "--revit-version", "--timeout", "--pipe" };
             var flagOptions = new[] { "--json" };
 
             if (!ArgParsing.TryParse(rest, valueOptions, flagOptions, out var values, out var flags, out var error))

@@ -115,7 +115,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void Record_WritesOneNdjsonLineWithTheSevenFields()
+        public void Record_WritesOneNdjsonLineWithTheEightFields()
         {
             var log = new McpAuditLog(_tempDir);
 
@@ -126,7 +126,7 @@ namespace RvtDevHarness.Tests.Unit
             var root = JsonSerializer.Deserialize<JsonElement>(line);
 
             var names = root.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-            var expected = new[] { "argsHash", "durationMs", "exitCode", "redactedArgs", "runId", "tool", "ts" };
+            var expected = new[] { "argsHash", "durationMs", "exitCode", "redactedArgs", "runId", "session", "tool", "ts" };
             Assert.That(names, Is.EqualTo(expected));
             Assert.That(root.GetProperty("runId").ValueKind, Is.EqualTo(JsonValueKind.Null));
             Assert.That(root.GetProperty("tool").GetString(), Is.EqualTo("revit_query"));
