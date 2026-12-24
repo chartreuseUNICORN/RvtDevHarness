@@ -187,7 +187,7 @@ namespace RvtDevHarness.Tests.Unit
         // ---- relay ---------------------------------------------------------------------------------
 
         [Test]
-        public async Task ListToolsAsync_WithALiveServer_ReturnsTheElevenToolsFromUpstream()
+        public async Task ListToolsAsync_WithALiveServer_ReturnsTheSixteenToolsFromUpstream()
         {
             PointAt(await StartHostAsync());
             await using var bridge = BuildBridge();
@@ -204,6 +204,11 @@ namespace RvtDevHarness.Tests.Unit
                     "harness_reload_core",
                     "harness_status",
                     "harness_test",
+                    "revit_doc_close",
+                    "revit_doc_list",
+                    "revit_doc_open",
+                    "revit_doc_recent",
+                    "revit_doc_switch",
                     "revit_eval",
                     "revit_preview",
                     "revit_preview_clear",
@@ -329,7 +334,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo }));
 
             var tools = await bridge.ListToolsAsync();
-            Assert.That(tools.Tools.Count, Is.EqualTo(11));
+            Assert.That(tools.Tools.Count, Is.EqualTo(16));
         }
     }
 }

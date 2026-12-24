@@ -303,6 +303,71 @@ return log;   // in the eval variant: result = log;
 
 Once the failing step is fixed, run the real change once with `--transaction` (or as a preview).
 
+## Documents — list, recent, open, switch, close
+
+`rvtharness doc` navigates between documents in the live session, so a task that needs another model does
+not need the human to open it by hand. It is handled by the core (`core.doc.*`), so a `reload-core` picks
+it up with no shim reinstall.
+
+```
+rvtharness doc list                               # open documents (* = active), with flags such as [modified], [linked]
+rvtharness doc recent                             # Revit's recent-files list, numbered; "(missing)" marks a gone file,
+                                                  # "(not checked)" a UNC path (never probed)
+rvtharness doc open   (--path P | --index N)      # open and activate; N is the number from `doc recent`
+rvtharness doc switch (--path P | --title T)      # activate a document that is already open
+rvtharness doc close  (--path P | --title T)      # close a non-active, unmodified document
+    [--pid N] [--pipe NAME] [--timeout S] [--json]
+```
+
+Default timeout: 300 s for `open`, 60 s for the others. A relative `--path` is resolved against the CLI's
+current directory (the MCP `revit_doc_*` tools instead refuse a non-rooted `path` with exit 7 "path must be
+absolute"; pass a full path there). `--title` must match exactly (case-sensitive); `--path` is compared case-insensitively.
+
+**Read-only vs gated.** `list` and `recent` are never gated and change nothing. `open`, `switch` and
+`close` need the human-opened gate (exit **8** when closed, nothing happens). Tell the human what you are
+about to open or close before asking for the gate.
+
+**Rails.**
+- `close` **never saves**. It refuses the active document (switch away first), a document with unsaved
+  changes, and a linked document.
+- `open` refuses a central model (open a local copy) and a file saved in a later Revit. A file from an
+  earlier version is opened and upgraded in memory (the result names the version). If Revit reports the opened
+  file under another spelling (short name, mapped drive vs UNC), `document.path` is Revit's and `--json` adds
+  `requestedPath`. If the file is already open, `open` only activates it and skips the central/version checks.
+- Revit's own dialogs during an open (upgrade, missing links, unresolved references) are **not**
+  suppressed; only the human can answer them. If `open` or `switch` times out (exit 5), ask the human to
+  look at Revit, then run `doc list` before retrying: the open may still complete.
+- A pending preview does not block `switch` or `close`.
+
+**Recent list source.** `%APPDATA%\Autodesk\Revit\Autodesk Revit <year>\Revit.ini`, section
+`[Recent File List]`, keys `FileN`. Revit may rewrite it only when it exits, so it can lag this session;
+`recent` prints the file's last-write time. `exists` (`--json`) is `null` for a UNC path (`\\server\...`):
+the list is read on a transport thread and an unreachable share would stall every CLI call, so a share is
+never probed. The location in Revit 2023 and 2027 is unverified. `open
+--index` re-reads the list at call time, so run `doc recent` just before using a number.
+
+**Refusals** exit **1** with `Refused (<code>): <message>` on stderr (`--json`: `error.code`). A refusal is
+a policy answer: do not retry unchanged, and do not work around it with `eval`.
+
+| Code | Meaning / what to do |
+|---|---|
+| `bad-arguments` | wrong or extra target option for the verb (the CLI usually catches this first, exit 7) |
+| `not-found` | no open, non-linked document matches; check `doc list` |
+| `ambiguous-title` | several open documents have that title; use `--path` from the message |
+| `linked` | the match is a linked document |
+| `active-document` | `close` on the active document; `switch` away first |
+| `modified` | unsaved changes; left open, nothing saved. Ask the human what to do |
+| `no-path` | `switch` to a never-saved document; the human switches by hand |
+| `not-absolute`, `file-missing`, `bad-extension` | `open` pre-checks (`.rvt`, `.rfa`, `.rte`, `.rft`) |
+| `central-model` | open a local copy instead |
+| `later-version` | saved in a later Revit than the running one |
+| `recent-unavailable` | the recent list cannot be read; use `--path` |
+| `recent-index-out-of-range` | no entry with that number; run `doc recent` again |
+| `switch-mismatch` | after activating, the active document or document count was not as expected; check Revit and `doc list` |
+| `open-mismatch` | after a fresh open, not exactly one new (non-linked) document appeared or it is not the active one; the file may still be open. Run `doc list` before retrying |
+| `close-cancelled` | a `DocumentClosing` handler cancelled the close |
+| `revit-refused` | Revit threw an API exception; the message carries it |
+
 ## Gates — what the shim refuses, and who can change it
 
 | Rail | Default | Who changes it | What you see |
@@ -341,7 +406,7 @@ Never ask to lift the save guard unless the human's stated goal is to persist th
 | Code | Meaning | Agent does |
 |---|---|---|
 | 0 | ok | continue |
-| 1 | failure (build error, snippet compile error, command threw — stack is in the output) | fix the code, rerun |
+| 1 | failure (build error, snippet compile error, command threw — stack is in the output), or a `doc` refusal (`Refused (<code>)`) | fix the code, rerun. For a `doc` refusal, do what its code says (see "Documents"); do not retry unchanged |
 | 2 | no Revit running | ask the human to start Revit + approve dialogs |
 | 3 | Revit up but no shim pipe, or no HTTP port for query/eval | shim not installed/loaded, or its HTTP listener failed to bind → human checkpoint (install-shim / restart; check `rvtharness logs` for "HTTP listener could not bind") |
 | 4 | shim stale (deployed shim ≠ running session's) | ask the human to restart Revit |
@@ -493,6 +558,11 @@ design doc §20.
   | `harness_test` | `test` |
   | `harness_logs` | `logs` |
   | `harness_config` | `config` |
+  | `revit_doc_list` | `doc list` (read-only, not gated) |
+  | `revit_doc_recent` | `doc recent` (read-only, not gated) |
+  | `revit_doc_open` | `doc open`, by absolute path or 1-based recent-list index (gated; a non-rooted path is exit 7) |
+  | `revit_doc_switch` | `doc switch`, by absolute path or title (gated) |
+  | `revit_doc_close` | `doc close`, by absolute path or title (gated; never saves) |
 
   No tool takes a `repo` argument. Which repo's `hotreload.json` a tool call runs against is fixed for the
   whole MCP server process by the `allowedRepos` check above, at `serve` startup — the model cannot steer it
@@ -545,10 +615,10 @@ Every MCP tool result's `structuredContent` carries a typed envelope: `exitCode`
 character); when `stdout` itself was cut, `stdoutTail` holds its last 4096 characters, otherwise it is null;
 `truncated` is true when either the text or `stdout` was cut. `stderr` and any per-tool extra fields
 (`previewed`, `gateOpen`, `changeSetId`, …) are not capped. Tool annotations on the wire: `harness_status`,
-`revit_query`, `harness_logs`, `harness_config` are `readOnlyHint: true`; `revit_eval`/`revit_run` are
+`revit_query`, `harness_logs`, `harness_config`, `revit_doc_list`, `revit_doc_recent` are `readOnlyHint: true`; `revit_eval`/`revit_run` are
 `destructiveHint: true`; every other tool is `destructiveHint: false` (a preview always rolls back; clear only
 removes a pending set; build/reload/test change files, not the model) and `revit_preview_clear` is also
-`idempotentHint: true`; all eleven are `openWorldHint: false`.
+`idempotentHint: true`; all sixteen are `openWorldHint: false`.
 
 Known issue (observed 2026-11-18): when `revit_eval` previews (`previewed:true`), `structuredContent.changeSetId`
 and `state` can come back as empty strings even though the preview succeeded (the CLI JSON inside `stdout` had
