@@ -165,19 +165,17 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(refusalReturn.Index, Is.LessThan(refresh.Index));
         }
 
-        // ---- Approve Startup ----
+        // ---- Startup Settings ----
 
         [Test]
-        public void ApproveStartup_GuardIsTheFirstThingInTheMethod_AndGatesTheClick()
+        public void StartupSettings_GuardIsTheFirstThingInTheMethod_BeforeTheFormOpens()
         {
-            var code = Code("ApproveStartupSettingsCommand.cs");
+            var code = Code("EditStartupSettingsCommand.cs");
             var sequence = ExecuteEntry + @"try\s*\{\s*"
-                + GuardBlock("ApproveStartupSettings", @"commandData\s*!=\s*null", EmptyMessageRefusal)
-                + @"\s*StartupApprovalPrompt\.Click\(";
+                + GuardBlock("StartupSettings", @"commandData\s*!=\s*null", EmptyMessageRefusal)
+                + @"\s*var\s+handler\s*=\s*HarnessEventHandlerState\.Handler;";
 
             Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1));
-            Assert.That(Regex.Matches(code, @"TransactionGate|SaveSyncGuard|StartupRailSeal|McpServer|TaskDialog|MessageBox").Count, Is.EqualTo(0),
-                "it never touches the live session and shows no dialog");
         }
 
         // ---- Accept (ribbon button and options bar share PreviewDecisions.Accept) ----
@@ -249,14 +247,13 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void UnguardedCommands_NameNoHumanCommandContext()
         {
-            // Lower privilege only (Reject), no privilege (Prev/Next, Startup Settings), or grant nothing a run does not (MCP toggle)
+            // Lower privilege only (Reject), no privilege (Prev/Next), or grant nothing a run does not (MCP toggle)
             // - guarding them would only lock the human out. The gate's close direction is now the else branch of
             // the toggle (GateToggle_Close_StaysUnguarded).
             foreach (var file in new[]
             {
                 "RejectChangeCommand.cs", "PrevOptionCommand.cs",
                 "NextOptionCommand.cs", "ToggleMcpServerCommand.cs", "AcceptChangeCommand.cs",
-                "EditStartupSettingsCommand.cs",
             })
             {
                 Assert.That(Code(file), Does.Not.Contain("HumanCommandContext"), file);
@@ -294,7 +291,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(callers, Is.EqualTo(new SortedDictionary<string, int>(StringComparer.Ordinal)
             {
                 ["AllowSaveAndSyncCommand.cs"] = 1,
-                ["ApproveStartupSettingsCommand.cs"] = 1,
+                ["EditStartupSettingsCommand.cs"] = 1,
                 ["OpenTransactionGateCommand.cs"] = 1,
                 ["PreviewDecisions.cs"] = 1,
             }));
@@ -315,8 +312,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(named, Is.EqualTo(new[]
             {
                 "AllowSaveAndSyncCommand.cs",
-                "ApproveStartupSettingsCommand.cs",
                 "CommandInvoker.cs",
+                "EditStartupSettingsCommand.cs",
                 "HarnessEventHandler.cs",
                 "OpenTransactionGateCommand.cs",
                 "PreviewDecisions.cs",
@@ -385,7 +382,7 @@ namespace RvtDevHarness.Tests.Unit
         // Every IExternalCommand the shim ships. A new one must be added here (and so pass the pin below).
         private static readonly string[] ShimCommandFiles =
         {
-            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "ApproveStartupSettingsCommand.cs", "EditStartupSettingsCommand.cs",
+            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "EditStartupSettingsCommand.cs",
             "NextOptionCommand.cs", "OpenTransactionGateCommand.cs", "PrevOptionCommand.cs",
             "ReRunLastCommand.cs", "RejectChangeCommand.cs", "ToggleMcpServerCommand.cs",
         };
@@ -595,10 +592,9 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase(@"\bSaveSyncGuard\s*\.\s*AllowAtStartup\b", "ShimApp.cs=1")]
         [TestCase(@"\bSaveSyncGuardState\s*\.\s*TryLiftAtStartup\b", "SaveSyncGuard.cs=1")]
         [TestCase(@"\bStartupRailSeal\s*\.\s*Seal\b", "ShimApp.cs=1")]
-        // The approval record: one writer, reached by one ribbon command.
-        [TestCase(@"\bStartupApproval\s*\.\s*Store\b", "StartupApprovalPrompt.cs=1")]
-        [TestCase(@"\bStartupApprovalPrompt\s*\.\s*MarkPainted\b", "RibbonState.cs=1")]
-        [TestCase(@"\bStartupApprovalPrompt\s*\.\s*Click\b", "ApproveStartupSettingsCommand.cs=1")]
+        // The approval record: one writer, reached by OK on the one form.
+        [TestCase(@"\bStartupApproval\s*\.\s*Store\b", "StartupSettingsForm.cs=1")]
+        [TestCase(@"\bStartupSettingsForm\s*\.\s*Save\b", "StartupSettingsWindow.cs=1")]
         [TestCase(@"\bStartupRailSeal\s*\.\s*TryApplyBeforeSeal\b", "SaveSyncGuardState.cs=1;TransactionGate.cs=1")]
         public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
         {

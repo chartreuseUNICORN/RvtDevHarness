@@ -48,12 +48,14 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   Revit-shipped `AdWindows.dll` via the reference-only `Nice3point.Revit.Api.AdWindows` package
   (`ExcludeAssets=runtime`), which is not a runtime dependency and copies nothing into bin; still never
   a PackageReference that copies anything into bin. No dialogs (`TaskDialog`/
-  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out. It also
+  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out. The one exception is
+  the human-opened `StartupSettingsWindow`, which holds the work-item slot so requests get `busy` at once. It also
   carries the MCP server's human-ribbon-only launcher (`McpLauncherConfig`, `McpServerLauncher`,
   `ToggleMcpServerCommand`, `RibbonState`'s "MCP Server" button) — see `src\RvtDevHarness.Mcp` below. Also
   kernel: `HarnessStartupConfig` (reads the human's `startup.json`) and `StartupRailSeal` (startup-bound), and
-  `EditStartupSettingsCommand` (the human-only "Startup Settings" ribbon button), `StartupApproval`/
-  `StartupApprovalPrompt`/`ApproveStartupSettingsCommand` (the human's approval of one exact `startup.json`).
+  `EditStartupSettingsCommand`/`StartupSettingsWindow`/`StartupSettingsForm` (the human-only "Startup Settings"
+  form, opened from the panel's slide-out; OK saves and approves), `StartupApproval` (the approval of one exact
+  `startup.json`).
 - `src\RvtDevHarness.Mcp` — net8 console, **no Revit references**. `RvtDevHarness.Mcp.exe serve` hosts a
   loopback Streamable-HTTP MCP server (spawned only by the shim's ribbon "MCP Server" button, or once at
   Revit start by the human's startup.json `mcpAutoStart` (design §24), never by a protocol path); `RvtDevHarness.Mcp.exe stdio` is an MCP server-over-stdio that is itself an MCP client
@@ -114,7 +116,7 @@ cycle, a core change needs `reload-core`.**
 - **Transaction gate** (`TransactionGate`, shim): closed at every Revit start unless the human's `startup.json`
   (`%LOCALAPPDATA%\RvtDevHarness\startup.json`) says otherwise; it is read once in `OnStartup`, and
   `StartupRailSeal` then makes the startup openers refuse for the rest of the session. An open gate or a
-  lifted guard in that file counts only while the human's ribbon approval (`StartupApproval`, `startup.approved`)
+  lifted guard in that file counts only while the human's approval (`StartupApproval`, `startup.approved`, written by OK on the Startup Settings form)
   matches the file's SHA-256; a harness run that writes the approval has it deleted when the run ends
   (`StartupApprovalRail`). Accepted residual: a program running as the same Windows user, or run code that acts
   after that check, can still forge the approval. Agents never create or edit either file. A hot-loaded type that
@@ -184,7 +186,7 @@ Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGat
 `PreviewOptionsBar`, `PreviewStaleness`, `SessionSecret`, `RailTamper`, `PythonBridge`,
 `PythonHostRegistry`, `PySandbox`, `PySandboxDecision`, `AppEventRelay`, `AppEventRevitSource`,
 `HttpRouting`, `PipeServer`, `McpClientUpstream`, `HarnessStartupConfig`, `StartupRailSeal`,
-`StartupApproval`, `StartupApprovalPrompt`, `ApproveStartupSettingsCommand` or `EditStartupSettingsCommand` goes to `security-executor`. Mechanical
+`StartupApproval`, `StartupSettingsForm`, `StartupSettingsWindow` or `EditStartupSettingsCommand` goes to `security-executor`. Mechanical
 work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
 Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
 reference files, never from memory.

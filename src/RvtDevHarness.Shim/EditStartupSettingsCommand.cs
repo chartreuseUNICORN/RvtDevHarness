@@ -6,17 +6,16 @@ using Autodesk.Revit.UI;
 namespace RvtDevHarness.Shim
 {
     /// <summary>
-    /// Ribbon command "Startup Settings": opens <c>%LOCALAPPDATA%\RvtDevHarness\startup.json</c> in Notepad,
-    /// creating it with the defaults first when it is missing (never overwriting). Body:
-    /// <see cref="StartupSettingsEditor.Open"/>.
+    /// Ribbon command "Startup Settings" (in the panel's slide-out): opens the form that sets what the gate, the
+    /// save/sync guard and the MCP server do at the NEXT Revit start. It never touches the live ones.
     ///
-    /// It grants nothing and changes nothing in the running session: it never reads or applies the file, and
-    /// never touches the gate, the save/sync guard, the startup seal or the MCP server (pinned by source tests).
-    /// An edit takes effect at the NEXT Revit start, through the fail-closed startup loader. That is why it is
-    /// unguarded (no human-click check), like the MCP toggle.
+    /// OK on that form lets a later session start more permissive, so like the gate toggle this asks
+    /// <see cref="HumanCommandContext"/> first and refuses a run-posted invocation.
     ///
-    /// No dialogs, by design: a modal on the UI thread would block every harness request. The shim log carries
-    /// the outcome, and <c>Result.Succeeded</c> is returned even on failure so Revit shows no error dialog.
+    /// THE ONE EXCEPTION to "no dialogs in shim code". A modal blocks the UI thread, so for as long as the form is
+    /// open this holds the single work-item slot: a request that needs Revit is answered <c>busy</c> at once instead of
+    /// timing out, and no run, query, eval, preview or core reload can execute behind the form. Only a human click opens it, never a request.
+    /// A refusal leaves <c>message</c> empty (Revit shows a non-empty one in a modal on Cancelled).
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class EditStartupSettingsCommand : IExternalCommand
@@ -25,12 +24,31 @@ namespace RvtDevHarness.Shim
         {
             try
             {
-                StartupSettingsEditor.Open(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    Environment.SystemDirectory,
-                    StartupSettingsEditor.StartAndForget,
-                    line => ShimLog.Info(line),
-                    (line, ex) => ShimLog.Error(line, ex));
+                if (!HumanCommandContext.TryAllow("StartupSettings", commandData != null,
+                        HarnessEventHandlerState.Handler?.IsBusy == true, out var refusal))
+                {
+                    message = string.Empty;
+                    return Result.Cancelled;
+                }
+
+                var handler = HarnessEventHandlerState.Handler;
+                var hold = HarnessEventHandler.CreateHumanFormHold();
+                if (handler != null && !handler.TryClaim(hold))
+                {
+                    ShimLog.Info("Startup Settings: a harness request just started; the form was not opened. Click again when it is done.");
+                    return Result.Succeeded;
+                }
+
+                try
+                {
+                    var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    var form = StartupSettingsForm.Open(root, (line, ex) => ShimLog.Error(line, ex));
+                    new StartupSettingsWindow(root, form, commandData!.Application.MainWindowHandle).ShowDialog();
+                }
+                finally
+                {
+                    handler?.Release(hold);
+                }
             }
             catch (Exception ex)
             {

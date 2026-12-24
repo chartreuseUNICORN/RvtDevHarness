@@ -5,7 +5,7 @@ namespace RvtDevHarness.Shim
 {
     /// <summary>
     /// The harness's human-controlled permission gate (design §2). Closed at every session start unless the
-    /// human's hand-edited <c>%LOCALAPPDATA%\RvtDevHarness\startup.json</c> says otherwise (applied once, in
+    /// human's approved <c>%LOCALAPPDATA%\RvtDevHarness\startup.json</c> says otherwise (applied once, in
     /// <c>ShimApp.OnStartup</c>, through the one-shot <see cref="OpenAtStartup"/>), and after startup openable
     /// ONLY by a human clicking the ribbon (<see cref="OpenTransactionGateCommand"/>) — there is
     /// deliberately no protocol op, request field, or environment switch that can open it, so an LLM
@@ -56,7 +56,7 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Opens the gate at Revit start because the human's hand-edited <c>startup.json</c> asked for it
+        /// Opens the gate at Revit start because the human's approved <c>startup.json</c> asked for it
         /// (<c>transactionGateOpen: true</c>). Called ONLY by <c>ShimApp.OnStartup</c>, before the ExternalEvent,
         /// the core autoload and either transport exist (source-pinned). It increments the epoch exactly as the
         /// ribbon opener does, so <c>RailSnapshot</c> and <c>PySandbox</c>'s epoch check see one settled epoch for

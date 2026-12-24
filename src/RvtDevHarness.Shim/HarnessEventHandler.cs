@@ -55,6 +55,9 @@ namespace RvtDevHarness.Shim
 
         public TaskCompletionSource<PipeResponse> Completion { get; }
         public volatile bool Abandoned;
+
+        /// <summary>Set only by <see cref="HarnessEventHandler.CreateHumanFormHold"/>; internal, so a core cannot set it.</summary>
+        internal bool IsHumanFormHold { get; set; }
     }
 
     /// <summary>
@@ -72,6 +75,27 @@ namespace RvtDevHarness.Shim
     public sealed class HarnessEventHandler : IExternalEventHandler
     {
         private WorkItem? _slot;
+
+        /// <summary>
+        /// An item that only occupies the slot, so no request can run while a human has the modal Startup Settings
+        /// form open. It is never raised, and <see cref="Execute"/> ignores it, so only the form releases it.
+        /// </summary>
+        internal static WorkItem CreateHumanFormHold() =>
+            new WorkItem(string.Empty, 0, "startup-settings-form", _ => new ErrorResponse
+            {
+                Code = ErrorCodes.Busy,
+                Message = HumanFormBusyMessage,
+            })
+            {
+                IsHumanFormHold = true,
+            };
+
+        /// <summary>What a request is told while that form is open.</summary>
+        internal const string HumanFormBusyMessage =
+            "the human has the Startup Settings form open in Revit; nothing ran. Retry after they close it.";
+
+        /// <summary>Whether the slot is held by that form. Chooses the busy message only, never a permission.</summary>
+        internal bool IsHeldByHumanForm => Volatile.Read(ref _slot)?.IsHumanFormHold == true;
 
         /// <summary>Atomically claims the single slot for <paramref name="item"/>; false if a run is already in flight.</summary>
         public bool TryClaim(WorkItem item)
@@ -104,6 +128,12 @@ namespace RvtDevHarness.Shim
             if (item == null)
             {
                 SafeLog("HarnessEventHandler.Execute fired with no work item; ignoring.", null);
+                return;
+            }
+
+            if (item.IsHumanFormHold)
+            {
+                SafeLog("HarnessEventHandler.Execute fired while the Startup Settings form is open; ignoring.", null);
                 return;
             }
 

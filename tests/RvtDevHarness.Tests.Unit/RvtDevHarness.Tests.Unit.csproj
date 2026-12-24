@@ -150,11 +150,8 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\StartupApproval.cs">
       <Link>Linked\StartupApproval.cs</Link>
     </Compile>
-    <Compile Include="..\..\src\RvtDevHarness.Shim\StartupApprovalPrompt.cs">
-      <Link>Linked\StartupApprovalPrompt.cs</Link>
-    </Compile>
-    <Compile Include="..\..\src\RvtDevHarness.Shim\StartupSettingsEditor.cs">
-      <Link>Linked\StartupSettingsEditor.cs</Link>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\StartupSettingsForm.cs">
+      <Link>Linked\StartupSettingsForm.cs</Link>
     </Compile>
     <!-- Same link-compile pattern for the Revit-free pieces of the HTTP transport (design §4): the route
          table (which decides the op a POST dispatches as, and builds the loopback-ONLY listener prefix),

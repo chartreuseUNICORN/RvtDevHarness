@@ -4,14 +4,15 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using RvtDevHarness.Shim;
 
 namespace RvtDevHarness.Tests.Unit
 {
     /// <summary>
-    /// The human's approval of one exact startup.json: what the startup apply honours, what a ribbon click may
-    /// approve, and that a run cannot leave an approval behind.
+    /// The human's approval of one exact startup.json: what the startup apply honours, what OK on the
+    /// Startup Settings form saves and approves, and that a run cannot leave an approval behind.
     /// </summary>
     [TestFixture]
     [NonParallelizable]
@@ -21,7 +22,6 @@ namespace RvtDevHarness.Tests.Unit
         private const string OpenAndLifted = "{ \"transactionGateOpen\": true, \"saveSyncGuardActive\": false, \"mcpAutoStart\": true }";
 
         private string _root = string.Empty;
-        private uint _now;
         private readonly List<string> _log = new List<string>();
 
         private string Folder => Path.Combine(_root, "RvtDevHarness");
@@ -33,9 +33,6 @@ namespace RvtDevHarness.Tests.Unit
             _root = Path.Combine(Path.GetTempPath(), "rvth-approval-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Folder);
             _log.Clear();
-            _now = 100000;
-            StartupApprovalPrompt.ResetForTests();
-            StartupApprovalPrompt.TickSource = () => _now;
             StartupApprovalRail.ResetForTests();
             StartupApprovalRail.RootSource = () => _root;
             StartupApprovalRail.ErrorLog = _log.Add;
@@ -44,7 +41,6 @@ namespace RvtDevHarness.Tests.Unit
         [TearDown]
         public void TearDown()
         {
-            StartupApprovalPrompt.ResetForTests();
             StartupApprovalRail.ResetForTests();
             if (File.Exists(RecordPath)) { File.SetAttributes(RecordPath, FileAttributes.Normal); }
             Directory.Delete(_root, recursive: true);
@@ -52,26 +48,19 @@ namespace RvtDevHarness.Tests.Unit
 
         private void Log(string line, Exception? ex) => _log.Add(line);
 
-        private void WriteConfig(string json) => File.WriteAllText(Path.Combine(Folder, "startup.json"), json);
+        private string ConfigPath => Path.Combine(Folder, "startup.json");
+
+        private void WriteConfig(string json) => File.WriteAllText(ConfigPath, json);
 
         private HarnessStartupConfig Requested() => HarnessStartupConfig.Load(_root, Log);
 
-        private HarnessStartupConfig StartRevit()
-        {
-            var requested = Requested();
-            var applied = StartupApproval.Apply(requested, _root, Log);
-            StartupApprovalPrompt.Show(requested, _root);
-            StartupApprovalPrompt.MarkPainted();
-            return applied;
-        }
+        private HarnessStartupConfig StartRevit() => StartupApproval.Apply(Requested(), _root, Log);
 
-        private bool Click(uint afterMs = 5000)
-        {
-            _now += afterMs;
-            var approved = StartupApprovalPrompt.Click(_root, line => _log.Add(line), Log);
-            StartupApprovalPrompt.MarkPainted(); // the command refreshes the ribbon after every click
-            return approved;
-        }
+        private StartupSettingsForm OpenForm() => StartupSettingsForm.Open(_root, Log);
+
+        /// <summary>OK on the form with these values; returns the problem shown to the human ("" = saved).</summary>
+        private string PressOk(bool gateOpen = false, bool guardActive = true, bool mcp = false) =>
+            StartupSettingsForm.Save(_root, gateOpen, guardActive, mcp, _log.Add, Log);
 
         private static string Sha(string text)
         {
@@ -96,7 +85,6 @@ namespace RvtDevHarness.Tests.Unit
 
             AssertRailsDefault(StartRevit());
             Assert.That(_log.Count(l => l.StartsWith("SECURITY:", StringComparison.Ordinal) && l.Contains("has not been approved")), Is.EqualTo(1));
-            Assert.That(StartupApprovalPrompt.Status, Is.EqualTo(StartupApprovalStatus.Needed));
         }
 
         [Test]
@@ -110,43 +98,45 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(StartRevit().McpAutoStart, Is.True, "kept even while the rails wait for approval");
         }
 
-        [Test]
-        public void ApprovedVersion_AppliesAtTheNextStart()
+        [TestCase(true, true, false)]
+        [TestCase(false, false, false)]
+        [TestCase(true, false, true)]
+        [TestCase(false, true, true)]
+        [TestCase(false, true, false)]
+        public void Ok_AppliesExactlyTheseValuesAtTheNextStart(bool gateOpen, bool guardActive, bool mcp)
         {
-            WriteConfig(OpenAndLifted);
-            StartRevit();
-            Assert.That(Click(), Is.True);
+            Assert.That(PressOk(gateOpen, guardActive, mcp), Is.Empty);
 
             var applied = StartRevit();
-            Assert.That(applied.TransactionGateOpen, Is.True);
-            Assert.That(applied.SaveSyncGuardActive, Is.False);
-            Assert.That(StartupApprovalPrompt.Status, Is.EqualTo(StartupApprovalStatus.Approved));
+            Assert.That(applied.TransactionGateOpen, Is.EqualTo(gateOpen));
+            Assert.That(applied.SaveSyncGuardActive, Is.EqualTo(guardActive));
+            Assert.That(applied.McpAutoStart, Is.EqualTo(mcp));
+            Assert.That(File.Exists(RecordPath), Is.EqualTo(gateOpen || !guardActive), "a record only when something needs approval");
+
+            var form = OpenForm();
+            Assert.That(form.TransactionGateOpen, Is.EqualTo(gateOpen));
+            Assert.That(form.SaveSyncGuardActive, Is.EqualTo(guardActive));
+            Assert.That(form.McpAutoStart, Is.EqualTo(mcp));
+            Assert.That(form.Notice, Is.Empty);
         }
 
-        [TestCase(Open + " ", TestName = "Edit_AddedSpace")]
-        [TestCase(OpenAndLifted, TestName = "Edit_MoreKeys")]
-        public void AnyEditAfterApproval_NeedsANewApproval(string edited)
+        [Test]
+        public void AnyEditAfterOk_IsNotApproved([Values(" ", "\n")] string added)
         {
-            WriteConfig(Open);
-            StartRevit();
-            Assert.That(Click(), Is.True);
-
-            WriteConfig(edited);
+            PressOk(gateOpen: true);
+            File.AppendAllText(ConfigPath, added);
             AssertRailsDefault(StartRevit());
         }
 
         [Test]
         public void GoingBackToSafeSettings_EndsTheApproval_SoTheOldTextCannotBePutBack()
         {
-            WriteConfig(Open);
-            StartRevit();
-            Assert.That(Click(), Is.True);
-
-            WriteConfig("{ }");
-            StartRevit();
+            PressOk(gateOpen: true);
+            var old = File.ReadAllText(ConfigPath);
+            Assert.That(PressOk(), Is.Empty);
             Assert.That(File.Exists(RecordPath), Is.False);
 
-            WriteConfig(Open);
+            WriteConfig(old);
             AssertRailsDefault(StartRevit());
         }
 
@@ -191,111 +181,138 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(StartupApproval.Store(root, Sha(Open), Log), Is.False);
         }
 
-        // ---- the click ----
+        // ---- the form ----
 
         [Test]
-        public void Click_AfterAnEdit_OnlyShowsTheNewValues_ThenTheNextClickApproves()
+        public void Form_WithNoFile_ShowsTheDefaults_AndCreatesNothing()
         {
-            StartRevit();
-            Assert.That(StartupApprovalPrompt.Status, Is.EqualTo(StartupApprovalStatus.NothingToApprove));
+            Directory.Delete(Folder);
+            var form = OpenForm();
 
+            Assert.That(form.TransactionGateOpen, Is.False);
+            Assert.That(form.SaveSyncGuardActive, Is.True);
+            Assert.That(form.McpAutoStart, Is.False);
+            Assert.That(form.Notice, Is.Empty);
+            Assert.That(Directory.Exists(Folder), Is.False);
+            Assert.That(PressOk(mcp: true), Is.Empty, "OK creates the folder");
+        }
+
+        [Test]
+        public void Form_NeverPreselectsAnUnapprovedValue_AndSaysWhatTheFileAsksFor()
+        {
             WriteConfig(OpenAndLifted);
-            Assert.That(Click(), Is.False);
-            Assert.That(File.Exists(RecordPath), Is.False);
-            Assert.That(StartupApprovalPrompt.ShownValues, Is.EqualTo("gate OPEN and Save/Sync ALLOWED"));
+            var form = OpenForm();
 
-            Assert.That(Click(), Is.True);
-            Assert.That(File.ReadAllText(RecordPath), Is.EqualTo(Sha(OpenAndLifted)));
-        }
-
-        [Test]
-        public void Click_WhenTheFileChangedBehindTheShownValues_ApprovesNothing()
-        {
-            WriteConfig(Open);
-            StartRevit();
-            WriteConfig(OpenAndLifted);
-
-            Assert.That(Click(), Is.False);
+            Assert.That(form.TransactionGateOpen, Is.False);
+            Assert.That(form.SaveSyncGuardActive, Is.True);
+            Assert.That(form.McpAutoStart, Is.True, "needs no approval, so it is in effect");
+            Assert.That(form.Notice, Does.Contain("gate OPEN and Save/Sync ALLOWED").And.Contain("not approved"));
+            Assert.That(File.ReadAllText(ConfigPath), Is.EqualTo(OpenAndLifted), "opening the form changes nothing");
             Assert.That(File.Exists(RecordPath), Is.False);
         }
 
         [Test]
-        public void DoubleClick_CannotApproveValuesThatWereJustShown()
+        public void Form_AMatchingRecordThatARunLeftBehind_DoesNotCountAsApproved()
         {
-            StartRevit();
             WriteConfig(Open);
-
-            Assert.That(Click(), Is.False);
-            Assert.That(Click(afterMs: 300), Is.False);
-            Assert.That(File.Exists(RecordPath), Is.False);
-            Assert.That(Click(), Is.True);
+            LeaveARunsRecordBehind();
+            Assert.That(OpenForm().TransactionGateOpen, Is.False);
         }
 
         [Test]
-        public void Click_ValuesThatWereNeverPainted_AreNotApproved()
+        public void Form_WithAnUnusableFile_ShowsTheDefaults_AndOkReplacesIt()
         {
-            WriteConfig(Open);
-            StartupApprovalPrompt.Show(Requested(), _root);
-
-            Assert.That(Click(), Is.False);
-            Assert.That(File.Exists(RecordPath), Is.False);
+            WriteConfig("{ not json");
+            Assert.That(OpenForm().Notice, Does.Contain("could not be read"));
+            Assert.That(PressOk(gateOpen: true), Is.Empty);
+            Assert.That(StartRevit().TransactionGateOpen, Is.True);
         }
 
         [Test]
-        public void RepeatedRepaints_DoNotRestartTheDelay()
+        public void Ok_ApprovesTheBytesItWrote_AndLogsSecurityOnce()
         {
-            WriteConfig(Open);
-            StartRevit();
-            _now += 5000;
-            StartupApprovalPrompt.MarkPainted();
-            Assert.That(Click(afterMs: 0), Is.True);
+            Assert.That(PressOk(gateOpen: true, guardActive: false), Is.Empty);
+
+            var text = "{\r\n  \"transactionGateOpen\": true,\r\n  \"saveSyncGuardActive\": false,\r\n  \"mcpAutoStart\": false\r\n}\r\n";
+            Assert.That(File.ReadAllBytes(ConfigPath), Is.EqualTo(new UTF8Encoding(false).GetBytes(text)));
+            Assert.That(File.ReadAllText(RecordPath), Is.EqualTo(Sha(text)));
+            Assert.That(_log.Single(), Does.StartWith("SECURITY:").And.Contain("gate OPEN and Save/Sync ALLOWED"));
         }
 
         [Test]
-        public void Click_OnSafeSettings_DropsTheOldApproval()
-        {
-            WriteConfig(Open);
-            StartRevit();
-            Assert.That(Click(), Is.True);
-
-            WriteConfig("{ }");
-            Assert.That(Click(), Is.False);
-            Assert.That(File.Exists(RecordPath), Is.False);
-        }
-
-        [Test]
-        public void Click_TickCountWrap_StillWorks()
-        {
-            _now = uint.MaxValue - 100;
-            WriteConfig(Open);
-            StartRevit();
-            Assert.That(Click(), Is.True);
-        }
-
-        [Test]
-        public void Click_NeverChangesTheLiveRails()
+        public void Ok_NeverChangesTheLiveRails()
         {
             var gate = TransactionGate.IsOpen;
             var epoch = TransactionGate.Epoch;
             var guard = SaveSyncGuardState.IsActive;
-            WriteConfig(OpenAndLifted);
-            StartRevit();
-            Assert.That(Click(), Is.True);
+            var seal = StartupRailSeal.IsSealed;
+            Assert.That(PressOk(gateOpen: true, guardActive: false, mcp: true), Is.Empty);
 
             Assert.That(TransactionGate.IsOpen, Is.EqualTo(gate));
             Assert.That(TransactionGate.Epoch, Is.EqualTo(epoch));
             Assert.That(SaveSyncGuardState.IsActive, Is.EqualTo(guard));
+            Assert.That(StartupRailSeal.IsSealed, Is.EqualTo(seal));
         }
 
         [Test]
-        public void Click_StoreFails_IsReportedAsNotApproved()
+        public void Ok_WhenTheOldApprovalCannotBeRemoved_SaysSo_AndWritesNothing([Values] bool gateOpen)
         {
-            WriteConfig(Open);
-            StartRevit();
-            Directory.CreateDirectory(RecordPath);
+            Directory.CreateDirectory(Path.Combine(RecordPath, "blocker"));
+            Assert.That(PressOk(gateOpen), Does.Contain("Nothing was saved"));
+            Assert.That(File.Exists(ConfigPath), Is.False);
+            AssertRailsDefault(StartRevit());
+        }
 
-            Assert.That(Click(), Is.False);
-            Assert.That(StartupApprovalPrompt.Status, Is.EqualTo(StartupApprovalStatus.Needed));
+        // The old text can come back into view when whatever blocked the write goes away. A directory stands in for
+        // "startup.json cannot be written" on every OS.
+        [Test]
+        public void Ok_ThatFailsToSaveSaferSettings_StillEndsTheEarlierApproval()
+        {
+            PressOk(gateOpen: true);
+            File.Move(ConfigPath, ConfigPath + ".old");
+            Directory.CreateDirectory(ConfigPath);
+            Assert.That(PressOk(), Does.Contain("could not be saved"));
+
+            Directory.Delete(ConfigPath);
+            File.Move(ConfigPath + ".old", ConfigPath);
+            AssertRailsDefault(StartRevit());
+        }
+
+        [Test]
+        public void Ok_WhenTheFileCannotBeWritten_SaysSo_AndApprovesNothing()
+        {
+            Directory.CreateDirectory(ConfigPath);
+            Assert.That(PressOk(gateOpen: true), Does.Contain("could not be saved"));
+            Assert.That(File.Exists(RecordPath), Is.False);
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("relative")]
+        public void Ok_WithAnUnusableRoot_WritesNothing(string? root)
+        {
+            Assert.That(StartupSettingsForm.Save(root, true, true, false, _log.Add, Log), Is.Not.Empty);
+            Assert.That(StartupSettingsForm.Open(root, Log).TransactionGateOpen, Is.False);
+            Assert.That(Directory.Exists(Path.Combine(Environment.CurrentDirectory, "relative")), Is.False);
+        }
+
+        [Test]
+        public void Ok_WhenStartupJsonIsALink_NeverWritesThroughIt()
+        {
+            var target = Path.Combine(_root, "elsewhere.json");
+            File.WriteAllText(target, "keep");
+            try
+            {
+                File.CreateSymbolicLink(ConfigPath, target);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Assert.Ignore("Creating a file symlink needs a privilege this machine lacks.");
+            }
+
+            Assert.That(PressOk(gateOpen: true), Is.Not.Empty);
+            Assert.That(File.ReadAllText(target), Is.EqualTo("keep"));
+            Assert.That(File.Exists(RecordPath), Is.False);
         }
 
         [Test]
@@ -323,9 +340,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Shutdown_DropsAnApprovalForAnOlderVersion_AndKeepsACurrentOne()
         {
-            WriteConfig(Open);
-            StartRevit();
-            Assert.That(Click(), Is.True);
+            PressOk(gateOpen: true);
 
             StartupApprovalRail.OnShutdown(Log);
             Assert.That(File.Exists(RecordPath), Is.True);
@@ -362,27 +377,32 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void HumanClick_WhileARemovalIsOwed_TakesOverTheRecord_AndLaterRunsKeepIt()
+        public void Ok_WhileARemovalIsOwed_TakesOverTheRecord_AndLaterRunsKeepIt()
         {
             WriteConfig(Open);
-            StartRevit();
+            LeaveARunsRecordBehind();
+
+            Assert.That(PressOk(gateOpen: true), Is.Empty);
+            Assert.That(StartupApprovalRail.RemovalOwed, Is.False);
+            Assert.That(StartupApprovalRail.RemoveIfChanged(StartupApprovalRail.Capture(), "Later"), Is.False);
+            Assert.That(File.Exists(RecordPath), Is.True);
+        }
+
+        // A run's record whose delete failed once and that is now readable and matches the file.
+        private void LeaveARunsRecordBehind()
+        {
             var before = StartupApprovalRail.Capture();
             Directory.CreateDirectory(Path.Combine(RecordPath, "blocker"));
             StartupApprovalRail.RemoveIfChanged(before, "Evil");
             Directory.Delete(RecordPath, recursive: true);
-            File.WriteAllText(RecordPath, Sha(Open));
-
-            Assert.That(Click(), Is.True, "a run's matching record is not 'already approved'");
-            Assert.That(StartupApprovalRail.RemoveIfChanged(StartupApprovalRail.Capture(), "Later"), Is.False);
-            Assert.That(File.Exists(RecordPath), Is.True);
+            File.WriteAllText(RecordPath, Sha(File.ReadAllText(ConfigPath)));
+            Assert.That(StartupApprovalRail.RemovalOwed, Is.True);
         }
 
         [Test]
         public void Shutdown_WhenTheFileIsThereButUnusable_KeepsTheApproval()
         {
-            WriteConfig(Open);
-            StartRevit();
-            Assert.That(Click(), Is.True);
+            PressOk(gateOpen: true);
 
             WriteConfig("{ not json");
             StartupApprovalRail.OnShutdown(Log);
@@ -406,8 +426,6 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void Rail_ARunThatForgesTheApproval_LosesIt()
         {
-            var changed = 0;
-            StartupApprovalRail.Changed = () => changed++;
             var before = StartupApprovalRail.Capture();
             WriteConfig(Open);
             File.WriteAllText(RecordPath, Sha(Open));
@@ -415,7 +433,6 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(StartupApprovalRail.RemoveIfChanged(before, "Evil"), Is.True);
             Assert.That(File.Exists(RecordPath), Is.False);
             Assert.That(_log.Single(), Does.StartWith("SECURITY:").And.Contain("'Evil'").And.Contain("REMOVED"));
-            Assert.That(changed, Is.EqualTo(1));
             AssertRailsDefault(StartRevit());
         }
 
@@ -454,52 +471,82 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_log, Is.Empty);
         }
 
-        [Test]
-        public void MarkNotApproved_StopsTheButtonReadingApproved()
-        {
-            WriteConfig(Open);
-            StartRevit();
-            Click();
-            StartupApprovalPrompt.MarkNotApproved();
-            Assert.That(StartupApprovalPrompt.Status, Is.EqualTo(StartupApprovalStatus.Needed));
-        }
-
-        // ---- the button ----
+        // ---- wiring (source pins, comments stripped) ----
 
         [Test]
-        public void Label_CarriesTheValuesBeingApproved()
-        {
-            Assert.That(RibbonIndicator.ApproveStartupLabel(StartupApprovalStatus.Needed, "gate OPEN"), Is.EqualTo("APPROVE startup:\ngate OPEN"));
-            Assert.That(RibbonIndicator.ApproveStartupLabel(StartupApprovalStatus.Approved, "gate OPEN"), Is.EqualTo("Startup approved:\ngate OPEN"));
-            Assert.That(RibbonIndicator.ApproveStartupLabel(StartupApprovalStatus.NothingToApprove, ""), Is.EqualTo("Approve\nStartup (none)"));
-            Assert.That(RibbonIndicator.ApproveStartupToolTip(StartupApprovalStatus.Needed, "gate OPEN"), Does.Contain("gate OPEN").And.Contain("NEXT Revit start"));
-        }
-
-        [Test]
-        public void Ribbon_RegistersTheApproveButtonOnce()
-        {
-            var code = ShimCode.Read("ShimApp.cs");
-            Assert.That(System.Text.RegularExpressions.Regex.Matches(code, "\"RvtDevHarness\\.Shim\\.ApproveStartupSettingsCommand\"").Count, Is.EqualTo(1));
-            Assert.That(code, Does.Contain("RibbonState.ApproveStartupButton = AddButton("));
-        }
-
-        [Test]
-        public void Wiring_StartupShowsTheRequest_RunsRepaint_AndShutdownChecks()
+        public void Ribbon_PutsStartupSettingsAlone_LastInTheSlideOut()
         {
             var app = ShimCode.Read("ShimApp.cs");
-            Assert.That(app, Does.Match(@"StartupApprovalPrompt\.Show\(requestedStartup,"), "the button shows what the file asks for, not the applied defaults");
-            Assert.That(app, Does.Match(@"StartupApprovalRail\.Changed\s*=\s*OnStartupApprovalRemoved;"));
-            Assert.That(app, Does.Match(@"OnStartupApprovalRemoved\(\)\s*\{\s*StartupApprovalPrompt\.MarkNotApproved\(\);\s*RibbonState\.Refresh\(\);"));
+            Assert.That(Regex.Matches(app, @"\bAddSlideOut\b").Count, Is.EqualTo(1));
+            Assert.That(app, Does.Match(
+                @"panel\.AddSlideOut\(\);\s*var\s+startupSettingsButton\s*=\s*AddButton\(\s*panel\s*,\s*shimPath\s*,\s*""RvtDevHarnessStartupSettings""\s*,\s*RibbonIndicator\.EditStartupSettingsLabel\s*,\s*""RvtDevHarness\.Shim\.EditStartupSettingsCommand""\s*\)"));
+            var after = app.Substring(app.IndexOf("panel.AddSlideOut()", StringComparison.Ordinal));
+            Assert.That(Regex.Matches(after, @"=\s*AddButton\(").Count, Is.EqualTo(1), "every other button stays on the panel itself");
+            Assert.That(RibbonIndicator.EditStartupSettingsToolTip, Does.Contain("NEXT Revit start"));
+        }
 
+        [Test]
+        public void Command_HoldsTheWorkItemSlot_ForAsLongAsTheFormIsOpen()
+        {
+            var code = ShimCode.Read("EditStartupSettingsCommand.cs");
+            Assert.That(code, Does.Match(
+                @"if\s*\(handler\s*!=\s*null\s*&&\s*!handler\.TryClaim\(hold\)\)\s*\{[^}]*return\s+Result\.Succeeded;\s*\}\s*try\s*\{[^}]*\.ShowDialog\(\);\s*\}\s*finally\s*\{\s*handler\?\.Release\(hold\);\s*\}"));
+            Assert.That(code, Does.Match(@"namespace\s+RvtDevHarness\.Shim\b[\s\S]*public\s+class\s+EditStartupSettingsCommand\s*:\s*IExternalCommand\b"), "the ribbon names this class");
+            Assert.That(code, Does.Contain("Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)"), "the startup loader's root");
+            Assert.That(ShimCode.Read("HarnessEventHandler.cs"), Does.Match(@"if\s*\(item\.IsHumanFormHold\)\s*\{[^}]*return;\s*\}[\s\S]*Release\(item\);"),
+                "a stray raise cannot free the slot under the open form");
+            Assert.That(ShimCode.Read("RequestDispatcher.cs"), Does.Match(
+                @"!_eventHandler\.TryClaim\(item\)[\s\S]*?ErrorCodes\.Busy,\s*Message\s*=\s*_eventHandler\.IsHeldByHumanForm"));
+        }
+
+        [Test]
+        public void TheForm_IsTheOnlyDialogInTheShim_AndNamesNoLiveRail()
+        {
+            var dialogs = ShimCode.AllShimFiles()
+                .Where(f => Regex.IsMatch(ShimCode.Read(f), @"\bShowDialog\b|\bTaskDialog\b|\bMessageBox\b|:\s*Window\b|\bnew\s+StartupSettingsWindow\b"))
+                .ToArray();
+            Assert.That(dialogs, Is.EqualTo(new[] { "EditStartupSettingsCommand.cs", "StartupSettingsWindow.cs" }));
+
+            foreach (var file in new[] { "EditStartupSettingsCommand.cs", "StartupSettingsForm.cs", "StartupSettingsWindow.cs" })
+            {
+                var code = ShimCode.Read(file);
+                foreach (var name in new[] { "TransactionGate", "SaveSyncGuard", "SaveSyncGuardState", "StartupRailSeal", "McpServerLauncher", "McpServerState", "PostCommand" })
+                {
+                    Assert.That(Regex.Matches(code, @"\b" + name + @"\s*\.").Count, Is.EqualTo(0), file + " must not use " + name);
+                }
+            }
+        }
+
+        [Test]
+        public void StartupJson_HasExactlyTheExpectedReadersAndWriter_ShimWide()
+        {
+            var callers = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var file in ShimCode.AllShimFiles())
+            {
+                var code = ShimCode.Read(file);
+                var write = Regex.Matches(code, @"\bHarnessStartupConfig\s*\.\s*TryWrite\b").Count;
+                var load = Regex.Matches(code, @"\bHarnessStartupConfig\s*\.\s*Load\s*\(").Count;
+                if (write + load > 0)
+                {
+                    callers[file] = "write=" + write + ";load=" + load;
+                }
+            }
+
+            Assert.That(callers, Is.EqualTo(new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["ShimApp.cs"] = "write=0;load=1",             // the ONE startup apply
+                ["StartupApproval.cs"] = "write=0;load=1",     // the shutdown stale-approval check
+                ["StartupSettingsForm.cs"] = "write=1;load=2", // open, and the read-back after OK
+            }));
+        }
+
+        [Test]
+        public void Shutdown_ChecksTheApproval_AfterTheCoreHasStopped()
+        {
+            var app = ShimCode.Read("ShimApp.cs");
             var shutdown = app.Substring(app.IndexOf("public Result OnShutdown(", StringComparison.Ordinal));
             Assert.That(shutdown.IndexOf("StartupApprovalRail.OnShutdown(", StringComparison.Ordinal),
                 Is.GreaterThan(shutdown.IndexOf("_coreHost?.Shutdown()", StringComparison.Ordinal)));
-
-            var ribbon = ShimCode.Read("RibbonState.cs");
-            Assert.That(ribbon, Does.Match(@"Guarded\(""startup approval button"",\s*RefreshApproveStartup\);"));
-            Assert.That(ribbon, Does.Match(@"approve\.ItemText\s*=\s*RibbonIndicator\.ApproveStartupLabel\([^;]+;\s*StartupApprovalPrompt\.MarkPainted\(\);"),
-                "painted means the caption setter returned");
-            Assert.That(ShimCode.Read("ApproveStartupSettingsCommand.cs"), Does.Match(@"StartupApprovalPrompt\.Click\([^;]+;\s*\}?\s*[\s\S]*RibbonState\.Refresh\(\);"));
         }
     }
 }

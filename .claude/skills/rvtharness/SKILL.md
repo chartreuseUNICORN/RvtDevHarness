@@ -339,14 +339,15 @@ The human can set the INITIAL state of the two rails and the MCP server per mach
 | `mcpAutoStart` | `false` | `true`: the MCP server is started once Revit has initialized |
 
 **Agents never create or edit `startup.json`, and never suggest writing it for their own benefit** (for
-example to get past exit 8). If a human wants it, they edit it themselves through the **Startup Settings**
-ribbon button, which opens the file in Notepad (creating it with the defaults if it is missing). It applies
-at the NEXT Revit start only; neither the button nor an edit changes the live gate, guard or MCP server.
+example to get past exit 8). If a human wants it, they use the **Startup Settings** form: the button is in the
+slide-out of the RvtDevHarness panel (the arrow at the bottom of the panel). It has a pair of radio buttons per
+setting, and OK | Cancel. It applies at the NEXT Revit start only and never changes the live gate, guard or MCP
+server. While the form is open every request that needs Revit is answered `busy` (exit 5) and does not run: tell the human, and
+retry after they close it.
 
-**Approval:** `transactionGateOpen: true` and `saveSyncGuardActive: false` count only after the human approves
-that exact version of the file with the **Approve Startup** ribbon button. After an edit, the first click shows
-the values on the button and a second click approves them. Any later edit needs a new approval. Until then the
-gate starts closed and the guard on, and the log has a SECURITY line. `mcpAutoStart` needs no approval.
+**Approval:** `transactionGateOpen: true` and `saveSyncGuardActive: false` count only for the exact file that OK
+on the form saved. After any other edit the gate starts closed and the guard on, the log has a SECURITY line, and
+the form says what the file asks for without selecting it. `mcpAutoStart` needs no approval.
 
 - **Agents never write the approval record** (`startup.approved`, same folder). A record that a harness run
   creates or changes is deleted when the run ends and logged SECURITY. Code that writes it later, or that kills

@@ -12,8 +12,8 @@ namespace RvtDevHarness.Shim
     /// (no record, unreadable, malformed, a link, a different hash) means "not approved" and the two rails start at
     /// their defaults. <c>mcpAutoStart</c> raises no privilege and needs no approval.
     ///
-    /// The record is written only by <see cref="Store"/>, whose one caller is <see cref="StartupApprovalPrompt"/>,
-    /// whose one caller is the ribbon's <c>ApproveStartupSettingsCommand</c> (source-pinned). No protocol op, CLI
+    /// The record is written only by <see cref="Store"/>, whose one caller is <see cref="StartupSettingsForm.Save"/>,
+    /// the OK button of the ribbon's Startup Settings form (source-pinned). No protocol op, CLI
     /// verb, MCP tool or core path reaches it.
     ///
     /// NOT A BOUNDARY against a program that runs as the same Windows user and sets out to forge the record: it can
@@ -52,14 +52,14 @@ namespace RvtDevHarness.Shim
 
             SafeLog(log, "SECURITY: " + requested.Source + " asks for " + Describe(requested) +
                          " but this exact version of the file has not been approved; starting with the gate closed and the save/sync guard on. " +
-                         "A human can approve it with the ribbon's Approve Startup button; it then applies at the next Revit start.");
+                         "A human can set and approve these values with OK in the ribbon's Startup Settings form; they then apply at the next Revit start.");
             return requested.WithRailsAtDefaults();
         }
 
         /// <summary>
         /// Removes a record that is not for the file as it is now. Without this, an approval would outlive the
         /// human going back to safe settings, and putting the old text back would open the rails with no click. Checked at
-        /// Revit start, at Revit shutdown and on an Approve click; between an edit and the first of those, the old
+        /// Revit start, at Revit shutdown and on OK in the form; between an edit and the first of those, the old
         /// approval still matches the old text.
         /// </summary>
         internal static void RemoveIfStale(HarnessStartupConfig current, string? localAppDataRoot, Action<string, Exception?> log)
@@ -255,7 +255,7 @@ namespace RvtDevHarness.Shim
     /// <summary>
     /// The bracket that keeps a harness run from approving startup.json for itself: <see cref="Capture"/> before
     /// hot-loaded or Python code runs, <see cref="RemoveIfChanged"/> after it. A record that a run created or
-    /// changed is deleted (never put back: deleting fails closed, and the human can click again) and logged
+    /// changed is deleted (never put back: deleting fails closed, and the human can press OK again) and logged
     /// SECURITY. If the delete fails, for example because the run left the file open, it is retried after every
     /// later run and at shutdown. A record that a run deleted already fails closed; it is only logged.
     ///
@@ -263,14 +263,14 @@ namespace RvtDevHarness.Shim
     /// Accept replay. Not bracketed: the core's own event sinks, autoload and shutdown, because the core is inside
     /// the trust boundary (design §19.4).
     ///
-    /// An approval click cannot land inside the bracket in the same Revit (both use the UI thread). One made in a
-    /// SECOND Revit during a run is indistinguishable from the run's own write and is deleted too; the human clicks
-    /// again.
+    /// The form's OK cannot land inside the bracket in the same Revit (the form holds the work-item slot, and both
+    /// use the UI thread). One pressed in a SECOND Revit during a run is indistinguishable from the run's own write
+    /// and is deleted too; the human presses OK again.
     ///
     /// RESIDUAL RISK, same family as <see cref="RailSnapshot"/>: code that writes the record after the check (a
     /// thread, an event handler, a process it started), that kills Revit before the check, that uses NonPublic
-    /// reflection on these classes, or that rewrites the ribbon button's caption through the public ribbon API is
-    /// not caught. Revit-free. Never throws.
+    /// reflection on these classes, or that stays alive in the process and drives the form's own controls while it is
+    /// open is not caught. Revit-free. Never throws.
     /// </summary>
     internal static class StartupApprovalRail
     {
@@ -280,10 +280,7 @@ namespace RvtDevHarness.Shim
         /// <summary>SECURITY lines; replaced only by the unit tests.</summary>
         internal static Action<string> ErrorLog = DefaultErrorLog;
 
-        /// <summary>Called after a change was handled, so the ribbon stops reading "approved". Set by ShimApp.</summary>
-        internal static Action? Changed;
-
-        // A run's record could not be deleted yet. Cleared when it is gone or a human click replaced it.
+        // A run's record could not be deleted yet. Cleared when it is gone or the human replaced it.
         private static bool _removalOwed;
 
         internal static StartupApprovalSnapshot Capture()
@@ -322,7 +319,6 @@ namespace RvtDevHarness.Shim
                 }
 
                 SafeError("SECURITY: hot-loaded '" + label + "' " + outcome);
-                try { Changed?.Invoke(); } catch { /* cosmetic */ }
                 return true;
             }
             catch (Exception)
@@ -355,14 +351,13 @@ namespace RvtDevHarness.Shim
         /// <summary>A run-written record is still on disk: it must not count as the human's approval.</summary>
         internal static bool RemovalOwed => _removalOwed;
 
-        /// <summary>A human click just wrote the record, so there is no run-written one left to delete.</summary>
-        internal static void HumanApproved() => _removalOwed = false;
+        /// <summary>OK in the form just wrote or removed the record, so there is no run-written one left to delete.</summary>
+        internal static void RecordSettled() => _removalOwed = false;
 
         internal static void ResetForTests()
         {
             RootSource = DefaultRoot;
             ErrorLog = DefaultErrorLog;
-            Changed = null;
             _removalOwed = false;
         }
 
@@ -375,7 +370,6 @@ namespace RvtDevHarness.Shim
 
             _removalOwed = false;
             SafeError("SECURITY: the startup.json approval written by an earlier run was REMOVED on retry.");
-            try { Changed?.Invoke(); } catch { /* cosmetic */ }
         }
 
         private static void SafeError(string message)

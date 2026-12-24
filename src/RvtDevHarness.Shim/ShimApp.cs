@@ -97,15 +97,15 @@ namespace RvtDevHarness.Shim
             // baseline. The loader is fail-closed and all-or-nothing. The seal in the finally makes both startup
             // openers refuse from here on, whatever happened above it.
             var startupConfig = HarnessStartupConfig.Defaults(string.Empty);
+            var startupApproval = "Unknown";
             try
             {
                 // The gate and guard values count only when the human approved this exact file (StartupApproval);
-                // the ribbon still shows what the file asks for, so an unapproved one is visible.
+                // an unapproved one is logged here and named on the Startup Settings form.
                 var startupRoot = SafeLocalAppData();
                 var requestedStartup = HarnessStartupConfig.Load(startupRoot, SafeStartupConfigLog);
                 startupConfig = StartupApproval.Apply(requestedStartup, startupRoot, SafeStartupConfigLog);
-                StartupApprovalPrompt.Show(requestedStartup, startupRoot);
-                StartupApprovalRail.Changed = OnStartupApprovalRemoved;
+                startupApproval = !requestedStartup.RequiresApproval ? "NotNeeded" : startupConfig.RequiresApproval ? "Approved" : "Missing";
 
                 foreach (var line in startupConfig.DescribeNonDefault())
                 {
@@ -150,7 +150,7 @@ namespace RvtDevHarness.Shim
 
                 ShimLog.Info(
                     $"Harness gates at startup: transactionGateOpen={TransactionGate.IsOpen}, saveSyncGuardActive={SaveSyncGuard.Active}, " +
-                    $"mcpAutoStart={startupConfig.McpAutoStart}, source={startupConfig.Source}, startupApproval={StartupApprovalPrompt.Status}. " +
+                    $"mcpAutoStart={startupConfig.McpAutoStart}, source={startupConfig.Source}, startupApproval={startupApproval}. " +
                     "From here on both are human-only: use the RvtDevHarness ribbon to change them.");
 
                 // Startup order matters: the ONE handler + ExternalEvent, then the SECOND, kernel-private
@@ -885,13 +885,6 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        /// <summary>A run touched the approval record and the rail removed it: the button must stop reading "approved".</summary>
-        private static void OnStartupApprovalRemoved()
-        {
-            StartupApprovalPrompt.MarkNotApproved();
-            RibbonState.Refresh();
-        }
-
         /// <summary>
         /// The sink for <see cref="HarnessStartupConfig.Load"/> and its <see cref="HarnessStartupConfig.DescribeNonDefault"/>
         /// lines. Everything that reaches it is ERROR, WARN or SECURITY, and this logger has no WARN level (ShimLog's
@@ -1059,28 +1052,6 @@ namespace RvtDevHarness.Shim
                 RibbonState.McpButton = AddButton(
                     panel, shimPath, "RvtDevHarnessMcpServer", "MCP\nServer", "RvtDevHarness.Shim.ToggleMcpServerCommand");
 
-                // Opens startup.json in Notepad (creating it with the defaults when missing). Human-only like
-                // every ribbon button, and it changes nothing in this session: edits apply at the next start.
-                var startupSettingsButton = AddButton(
-                    panel, shimPath, "RvtDevHarnessStartupSettings", RibbonIndicator.EditStartupSettingsLabel,
-                    "RvtDevHarness.Shim.EditStartupSettingsCommand");
-                if (startupSettingsButton != null)
-                {
-                    try
-                    {
-                        startupSettingsButton.ToolTip = RibbonIndicator.EditStartupSettingsToolTip;
-                    }
-                    catch (Exception ex)
-                    {
-                        ShimLog.Error("Setting the Startup Settings button's tooltip failed; the button still works.", ex);
-                    }
-                }
-
-                RibbonState.ApproveStartupButton = AddButton(
-                    panel, shimPath, "RvtDevHarnessApproveStartup",
-                    RibbonIndicator.ApproveStartupLabel(StartupApprovalStatus.NothingToApprove, string.Empty),
-                    "RvtDevHarness.Shim.ApproveStartupSettingsCommand");
-
                 // The change-preview controls (design §7/§8). Like the gate buttons these are a security
                 // control, not decoration: Accept is the only thing in the process that can issue a replay
                 // permit, and it is reachable by a human click and nothing else.
@@ -1101,9 +1072,28 @@ namespace RvtDevHarness.Shim
                 RibbonState.HideFallbackPreviewButtons();
 
                 RibbonState.Refresh();
+
+                // LAST: every item added after AddSlideOut goes into the slide-out (the arrow at the bottom of the
+                // panel). Its own try/catch, so a failure costs only this button.
+                try
+                {
+                    panel.AddSlideOut();
+                    var startupSettingsButton = AddButton(
+                        panel, shimPath, "RvtDevHarnessStartupSettings", RibbonIndicator.EditStartupSettingsLabel,
+                        "RvtDevHarness.Shim.EditStartupSettingsCommand");
+                    if (startupSettingsButton != null)
+                    {
+                        startupSettingsButton.ToolTip = RibbonIndicator.EditStartupSettingsToolTip;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error("Failed to add the Startup Settings slide-out; the other buttons are unaffected.", ex);
+                }
+
                 ShimLog.Info(
-                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Save/Sync (toggle), MCP Server, Startup Settings, Approve Startup, " +
-                    "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK, " +
+                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Save/Sync (toggle), MCP Server, " +
+                    "Accept Change, Reject Change, Prev Option, Next Option; Startup Settings in the slide-out. The four preview buttons are a FALLBACK, " +
                     "hidden by default: they show only while a change is pending and the preview options bar is not showing it.");
             }
             catch (Exception ex)
@@ -1200,7 +1190,8 @@ namespace RvtDevHarness.Shim
     /// command can ask whether a request currently holds the single work-item slot. Same shape as
     /// <c>RibbonState</c>/<c>McpServerState</c>.
     ///
-    /// Deliberately read-only in spirit: the ribbon uses only <see cref="HarnessEventHandler.IsBusy"/>.
+    /// Deliberately read-only in spirit: the ribbon uses only <see cref="HarnessEventHandler.IsBusy"/>,
+    /// plus a claim and release of the slot around the modal Startup Settings form.
     /// Nothing here dispatches work — the ONE dispatch path stays <see cref="RequestDispatcher"/>, and a
     /// second way to raise the external event is exactly what design §6 forbids.
     /// </summary>

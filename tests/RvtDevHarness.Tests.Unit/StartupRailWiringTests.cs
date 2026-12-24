@@ -113,7 +113,7 @@ namespace RvtDevHarness.Tests.Unit
         {
             var coreDir = Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Core");
             var protocolDir = Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Protocol");
-            var names = new[] { "OpenAtStartup", "AllowAtStartup", "TryLiftAtStartup", "StartupRailSeal", "HarnessStartupConfig", "StartupApprovalPrompt", "StartupApproval." };
+            var names = new[] { "OpenAtStartup", "AllowAtStartup", "TryLiftAtStartup", "StartupRailSeal", "HarnessStartupConfig", "StartupSettingsForm", "StartupApproval." };
 
             var files = Directory.GetFiles(coreDir, "*.cs", SearchOption.AllDirectories)
                 .Concat(Directory.GetFiles(protocolDir, "*.cs", SearchOption.AllDirectories))

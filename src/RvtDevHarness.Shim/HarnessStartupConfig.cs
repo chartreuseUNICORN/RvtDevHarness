@@ -10,7 +10,7 @@ namespace RvtDevHarness.Shim
 {
     /// <summary>
     /// The per-machine START state of the transaction gate, the save/sync guard and the MCP server, read ONCE
-    /// at Revit start (in <c>ShimApp.OnStartup</c>) from the human's hand-edited
+    /// at Revit start (in <c>ShimApp.OnStartup</c>) from the human's
     /// <c>%LOCALAPPDATA%\RvtDevHarness\startup.json</c>:
     /// <code>{ "transactionGateOpen": false, "saveSyncGuardActive": true, "mcpAutoStart": false }</code>
     /// Every key is optional and those values are the defaults; a missing file means exactly the defaults.
@@ -54,7 +54,7 @@ namespace RvtDevHarness.Shim
         internal const string McpAutoStartKey = "mcpAutoStart";
 
         /// <summary>
-        /// A hand-edited three-key file is a few dozen bytes. Anything larger than this is refused whole rather
+        /// A three-key file is a few dozen bytes. Anything larger than this is refused whole rather
         /// than read at Revit start.
         /// </summary>
         internal const long MaxFileBytes = 64 * 1024;
@@ -140,7 +140,7 @@ namespace RvtDevHarness.Shim
 
         /// <summary>
         /// The ONE rule that turns a <c>%LOCALAPPDATA%</c> value into the startup.json path, shared by
-        /// <see cref="Load"/> and the ribbon's "Startup Settings" editor so both always mean the same file. Never
+        /// <see cref="Load"/> and the "Startup Settings" form so both always mean the same file. Never
         /// resolves against the current directory: an empty, whitespace or relative root is refused (false), so a
         /// file in whatever folder Revit was started from can neither decide the rails nor be created/opened.
         /// <paramref name="problem"/> is a short log fragment on refusal, empty on success. Never throws.
@@ -169,100 +169,63 @@ namespace RvtDevHarness.Shim
             }
         }
 
-        /// <summary>
-        /// The exact text the ribbon's "Startup Settings" button writes when startup.json does not exist yet:
-        /// every key, set to its default, pretty-printed. It parses back through <see cref="Load"/> to exactly
-        /// <see cref="Defaults"/> (pinned by a unit test), so creating it never changes what the next start does.
-        /// </summary>
-        internal const string DefaultFileText =
+        /// <summary>The text of a startup.json with these three values. It parses back through <see cref="Load"/> to exactly them.</summary>
+        internal static string FileText(bool transactionGateOpen, bool saveSyncGuardActive, bool mcpAutoStart) =>
             "{\r\n" +
-            "  \"" + TransactionGateOpenKey + "\": false,\r\n" +
-            "  \"" + SaveSyncGuardActiveKey + "\": true,\r\n" +
-            "  \"" + McpAutoStartKey + "\": false\r\n" +
+            "  \"" + TransactionGateOpenKey + "\": " + Literal(transactionGateOpen) + ",\r\n" +
+            "  \"" + SaveSyncGuardActiveKey + "\": " + Literal(saveSyncGuardActive) + ",\r\n" +
+            "  \"" + McpAutoStartKey + "\": " + Literal(mcpAutoStart) + "\r\n" +
             "}\r\n";
 
-        /// <summary>What <see cref="TryCreateDefaultFile"/> did.</summary>
-        internal enum DefaultFileOutcome
-        {
-            /// <summary>The file did not exist and was created with <see cref="DefaultFileText"/>.</summary>
-            Created,
-
-            /// <summary>The file already existed (or appeared first in a race); its content was not touched.</summary>
-            AlreadyExists,
-
-            /// <summary>Nothing usable is at the path (refused path, a reparse point, a directory, or an I/O failure); logged.</summary>
-            Failed,
-        }
-
         /// <summary>
-        /// Creates <paramref name="configPath"/> (and its folder) with <see cref="DefaultFileText"/> ONLY when no
-        /// file is there. The write uses <see cref="FileMode.CreateNew"/>, so it can never overwrite or truncate an
-        /// existing file, even one that appears between the existence check and the create (that lost race is
-        /// <see cref="DefaultFileOutcome.AlreadyExists"/>). It never reads or applies the file. Every failure is
-        /// one line through <paramref name="log"/> (ERROR level). Never throws.
+        /// Replaces startup.json with <see cref="FileText"/> (creating its folder when missing).
+        /// <paramref name="contentSha256"/> is the hash of the bytes this call wrote, never of what is on disk
+        /// afterwards. Refuses a link or a directory at the path. A write that fails part-way leaves invalid JSON,
+        /// which means the defaults. Every failure is one line through <paramref name="log"/>. Never throws.
         /// </summary>
-        internal static DefaultFileOutcome TryCreateDefaultFile(string? configPath, Action<string, Exception?> log)
+        internal static bool TryWrite(
+            string? localAppDataRoot,
+            bool transactionGateOpen,
+            bool saveSyncGuardActive,
+            bool mcpAutoStart,
+            Action<string, Exception?> log,
+            out string contentSha256)
         {
-            var path = configPath ?? string.Empty;
+            contentSha256 = string.Empty;
+            if (!TryResolveConfigPath(localAppDataRoot, out var path, out var problem))
+            {
+                SafeLog(log, "HarnessStartupConfig: " + problem + ", so " + ConfigFileName + " was not written.");
+                return false;
+            }
+
             try
             {
-                if (path.Trim().Length == 0 || !Path.IsPathRooted(path))
+                if (IsReparsePoint(path) || Directory.Exists(path))
                 {
-                    SafeLog(log, "HarnessStartupConfig: refusing to create " + ConfigFileName + " at a path that is empty or not absolute.");
-                    return DefaultFileOutcome.Failed;
+                    SafeLog(log, "HarnessStartupConfig: '" + path + "' is a link or a directory, not a plain file; nothing was written.");
+                    return false;
                 }
 
-                if (IsReparsePoint(path))
-                {
-                    SafeLog(log, "HarnessStartupConfig: '" + path + "' is a reparse point (symbolic link or junction), not a plain file; nothing was created.");
-                    return DefaultFileOutcome.Failed;
-                }
-
-                if (Directory.Exists(path))
-                {
-                    SafeLog(log, "HarnessStartupConfig: '" + path + "' is a directory, not a file; nothing was created.");
-                    return DefaultFileOutcome.Failed;
-                }
-
-                if (File.Exists(path))
-                {
-                    return DefaultFileOutcome.AlreadyExists;
-                }
-
-                var folder = Path.GetDirectoryName(path);
-                if (string.IsNullOrEmpty(folder))
-                {
-                    SafeLog(log, "HarnessStartupConfig: '" + path + "' has no parent folder; nothing was created.");
-                    return DefaultFileOutcome.Failed;
-                }
-
-                Directory.CreateDirectory(folder);
-
-                FileStream stream;
-                try
-                {
-                    stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                }
-                catch (IOException) when (File.Exists(path))
-                {
-                    // Someone created it first. Their content stands.
-                    return DefaultFileOutcome.AlreadyExists;
-                }
-
-                using (stream)
-                {
-                    var bytes = new UTF8Encoding(false).GetBytes(DefaultFileText);
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush();
-                }
-
-                return DefaultFileOutcome.Created;
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var bytes = new UTF8Encoding(false).GetBytes(FileText(transactionGateOpen, saveSyncGuardActive, mcpAutoStart));
+                File.WriteAllBytes(path, bytes);
+                contentSha256 = Sha256Hex(bytes, bytes.Length);
+                return true;
             }
             catch (Exception ex)
             {
-                SafeLog(log, "HarnessStartupConfig: could not create '" + path + "' (" + Describe(ex) +
-                             "). A partly written file, if one was left, is not valid JSON and so still means defaults.");
-                return DefaultFileOutcome.Failed;
+                SafeLog(log, "HarnessStartupConfig: could not write '" + path + "' (" + Describe(ex) + ").");
+                return false;
+            }
+        }
+
+        private static string Literal(bool value) => value ? "true" : "false";
+
+        private static string Sha256Hex(byte[] buffer, int count)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return BitConverter.ToString(sha.ComputeHash(buffer, 0, count)).Replace("-", string.Empty).ToLowerInvariant();
             }
         }
 
@@ -407,10 +370,7 @@ namespace RvtDevHarness.Shim
                     return null;
                 }
 
-                using (var sha = SHA256.Create())
-                {
-                    contentSha256 = BitConverter.ToString(sha.ComputeHash(buffer, 0, total)).Replace("-", string.Empty).ToLowerInvariant();
-                }
+                contentSha256 = Sha256Hex(buffer, total);
 
                 using (var reader = new StreamReader(new MemoryStream(buffer, 0, total, writable: false), new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true))
                 {

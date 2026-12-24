@@ -14,7 +14,7 @@ namespace RvtDevHarness.Shim
     /// <see cref="Restore"/> are reachable solely from the ribbon
     /// (<see cref="AllowSaveAndSyncCommand"/>). There is deliberately no protocol op, request field or
     /// environment switch that lifts it, so an LLM driving the CLI cannot disarm it. The one exception is
-    /// the START state: the human's hand-edited <c>startup.json</c> can ask for the guard to start lifted,
+    /// the START state: the human's approved <c>startup.json</c> can ask for the guard to start lifted,
     /// applied once in <c>ShimApp.OnStartup</c> through the one-shot <see cref="AllowAtStartup"/>.
     ///
     /// Event handlers run inside Revit's save pipeline: none of them may throw, so every handler body
@@ -54,7 +54,7 @@ namespace RvtDevHarness.Shim
         }
 
         /// <summary>
-        /// Lifts the guard at Revit start because the human's hand-edited <c>startup.json</c> asked for it
+        /// Lifts the guard at Revit start because the human's approved <c>startup.json</c> asked for it
         /// (<c>saveSyncGuardActive: false</c>). Called ONLY by <c>ShimApp.OnStartup</c>, before the ExternalEvent,
         /// the core autoload and either transport exist (source-pinned). One-shot: the flag write goes through
         /// <see cref="SaveSyncGuardState.TryLiftAtStartup"/>, which refuses once <see cref="StartupRailSeal"/> is

@@ -7,8 +7,8 @@ namespace RvtDevHarness.Shim
     /// <summary>
     /// Holds the state-bearing ribbon buttons created in <see cref="ShimApp"/> so the gate/guard/MCP
     /// commands can relabel them after a human flips a switch. This is the ONLY feedback channel the shim
-    /// has for those toggles - the harness never opens a dialog (design: no TaskDialog / MessageBox anywhere
-    /// in the shim), so the button text and icon are what tell the human the current state. The gate toggle,
+    /// has for those toggles - a toggle never opens a dialog (design: the shim's one dialog is the Startup
+    /// Settings form), so the button text and icon are what tell the human the current state. The gate toggle,
     /// the Save/Sync toggle and the MCP Server button carry an indicator icon: an EMPTY circle when closed/
     /// blocked/off (and for the MCP button's NOT INSTALLED and N/A states), a GREEN filled circle when
     /// open/allowed/running. The decision and the
@@ -37,9 +37,6 @@ namespace RvtDevHarness.Shim
         /// <summary>The "MCP Server" button, or null when the ribbon could not be built.</summary>
         public static PushButton? McpButton { get; set; }
 
-        /// <summary>The "Approve Startup" button, or null when the ribbon could not be built.</summary>
-        public static PushButton? ApproveStartupButton { get; set; }
-
         /// <summary>The "Accept Change" button, or null when the ribbon could not be built.</summary>
         public static PushButton? AcceptButton { get; set; }
 
@@ -65,7 +62,6 @@ namespace RvtDevHarness.Shim
             Guarded("gate button", RefreshGate);
             Guarded("save/sync button", RefreshSaveGuard);
             Guarded("MCP button", RefreshMcp);
-            Guarded("startup approval button", RefreshApproveStartup);
             Guarded("change-preview surfaces", RefreshPreview);
         }
 
@@ -174,20 +170,6 @@ namespace RvtDevHarness.Shim
 
             mcp.ItemText = RibbonIndicator.McpLabel(status, port);
             SetIndicator(mcp, RibbonIndicator.ForMcp(status));
-        }
-
-        /// <summary>Repaints from <see cref="StartupApprovalPrompt"/> only; never re-reads the file, so a refresh cannot change what a click approves.</summary>
-        private static void RefreshApproveStartup()
-        {
-            var approve = ApproveStartupButton;
-            if (approve == null)
-            {
-                return;
-            }
-
-            approve.ItemText = RibbonIndicator.ApproveStartupLabel(StartupApprovalPrompt.Status, StartupApprovalPrompt.ShownValues);
-            StartupApprovalPrompt.MarkPainted();
-            approve.ToolTip = RibbonIndicator.ApproveStartupToolTip(StartupApprovalPrompt.Status, StartupApprovalPrompt.ShownValues);
         }
 
         /// <summary>
