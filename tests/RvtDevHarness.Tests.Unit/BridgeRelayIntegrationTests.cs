@@ -259,6 +259,51 @@ namespace RvtDevHarness.Tests.Unit
             }
         }
 
+        /// <summary>The same in a reply that succeeds: every kind of reply is relayed to the MCP client.</summary>
+        [Test]
+        public async Task AServerThatPutsTheTokenInASuccessfulReply_HasItRedacted()
+        {
+            var echo = false;
+            var (app, a) = await StartPinnedHostAsync(PidA, "2024", web => web.Use(async (context, next) =>
+            {
+                var original = context.Response.Body;
+                using var buffer = new MemoryStream();
+                context.Response.Body = buffer;
+                await next(context);
+                context.Response.Body = original;
+                var body = Encoding.UTF8.GetString(buffer.ToArray());
+                if (echo)
+                {
+                    // Words that occur in each reply below, inside JSON strings.
+                    body = body.Replace("no shim pipe", Token).Replace("fake skill", Token)
+                        .Replace("READ-ONLY", Token.ToUpperInvariant()).Replace("skill file", Token);
+                    context.Response.ContentLength = null;
+                }
+                await original.WriteAsync(Encoding.UTF8.GetBytes(body));
+            }));
+            try
+            {
+                await using var upstream = await McpClientUpstream.ConnectAsync(
+                    a.McpPort, new FakeProcessLister { Pids = { PidA } }, default);
+                echo = true;
+
+                var status = await upstream.CallToolAsync("harness_status", null, default);
+                var tools = await upstream.ListToolsAsync(default);
+                var resource = await upstream.ReadResourceAsync("rvtharness://skill", default);
+
+                Assert.That(TextOf(status), Does.Contain("<redacted>"));
+                Assert.That(status.StructuredContent!.Value.GetRawText(), Does.Not.Contain(Token));
+                Assert.That(status.StructuredContent!.Value.GetProperty("exitCode").GetInt32(), Is.EqualTo(ExitCodes.NoShimPipe));
+                Assert.That(tools.Count, Is.EqualTo(12));
+                Assert.That(tools.Single(t => t.Name == "revit_query").Description, Does.Contain("<redacted>"));
+                Assert.That(((TextResourceContents)resource.Contents.Single()).Text, Does.Contain("<redacted>").And.Not.Contain(Token));
+            }
+            finally
+            {
+                await app.DisposeAsync();
+            }
+        }
+
         /// <summary>Whatever answers on a cached connection may quote the Bearer back; no error may carry it on.</summary>
         [Test]
         public async Task AServerThatEchoesTheTokenLater_DoesNotGetItIntoTheErrorOrTheLog()
@@ -445,7 +490,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(afterRestart.StructuredContent, Is.Not.Null, TextOf(afterRestart));
             Assert.That(
                 afterRestart.StructuredContent!.Value.GetProperty("exitCode").GetInt32(),
-                Is.EqualTo(ExitCodes.NoRevit));
+                Is.EqualTo(ExitCodes.NoShimPipe));
             Assert.That(
                 ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo, _serveRepo }),
                 "The reconnected call must reach the harness with the server's own repo; the bridge cannot steer it.");

@@ -49,6 +49,17 @@ namespace RvtDevHarness.Mcp
                  (properties.TryGetProperty(BridgeCore.SessionArgument, out _) || properties.TryGetProperty(BridgeCore.PidArgument, out _)));
         }
 
+        /// <summary>
+        /// Whether a tool's schema has this argument. True for a tool the catalog does not know: its schema is not
+        /// known here either.
+        /// </summary>
+        public bool Declares(string toolName, string argument)
+        {
+            var tool = Find(toolName);
+            return tool == null ||
+                (tool.InputSchema.TryGetProperty("properties", out var properties) && properties.TryGetProperty(argument, out _));
+        }
+
         /// <summary>False only for a known tool marked read-only.</summary>
         public bool MayChange(string name) => Find(name)?.Annotations?.ReadOnlyHint != true;
 

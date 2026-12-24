@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using RvtDevHarness.Cli;
@@ -200,27 +201,34 @@ namespace RvtDevHarness.Mcp
 
         /// <summary>
         /// The connect-time scrub, for every later request: another process can take the port over while a
-        /// connection is cached, and quote the Bearer back in its error body.
+        /// connection is cached, and quote the Bearer back in an error or in a successful reply.
         /// </summary>
         private async Task<T> ScrubAsync<T>(Func<Task<T>> operation)
         {
+            T reply;
             try
             {
-                return await operation().ConfigureAwait(false);
+                reply = await operation().ConfigureAwait(false);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException) && MentionsToken(ex, _token))
             {
                 throw Scrubbed(ex, _token);
             }
+
+            // The token is hex, which JSON never escapes on writing, so looking at the serialized reply finds it anywhere.
+            var json = JsonSerializer.Serialize(reply, McpJsonUtilities.DefaultOptions);
+            return json.IndexOf(_token, StringComparison.OrdinalIgnoreCase) < 0
+                ? reply
+                : JsonSerializer.Deserialize<T>(PipeClient.Redact(json, _token), McpJsonUtilities.DefaultOptions)!;
         }
 
-        public async Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
+        public Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken) => ScrubAsync<IList<Tool>>(async () =>
         {
-            var tools = await ScrubAsync(() => _client.ListToolsAsync(cancellationToken: cancellationToken).AsTask()).ConfigureAwait(false);
+            var tools = await _client.ListToolsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             return tools.Select(t => t.ProtocolTool).ToList();
-        }
+        });
 
-        public async Task<CallToolResult> CallToolAsync(
+        public Task<CallToolResult> CallToolAsync(
             string name, IReadOnlyDictionary<string, object?>? args, CancellationToken cancellationToken)
         {
             // Go through CallToolRequestParams rather than the string overload so the JsonElement values the
@@ -238,19 +246,17 @@ namespace RvtDevHarness.Mcp
                 request.Arguments = arguments;
             }
 
-            return await ScrubAsync(() => _client.CallToolAsync(request, cancellationToken).AsTask()).ConfigureAwait(false);
+            return ScrubAsync(() => _client.CallToolAsync(request, cancellationToken).AsTask());
         }
 
-        public async Task<IList<Resource>> ListResourcesAsync(CancellationToken cancellationToken)
+        public Task<IList<Resource>> ListResourcesAsync(CancellationToken cancellationToken) => ScrubAsync<IList<Resource>>(async () =>
         {
-            var resources = await ScrubAsync(() => _client.ListResourcesAsync(cancellationToken: cancellationToken).AsTask()).ConfigureAwait(false);
+            var resources = await _client.ListResourcesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             return resources.Select(r => r.ProtocolResource).ToList();
-        }
+        });
 
-        public async Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken)
-        {
-            return await ScrubAsync(() => _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).AsTask()).ConfigureAwait(false);
-        }
+        public Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken) =>
+            ScrubAsync(() => _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).AsTask());
 
         public async ValueTask DisposeAsync()
         {

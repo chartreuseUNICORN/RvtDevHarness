@@ -91,6 +91,13 @@ namespace RvtDevHarness.Mcp
 
                 if (other)
                 {
+                    if (own?.Id == null)
+                    {
+                        error = $"The session file of this server's Revit ({ownName}) cannot be read right now, so " +
+                            $"{args[i].TrimStart('-')} could not be checked and nothing was run. Try again.";
+                        return null;
+                    }
+
                     error = $"This MCP server belongs to Revit session {ownName} and cannot act on " +
                         $"{args[i].TrimStart('-')} '{SessionId.Echo(value)}'. Call harness_sessions and pass 'session'; " +
                         "each Revit needs its own 'MCP Server' ribbon button on.";

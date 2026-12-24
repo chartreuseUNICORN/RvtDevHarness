@@ -274,6 +274,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(
                 Program.Run(new[] { "query", "1", "--session", id, "--port", "5000" }, _env), Is.EqualTo(ExitCodes.UsageOrConfig));
             Assert.That(_err.ToString(), Does.Contain("--port and --session"));
+            Assert.That(
+                Program.Run(new[] { "preview", "--clear", "--session", id, "--port", "5000" }, _env), Is.EqualTo(ExitCodes.UsageOrConfig));
             var target = RunPlumbing.ResolveTarget(
                 new System.Collections.Generic.Dictionary<string, string> { ["--session"] = id, ["--pipe"] = "p" }, _env);
             Assert.That(target.Resolved, Is.False);

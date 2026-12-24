@@ -649,6 +649,10 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("session_id")]
         [TestCase("PID")]
         [TestCase("revit_version")]
+        [TestCase("sesion")]
+        [TestCase("session ")]
+        [TestCase("mcpPort")]
+        [TestCase("target")]
         public async Task CallToolAsync_AMisspelledSelector_IsRefusedNotDropped(string key)
         {
             var harness = new Harness();

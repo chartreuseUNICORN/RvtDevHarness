@@ -134,8 +134,8 @@ Every tool that touches Revit gains an optional `session` string. The bridge app
 - The bridge passes the session it chose on to the server, also when the caller named none. The bridge only dials a
   port, and another Revit's server may have taken that port over; it then refuses with `session-mismatch`.
 - When another session's file cannot be read, a tool that can change something needs an explicit `session`.
-- Contradicting selectors are `session-mismatch`; a selector of the wrong JSON type, or a misspelled one, is `bad-arguments`,
-  never ignored.
+- Contradicting selectors are `session-mismatch`; a selector of the wrong JSON type is `bad-arguments`. So is any
+  argument the tool's schema does not declare, because the server would ignore a misspelled `session`.
 - A server that fails during a call is `mcp-unreachable` (exit 1). The call may have reached Revit, so the message
   says to check the model before repeating a change. A rejected token is `unauthorized` (exit 10).
 - The `session-changed` rule fixes P7. It lasts for the bridge's lifetime rather than clearing after one refusal,
@@ -174,7 +174,7 @@ visible on the first call.
 
 - `rvtharness sessions` prints the directory. Exit 0 whenever the listing worked, even if it is empty.
 - `--session <id>` is accepted wherever `--pid` is. Together with `--pipe`, `--port`, or a `--pid` or
-  `--revit-version` that names something else, it is refused.
+  `--revit-version` that names something else, it is refused (`preview --clear` included).
 - "Multiple Revit sessions found" lists id, year and window title for each.
 - `status` keeps its current JSON and adds `session` to each entry.
 
@@ -189,6 +189,7 @@ visible on the first call.
   excluded. The directory must take the pid from the file name and process list, never from the stamp body.
 - The bridge starts answering one tool itself. That handler must stay passive: no token, no socket, no CLI verb
   that contacts Revit.
+- The session token is redacted from everything a server returns, in errors and in successful replies.
 - §4.4 narrows what an MCP client can reach.
 
 ## 6. Work packages

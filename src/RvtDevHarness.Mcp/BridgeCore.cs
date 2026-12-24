@@ -148,6 +148,19 @@ namespace RvtDevHarness.Mcp
                 return SessionListing.Answer(entries);
             }
 
+            // The server drops an argument it does not know, so a misspelled 'session' would silently mean "any".
+            var unknown = args?.Keys.FirstOrDefault(key => key != RepoArgument && !_catalog.Declares(name, key));
+            if (unknown != null)
+            {
+                var meant = SelectorMeantBy(unknown);
+                return Refusal(
+                    ExitCodes.UsageOrConfig,
+                    SessionChoice.BadArguments,
+                    $"{name} has no argument '{SessionId.Echo(unknown)}'" + (meant != null ? $"; did you mean '{meant}'" : string.Empty) +
+                    ". Nothing was run.",
+                    entries);
+            }
+
             SessionEntry target;
             var forwarded = WithDefaultRepo(args);
             if (_catalog.TargetsSession(name))
@@ -491,17 +504,6 @@ namespace RvtDevHarness.Mcp
         {
             selector = SessionSelector.None;
             error = null;
-
-            foreach (var key in args?.Keys ?? Enumerable.Empty<string>())
-            {
-                // The server would drop a misspelled selector silently and the call would go to the default session.
-                var meant = SelectorMeantBy(key);
-                if (meant != null && meant != key)
-                {
-                    error = $"Unknown argument '{SessionId.Echo(key)}'; did you mean '{meant}'? Nothing was run.";
-                    return false;
-                }
-            }
 
             if (!TryReadText(args, SessionArgument, out var session, out error) ||
                 !TryReadText(args, RevitVersionArgument, out var revitVersion, out error))

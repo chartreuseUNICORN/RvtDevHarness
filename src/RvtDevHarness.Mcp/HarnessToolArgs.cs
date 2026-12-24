@@ -319,7 +319,7 @@ namespace RvtDevHarness.Mcp
             if (!string.IsNullOrWhiteSpace(revitVersion))
             {
                 args.Add("--revit-version");
-                args.Add(revitVersion!);
+                args.Add(revitVersion!.Trim());
             }
         }
 

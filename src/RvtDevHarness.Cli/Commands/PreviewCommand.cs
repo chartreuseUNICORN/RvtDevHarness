@@ -82,6 +82,11 @@ namespace RvtDevHarness.Cli.Commands
             int? portOverride = null;
             if (values.TryGetValue("--port", out var portText))
             {
+                if (values.ContainsKey("--session"))
+                {
+                    env.Error.WriteLine("--port and --session both choose the target. Pass only one.");
+                    return ExitCodes.UsageOrConfig;
+                }
                 if (!ArgParsing.TryParseInt(portText, out var portValue) || portValue <= 0)
                 {
                     env.Error.WriteLine($"Invalid --port value '{portText}'.");
