@@ -16,6 +16,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="HotChocolate" Version="16.8.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The overlap-visit cap is injectable (an internal overload) so a unit test can hit it with a few boxes. -->
     <InternalsVisibleTo Include="RvtDevHarness.Tests.Unit" />
   </ItemGroup>
