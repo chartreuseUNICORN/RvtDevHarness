@@ -63,19 +63,27 @@ namespace RvtDevHarness.Shim
                 // The unload can run impl code (AssemblyLoadContext.Unloading, finalizers) after Invoke's own
                 // bracket restored the rails, so it is disposed inside a bracket of its own (WP-1.4e) rather
                 // than by a `using` that would dispose after the return expressions, outside any bracket.
+                var approval = StartupApprovalRail.Capture();
                 var loaded = ImplLoader.Load(assemblyPath, (m, ex) => ShimLog.Error(m, ex));
                 InvokeOutcome outcome;
                 bool unloadTampered;
                 try
                 {
-                    outcome = CommandInvoker.Invoke(loaded.LoadedAssembly, fullClassName, commandData.Application, commandData);
+                    try
+                    {
+                        outcome = CommandInvoker.Invoke(loaded.LoadedAssembly, fullClassName, commandData.Application, commandData);
+                    }
+                    finally
+                    {
+                        unloadTampered = RailSnapshot.DisposeBracketed(loaded, fullClassName + " (unload)");
+
+                        // On R25 the impl's Unloading handler runs inside that dispose, after Invoke's own stamp.
+                        HumanCommandContext.MarkHarnessActivity();
+                    }
                 }
                 finally
                 {
-                    unloadTampered = RailSnapshot.DisposeBracketed(loaded, fullClassName + " (unload)");
-
-                    // On R25 the impl's Unloading handler runs inside that dispose, after Invoke's own stamp.
-                    HumanCommandContext.MarkHarnessActivity();
+                    StartupApprovalRail.RemoveIfChanged(approval, fullClassName);
                 }
 
                 if (unloadTampered)

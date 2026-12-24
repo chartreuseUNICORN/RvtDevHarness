@@ -17,7 +17,7 @@
     <!-- install-shim copies the whole bin output (Shim + Protocol only now — no Serilog), so lock
          the transitive closure into the output folder. -->
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <!-- WPF, for PreviewOptionsBar only: the change-preview options bar is a WPF strip injected into
+    <!-- WPF, for StartupSettingsWindow and PreviewOptionsBar: the change-preview options bar is a WPF strip injected into
          Revit's own ribbon root grid (change-preview design §8). This pulls in PresentationFramework /
          PresentationCore / WindowsBase, which are FRAMEWORK references on both TFMs (the .NET Framework
          reference assemblies on net48, the Microsoft.WindowsDesktop.App shared framework on net8) — no

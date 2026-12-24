@@ -64,6 +64,8 @@
          result serializer. Linked here for the same reason as everything above — the in-Revit tests
          must exercise the CURRENT shim source, never a stale session-loaded copy. -->
     <Compile Include="..\..\src\RvtDevHarness.Shim\TransactionGate.cs" Link="Shim\TransactionGate.cs" />
+    <!-- The one-shot startup seal TransactionGate.OpenAtStartup and SaveSyncGuardState.TryLiftAtStartup check (Revit-free). -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\StartupRailSeal.cs" Link="Shim\StartupRailSeal.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessQueryDetection.cs" Link="Shim\HarnessQueryDetection.cs" />
     <Compile Include="..\..\src\RvtDevHarness.Shim\ResultSerializer.cs" Link="Shim\ResultSerializer.cs" />
     <!-- CommandInvoker also owns the query sandbox and the gate/guard tamper rail, so their sources

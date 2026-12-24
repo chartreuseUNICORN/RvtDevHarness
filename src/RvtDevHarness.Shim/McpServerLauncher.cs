@@ -44,21 +44,22 @@ namespace RvtDevHarness.Shim
     /// Starts and stops the out-of-process RvtDevHarness MCP server, and publishes its loopback port in
     /// the session stamp so the MCP stdio bridge and <c>rvtharness status</c> can find it.
     ///
-    /// SECURITY — human-ribbon-only, and deliberately outside every request path:
+    /// SECURITY — human-controlled only (ribbon click or the human's startup.json), and deliberately outside every request path:
     /// <list type="bullet">
     /// <item>Nothing reaches this class over a transport. <c>ShimApp.RouteRequest</c> answers <c>ping</c>
     /// and <c>core-reload</c> itself and hands every other op to the core; neither the kernel router, the
     /// transports (<c>HttpServer</c>/<c>PipeServer</c>) nor <c>KernelServices</c> exposes the launcher, so
     /// there is no protocol op — present or future-shaped — that can start, stop or reconfigure it. The
-    /// ONLY caller is <see cref="ToggleMcpServerCommand"/>, a manifest-loaded ribbon button, exactly like
-    /// the gate and save/sync-guard controls.</item>
+    /// ONLY callers are <see cref="ToggleMcpServerCommand"/>, a manifest-loaded ribbon button like the gate and
+    /// save/sync-guard controls, and <c>ShimApp</c>, which starts it at most once per Revit start when the
+    /// human's startup.json sets <c>mcpAutoStart</c>.</item>
     /// <item>The child is a SEPARATE process with no harness privileges. It cannot open the transaction
     /// gate, lift the save/sync guard, or reach <c>CommandInvoker</c>; it talks to this Revit session
     /// through the same loopback listeners as the CLI, so every rail (<c>TransactionGate</c>,
     /// <c>SaveSyncGuard</c>, <c>QuerySandbox</c>, <c>RailSnapshot</c>) applies to its requests unchanged.
     /// Starting it therefore grants no capability the CLI did not already have.</item>
     /// <item>The one attacker-interesting input is <see cref="McpLauncherConfig"/>'s <c>mcp.json</c>, which
-    /// names the executable; it is validated there and still only ever acted on by a human click.</item>
+    /// names the executable; it is validated there and acted on only by a human click or that one startup.json auto-start.</item>
     /// <item>The session token reaches the child ONLY through its environment block
     /// (<see cref="ApplyChildEnvironment"/>, variable <see cref="TokenEnvVar"/>); it is never on argv, in
     /// any log line, in <c>mcp.json</c> or in the session stamp. Without a well-formed session secret
