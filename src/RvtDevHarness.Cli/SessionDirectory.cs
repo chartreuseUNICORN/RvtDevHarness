@@ -265,6 +265,7 @@ namespace RvtDevHarness.Cli
         /// <summary>Clock slack between the OS process start time and the stamp the shim writes later.</summary>
         private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(2);
 
+        private const string NoFileProblem = "no session file (the shim is not installed or not loaded in this Revit)";
         private const string UnreadableProblem = "the session file could not be read";
         private const int ReadAttempts = 3;
         private const int ReadRetryDelayMs = 15;
@@ -300,6 +301,10 @@ namespace RvtDevHarness.Cli
             if (problem == null && !_pipes.ShimPipeExists(pid))
             {
                 problem = "the shim is not answering (no pipe)";
+            }
+            else if (problem == NoFileProblem && _pipes.ShimPipeExists(pid))
+            {
+                problem = "the shim is loaded but its session file is missing; turning 'MCP Server' off and on in that Revit writes it again";
             }
             return new SessionEntry(pid, stamp, info.WindowTitle, problem, unreadable: stamp == null && problem == UnreadableProblem);
         }
@@ -349,7 +354,7 @@ namespace RvtDevHarness.Cli
 
                     if (!File.Exists(path))
                     {
-                        problem = "no session file (the shim is not installed or not loaded in this Revit)";
+                        problem = NoFileProblem;
                         return null;
                     }
                 }
