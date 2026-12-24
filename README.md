@@ -59,13 +59,14 @@ and maps to an exit code.
 
 | Command | Flags | Behavior |
 |---|---|---|
-| `status` | `[--pid N] [--revit-version V] [--json]` | Discover Revit sessions with a shim pipe, report the selected session's freshness + `hotreload.json` validity. Read-only. |
+| `status` | `[--session ID] [--pid N] [--revit-version V] [--json]` | Discover Revit sessions with a shim pipe, report the selected session's freshness + `hotreload.json` validity. Read-only. |
+| `sessions` | `[--json]` | List every running Revit with its session id, year, window title and MCP state. Contacts no session, so it answers while Revit is busy. Exit 0 even when empty. |
 | `config` | `[--validate]` | Print the resolved `hotreload.json`, or `--validate` it (exit 0 = OK, else 7). |
 | `build` | `[name] [--revit-version V] [--json]` | `dotnet build -p:SkipAddinDeploy=true`; reports the freshness-canary sidecar stamp. |
-| `run` | `[name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | Hot-load + execute over the pipe **without** building. No name = re-run last. |
-| `reload-run` | `[name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | The core verb: build → run → gate on the canary (payload stamp vs disk sidecar). |
-| `query` | `"<expr\|stmts>" \| --file P` `[--using NS,...] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]` | Compile a **read-only** snippet to a scratch project and run it over HTTP; result is JSON-serialized. Exempt from the transaction gate. |
-| `eval` | `"<stmts>" \| --file P` `[--using NS,...] [--transaction "name"] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]` | Same pipeline, but **model-mutating**: the human-controlled transaction gate must be open (else exit 8). `--transaction` wraps the body in a started/committed `Transaction`. |
+| `run` | `[name] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | Hot-load + execute over the pipe **without** building. No name = re-run last. |
+| `reload-run` | `[name] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]` | The core verb: build → run → gate on the canary (payload stamp vs disk sidecar). |
+| `query` | `"<expr\|stmts>" \| --file P` `[--using NS,...] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]` | Compile a **read-only** snippet to a scratch project and run it over HTTP; result is JSON-serialized. Exempt from the transaction gate. |
+| `eval` | `"<stmts>" \| --file P` `[--using NS,...] [--transaction "name"] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]` | Same pipeline, but **model-mutating**: the human-controlled transaction gate must be open (else exit 8). `--transaction` wraps the body in a started/committed `Transaction`. |
 | `skill` | `show\|install <file> [--path P]` | Print or replace the `rvtharness` Claude skill file (backs up the old one). Pure file I/O; no Revit session needed. |
 | `test` | `[args...]` | **Delegates** to the repo's `testRunner` script from `hotreload.json`; passes its exit code through verbatim; forwards extra args. |
 | `logs` | `[--since-run] [--errors] [--file PATH] [--tail N]` | Render a CLEF log human-readably (source: `--file` > config `logs.clef` > shim's own CLEF). Default tail 50. |
@@ -86,7 +87,7 @@ open, and comes back as exit 8 otherwise.
 | **4** | shim stale (rebuilt/redeployed since Revit started → human restarts Revit) |
 | **5** | busy / `ExternalEvent` timeout (Revit likely on a modal dialog) |
 | **6** | stale impl load (freshness-canary mismatch) |
-| **7** | usage / config error, ambiguous session (pass `--pid`), or a snippet refused by preflight |
+| **7** | usage / config error, ambiguous session (pass `--session`, see `rvtharness sessions`), or a snippet refused by preflight |
 | **8** | transaction gate closed — a human must click **Open Gate** on the RvtDevHarness ribbon |
 | **9** | core contract mismatch (reinstall the shim) |
 | **10** | unauthorized (session token missing or rejected; update CLI and shim together) |

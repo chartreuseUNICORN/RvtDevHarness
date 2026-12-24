@@ -85,7 +85,7 @@ a string; it prints as JSON. Return counts and invariants rather than dumping wh
 - **Do not `return` from a `--transaction` snippet** (`eval` or `preview`). The wrapper commits AFTER
   your body, so a `return` skips the commit and Revit rolls the change back while the call still
   reports success. Assign `result` instead, or read the value back with a separate `query`.
-- Flags: `--pid N` / `--revit-version V` (route to a session), `--timeout S` (default 30 s query,
+- Flags: `--session ID` / `--pid N` / `--revit-version V` (route to a session), `--timeout S` (default 30 s query,
   120 s eval), `--json`.
 
 PowerShell: put multi-line C# in a single-quoted here-string so `"` and `$` need no escaping, then
@@ -156,7 +156,7 @@ goal is to persist the model.
 | 4 | shim stale (redeployed since this Revit started) | ask the human to restart Revit |
 | 5 | busy or ExternalEvent timeout | do NOT spin-retry. Two causes: a modal dialog is open, OR Revit is in an active command awaiting input (pick tool, sketch mode). Ask the human to close the dialog, or click the drawing area and press Esc. The abandoned item is skipped safely; the next run is clean |
 | 6 | stale load: canary mismatch | results are VOID. Rebuild and rerun; if persistent, the human restarts Revit |
-| 7 | usage/config error, ambiguous session, or preflight refusal | fix the invocation: bad name, unresolved `{token}`, forbidden token, or 2+ sessions needing `--pid`/`--revit-version` |
+| 7 | usage/config error, ambiguous session, or preflight refusal | fix the invocation: bad name, unresolved `{token}`, forbidden token, or 2+ sessions needing `--session` (`rvtharness sessions` lists the ids) |
 | 8 | transaction gate closed | nothing ran. Ask the human to open the gate on the RvtDevHarness ribbon (see the gate rail above). Never retry first |
 | 9 | core contract mismatch | the harness's own parts disagree: the human reinstalls the shim (harness repo) with Revit closed |
 | 10 | unauthorized (session token missing or rejected) | nothing ran. Tell the human: usually CLI and shim are different builds, or Revit was not restarted after a shim install. Never touch the token |
@@ -187,7 +187,7 @@ every Revit year via tokens: `{revitVersion}` -> `2025`, `{rv}` -> `25`, `{tfm}`
 Effective version = `--revit-version` flag > the selected live session > config `revitVersion`. The
 configuration names and `bin\` layout must match your csproj exactly (some repos use `Debug R24` with
 a TFM folder, others `Debug.R24` without one). With two Revit sessions open, every no-flag command
-exits 7: pass `--revit-version` or `--pid`. `query`/`eval` need no `hotreload.json`.
+exits 7: run `rvtharness sessions` and pass `--session <id>`. `query`/`eval` need no `hotreload.json`.
 
 ## What hot-reloads and what needs a restart
 
@@ -248,10 +248,12 @@ newest Revit journal (see `revit-csharp-addin`).
 
 ## MCP
 
-The same verbs are MCP tools: `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
+The same verbs are MCP tools: `harness_sessions`, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
 `revit_preview_clear`, `revit_run`, `harness_build`, `harness_reload_core`, `harness_test`,
 `harness_logs`, `harness_config`. `structuredContent.exitCode` carries the CLI exit code: apply the
-same table. If every call returns an error starting "RvtDevHarness MCP server is not active", the
+same table. With more than one Revit open, call `harness_sessions` first and pass the id you want as
+`session` on EVERY call that touches Revit; pick by window title and ask the human when it is not clear
+which model they mean. If every call returns an error starting "RvtDevHarness MCP server is not active", the
 human must click **MCP Server** on the RvtDevHarness ribbon; the next call reconnects by itself.
 Details (result envelope, timeouts, output caps, client wiring): read
 [references/mcp.md](references/mcp.md) when setting up MCP, when a tool result is truncated, or

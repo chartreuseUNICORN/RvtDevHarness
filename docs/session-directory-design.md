@@ -1,6 +1,7 @@
 # Session directory: letting agents find and name the right Revit
 
-Status: PROPOSED, nothing implemented. Date: 2026-12-24. Written against `main` at `890e00a`.
+Status: IMPLEMENTED on 2026-12-24 (SD-1 to SD-5); the live checks in §8 are PENDING. §2 describes `main` at `890e00a`,
+before this change.
 Related: `docs\agent-loop-design.md` §7.2 (findings 1.3c-i F6, 1.3c-ii F4 and F9), `CONNECTIONS.md`
 ("Several Revit sessions"), PR 13 (document navigation).
 
@@ -9,7 +10,7 @@ Related: `docs\agent-loop-design.md` §7.2 (findings 1.3c-i F6, 1.3c-ii F4 and F
 The harness already registers every Revit session on disk. Agents cannot see that register through MCP, and
 once two sessions are up the MCP bridge refuses every call, including the one that would list them.
 
-The proposal:
+The change:
 
 1. **A directory.** A `harness_sessions` MCP tool and an `rvtharness sessions` verb list every live session with
    an id, Revit year, window title and MCP state. Both work with zero, one or many sessions.
@@ -121,13 +122,19 @@ Every tool that touches Revit gains an optional `session` string. The bridge app
 | `session` given and its MCP is ON | Use it. |
 | `session` given but unknown or closed | Refuse: `session-gone`. |
 | `session` given but its MCP is OFF | Refuse: `mcp-off`, naming the session whose button to click. |
+| No Revit is running | Refuse: `no-revit`. |
 | Omitted, no session has MCP ON | Refuse: `mcp-off`, listing any that could be turned on. |
 | Omitted, one session has MCP ON | Use it, subject to the next row. |
 | Omitted, one ON, but this bridge has already used a different session | Read-only tools proceed. Tools that can change something refuse with `session-changed` until `session` is passed. |
 | Omitted, several have MCP ON | Refuse: `ambiguous-session`. |
 
-- Every refusal uses exit 7, so `ExitCodes` is unchanged. It carries the short code above plus the directory
-  entries in `structuredContent`, so an agent recovers in one more call.
+- Refusals use exit 7 (`no-revit` uses exit 2), so `ExitCodes` is unchanged. Each carries the code above as
+  `errorCode` plus the directory entries as `sessions` in `structuredContent`, so an agent recovers in one more
+  call. In all of them nothing was run.
+- Contradicting selectors are `session-mismatch`; a selector of the wrong JSON type is `bad-arguments`, never
+  ignored.
+- A server that fails during a call is `mcp-unreachable` (exit 1). The call may have reached Revit, so the message
+  says to check the model before repeating a change. A rejected token is `unauthorized` (exit 10).
 - The `session-changed` rule fixes P7. It lasts for the bridge's lifetime rather than clearing after one refusal,
   because another conversation on the same bridge could otherwise use up the warning.
 - `pid` and `revitVersion` keep working as selectors, so existing prompts do not break. If they contradict
@@ -154,7 +161,8 @@ The bridge will keep one connection per session instead of one in total. A failu
 ### 4.5 Every result names its session
 
 `structuredContent` gains `session` and `revitVersion` on every tool that touches Revit, and the audit log records
-the id. The text output gets one line, for example `Session: 2024-56060-a3f1 (Revit 2024)`. A wrong target is then
+the id. The result gets a separate text block, for example `Session: 2024-56060-a3f1 (Revit 2024)`, so the verb's own
+output still parses as before. A wrong target is then
 visible on the first call.
 
 ### 4.6 CLI
@@ -228,8 +236,9 @@ Existing tests that pin the tool count need updating. The usual definition of do
 | L5 | Close the session in use, leaving the other open, then ask for a change without `session` | `session-changed`; the other model is untouched |
 | L6 | Open a dialog in one Revit and list sessions | The list still returns promptly |
 | L7 | Restart one Revit and reuse its old id | `session-gone` |
+| L8 | List sessions with a floating view, on the Revit home screen, and with a Revit run as administrator (SD-0) | A useful title or none; never an error |
 
-## 9. Decisions to confirm
+## 9. Decisions (approved with the build, 2026-12-24)
 
 1. **`session` on each call, with no sticky selection** (§4.3). Costs agents one argument; removes cross-agent
    mix-ups.

@@ -174,7 +174,7 @@ Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGat
 `HarnessPreviewDetection`, `AcceptChangeCommand`, `PreviewDecisions`, `PreviewDecisionEvent`,
 `PreviewOptionsBar`, `PreviewStaleness`, `SessionSecret`, `RailTamper`, `PythonBridge`,
 `PythonHostRegistry`, `PySandbox`, `PySandboxDecision`, `AppEventRelay`, `AppEventRevitSource`,
-`HttpRouting`, `PipeServer` or `McpClientUpstream` goes to `security-executor`. Mechanical
+`HttpRouting`, `PipeServer`, `McpClientUpstream`, `SessionRouter` or `SessionPin` goes to `security-executor`. Mechanical
 work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
 Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
 reference files, never from memory.
