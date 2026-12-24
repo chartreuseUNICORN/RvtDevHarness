@@ -70,7 +70,22 @@ namespace RvtDevHarness.Core.Docs
     /// <summary>The <c>BasicFileInfo</c> facts the open pre-checks use.</summary>
     internal sealed class DocFileProbe
     {
-        public bool IsCentral { get; set; }
+        /// <summary><c>BasicFileInfo.IsWorkshared</c>.</summary>
+        public bool IsWorkshared { get; set; }
+
+        /// <summary>
+        /// <c>BasicFileInfo.CentralPath</c>; null/empty when Revit gives none. <c>BasicFileInfo.IsCentral</c> is
+        /// deliberately not carried: live on Revit 2024 it reports true for a workshared LOCAL copy, so "central"
+        /// is decided from this path and <see cref="CentralIdentity"/> (see <c>PathRules.ClassifyCentral</c>).
+        /// </summary>
+        public string? CentralPath { get; set; }
+
+        /// <summary>
+        /// <see cref="FileIdentity.Compare"/> of <see cref="CentralPath"/> against the probed file. Computed only when
+        /// the file is workshared and CentralPath is non-empty and not textually the same path; otherwise left
+        /// <see cref="FileIdentityResult.Unknown"/> (not needed: those cases are decided without it).
+        /// </summary>
+        public FileIdentityResult CentralIdentity { get; set; }
         public bool IsSavedInLaterVersion { get; set; }
         public bool IsSavedInCurrentVersion { get; set; }
 

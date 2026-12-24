@@ -104,6 +104,9 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\Docs\RecentFileList.cs">
       <Link>Linked\Docs\RecentFileList.cs</Link>
     </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Docs\FileIdentity.cs">
+      <Link>Linked\Docs\FileIdentity.cs</Link>
+    </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs">
       <Link>Linked\PreviewMeshBuilder.cs</Link>
     </Compile>
