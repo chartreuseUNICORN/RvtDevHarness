@@ -298,9 +298,14 @@ namespace RvtDevHarness.Core.Docs
             }
 
             var probe = session.ProbeFile(path);
-            if (probe.IsCentral)
+            switch (PathRules.ClassifyCentral(probe, path))
             {
-                return Refusal(op, CentralModel, "that file is a central model; open a local copy instead: " + path);
+                case CentralCheck.Central:
+                    return Refusal(op, CentralModel, "that file is a central model; open a local copy instead: " + path);
+                case CentralCheck.Unconfirmed:
+                    return Refusal(op, CentralModel, "that file is workshared and its central (" + probe.CentralPath +
+                        ") could not be confirmed as a different file; open a local copy whose central is reachable, " +
+                        "or open it in Revit yourself: " + path);
             }
 
             if (probe.IsSavedInLaterVersion)
@@ -825,6 +830,14 @@ namespace RvtDevHarness.Core.Docs
     }
 
     /// <summary>Path rules shared by request validation, the open pre-checks and targeting. Pure.</summary>
+    /// <summary>Outcome of <see cref="PathRules.ClassifyCentral"/>; both non-NotCentral values refuse as central-model.</summary>
+    internal enum CentralCheck
+    {
+        NotCentral,
+        Central,
+        Unconfirmed,
+    }
+
     internal static class PathRules
     {
         /// <summary>
@@ -887,6 +900,37 @@ namespace RvtDevHarness.Core.Docs
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// Fails safe: a workshared file is treated as central unless it is provably a local, i.e. its CentralPath is
+        /// non-empty, not textually the same path, AND <see cref="FileIdentity"/> says it is a different file. Same
+        /// file (an alias such as a mapped drive vs UNC) or empty CentralPath is <see cref="CentralCheck.Central"/>;
+        /// an undetermined identity (central missing, unreachable, unreadable) is <see cref="CentralCheck.Unconfirmed"/>.
+        /// A non-workshared file is never central. BasicFileInfo.IsCentral is not used: live on Revit 2024 it reports
+        /// true for a workshared local copy.
+        /// </summary>
+        internal static CentralCheck ClassifyCentral(DocFileProbe probe, string path)
+        {
+            if (!probe.IsWorkshared)
+            {
+                return CentralCheck.NotCentral;
+            }
+
+            if (string.IsNullOrEmpty(probe.CentralPath) || SamePath(probe.CentralPath, path))
+            {
+                return CentralCheck.Central;
+            }
+
+            switch (probe.CentralIdentity)
+            {
+                case FileIdentityResult.DifferentFile:
+                    return CentralCheck.NotCentral;
+                case FileIdentityResult.SameFile:
+                    return CentralCheck.Central;
+                default:
+                    return CentralCheck.Unconfirmed;
+            }
         }
 
         /// <summary>Case-insensitive comparison after GetFullPath on both sides (raw text when GetFullPath fails, e.g. a cloud path).</summary>

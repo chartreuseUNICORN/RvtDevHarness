@@ -53,9 +53,15 @@ namespace RvtDevHarness.Core.Docs
         public DocFileProbe ProbeFile(string path) => Mapped(() =>
         {
             var info = BasicFileInfo.Extract(path);
+            var centralPath = info.CentralPath;
+            var identity = info.IsWorkshared && !string.IsNullOrEmpty(centralPath) && !PathRules.SamePath(centralPath, path)
+                ? FileIdentity.Compare(centralPath, path)
+                : FileIdentityResult.Unknown;
             return new DocFileProbe
             {
-                IsCentral = info.IsCentral,
+                IsWorkshared = info.IsWorkshared,
+                CentralPath = centralPath,
+                CentralIdentity = identity,
                 IsSavedInLaterVersion = info.IsSavedInLaterVersion,
                 IsSavedInCurrentVersion = info.IsSavedInCurrentVersion,
                 Format = info.Format ?? string.Empty,

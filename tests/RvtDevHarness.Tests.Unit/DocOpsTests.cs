@@ -783,12 +783,125 @@ namespace RvtDevHarness.Tests.Unit
         public void Open_CentralModel_IsRefused_NoOpenCall()
         {
             var file = TempFile("central.rvt");
-            _session.Probe = new DocFileProbe { IsCentral = true, IsSavedInCurrentVersion = true };
+            _session.Probe = new DocFileProbe { IsWorkshared = true, CentralPath = file, IsSavedInCurrentVersion = true };
 
             var message = AssertRefused(Open(Body(OpenOp, F("path", file))), OpenOp, DocOps.CentralModel);
 
             Assert.That(message, Does.Contain("local copy"));
             Assert.That(_session.CountOf("OpenFile"), Is.Zero);
+        }
+
+        [Test]
+        public void Open_CentralModel_CentralPathSpelledDifferently_IsRefused()
+        {
+            var file = TempFile("central.rvt");
+            var respelled = file.ToUpperInvariant().Replace('\\', '/');
+            Assert.That(respelled, Is.Not.EqualTo(file));
+            _session.Probe = new DocFileProbe { IsWorkshared = true, CentralPath = respelled, IsSavedInCurrentVersion = true };
+
+            AssertRefused(Open(Body(OpenOp, F("path", file))), OpenOp, DocOps.CentralModel);
+            Assert.That(_session.CountOf("OpenFile"), Is.Zero);
+        }
+
+        [Test]
+        public void Open_WorksharedWithEmptyCentralPath_IsRefusedAsCentral()
+        {
+            var file = TempFile("central.rvt");
+            _session.Probe = new DocFileProbe { IsWorkshared = true, CentralPath = string.Empty, IsSavedInCurrentVersion = true };
+
+            AssertRefused(Open(Body(OpenOp, F("path", file))), OpenOp, DocOps.CentralModel);
+            Assert.That(_session.CountOf("OpenFile"), Is.Zero);
+        }
+
+        [Test]
+        public void Open_WorksharedLocalCopy_CentralPathNamesAnotherFile_Opens()
+        {
+            // Live Revit 2024: BasicFileInfo.IsCentral is TRUE for a local copy; only CentralPath tells them apart.
+            var file = TempFile("model_user.rvt");
+            var central = Path.Combine(Path.GetDirectoryName(file)!, "central", "model.rvt");
+            _session.Probe = new DocFileProbe
+            {
+                IsWorkshared = true, CentralPath = central, CentralIdentity = FileIdentityResult.DifferentFile,
+                IsSavedInCurrentVersion = true,
+            };
+
+            Ok(Open(Body(OpenOp, F("path", file))), OpenOp);
+            Assert.That(_session.CountOf("OpenFile"), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Open_CentralReachedThroughAlias_IdentitySame_IsRefusedAsCentral()
+        {
+            // Paths differ textually (UNC alias of the same file); identity says same file.
+            var file = TempFile("central.rvt");
+            var alias = @"\\fileserver\proj\central.rvt";
+            Assert.That(PathRules.SamePath(alias, file), Is.False);
+            _session.Probe = new DocFileProbe
+            {
+                IsWorkshared = true, CentralPath = alias, CentralIdentity = FileIdentityResult.SameFile,
+                IsSavedInCurrentVersion = true,
+            };
+
+            var message = AssertRefused(Open(Body(OpenOp, F("path", file))), OpenOp, DocOps.CentralModel);
+
+            Assert.That(message, Does.Contain("local copy instead"));
+            Assert.That(_session.CountOf("OpenFile"), Is.Zero);
+        }
+
+        [Test]
+        public void Open_WorksharedCentralIdentityUnknown_IsRefusedAsUnconfirmed()
+        {
+            var file = TempFile("model_user.rvt");
+            var central = @"\\unreachable\proj\model.rvt";
+            _session.Probe = new DocFileProbe
+            {
+                IsWorkshared = true, CentralPath = central, CentralIdentity = FileIdentityResult.Unknown,
+                IsSavedInCurrentVersion = true,
+            };
+
+            var message = AssertRefused(Open(Body(OpenOp, F("path", file))), OpenOp, DocOps.CentralModel);
+
+            Assert.That(message, Does.Contain("could not be confirmed as a different file"));
+            Assert.That(message, Does.Contain("open it in Revit yourself"));
+            Assert.That(_session.CountOf("OpenFile"), Is.Zero);
+        }
+
+        // Enum values as ints: the enums are internal and NUnit test methods must be public.
+        [TestCase((int)FileIdentityResult.DifferentFile, (int)CentralCheck.NotCentral)]
+        [TestCase((int)FileIdentityResult.SameFile, (int)CentralCheck.Central)]
+        [TestCase((int)FileIdentityResult.Unknown, (int)CentralCheck.Unconfirmed)]
+        public void PathRules_ClassifyCentral_ByIdentity(int identity, int expected)
+        {
+            var probe = new DocFileProbe
+            {
+                IsWorkshared = true, CentralPath = @"C:\central\model.rvt", CentralIdentity = (FileIdentityResult)identity,
+            };
+
+            Assert.That(PathRules.ClassifyCentral(probe, @"C:\local\model_user.rvt"), Is.EqualTo((CentralCheck)expected));
+        }
+
+        [Test]
+        public void PathRules_ClassifyCentral_EmptyOrSamePathIsCentral_EvenIfIdentitySaysDifferent()
+        {
+            var path = @"C:\proj\model.rvt";
+            Assert.That(PathRules.ClassifyCentral(new DocFileProbe { IsWorkshared = true, CentralPath = "", CentralIdentity = FileIdentityResult.DifferentFile }, path),
+                Is.EqualTo(CentralCheck.Central));
+            Assert.That(PathRules.ClassifyCentral(new DocFileProbe { IsWorkshared = true, CentralPath = null, CentralIdentity = FileIdentityResult.DifferentFile }, path),
+                Is.EqualTo(CentralCheck.Central));
+            Assert.That(PathRules.ClassifyCentral(new DocFileProbe { IsWorkshared = true, CentralPath = @"c:/PROJ/model.rvt", CentralIdentity = FileIdentityResult.DifferentFile }, path),
+                Is.EqualTo(CentralCheck.Central));
+            Assert.That(PathRules.ClassifyCentral(new DocFileProbe { IsWorkshared = false, CentralPath = path, CentralIdentity = FileIdentityResult.SameFile }, path),
+                Is.EqualTo(CentralCheck.NotCentral));
+        }
+
+        [Test]
+        public void Open_NotWorkshared_IsNotRefusedAsCentral()
+        {
+            var file = TempFile("plain.rvt");
+            _session.Probe = new DocFileProbe { IsWorkshared = false, CentralPath = file, IsSavedInCurrentVersion = true };
+
+            Ok(Open(Body(OpenOp, F("path", file))), OpenOp);
+            Assert.That(_session.CountOf("OpenFile"), Is.EqualTo(1));
         }
 
         [Test]

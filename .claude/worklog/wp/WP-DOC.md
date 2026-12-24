@@ -59,7 +59,7 @@ The CLI detects a refusal by the presence of the `refused` key and exits 1.
 | `modified` | close of a doc with unsaved changes (never closed, never saved) |
 | `no-path` | switch to a never-saved doc (it has no path to activate by) |
 | `not-absolute`, `file-missing`, `bad-extension` | open pre-checks (extensions: .rvt .rfa .rte .rft, case-insensitive); a recent entry that is relative or `\\?\`/`\\.\` prefixed is `not-absolute` |
-| `central-model` | open of a file BasicFileInfo reports as central (message: open a local copy) |
+| `central-model` | open of a workshared file that is not provably a local, so it fails safe: it is a local (opened) only when BasicFileInfo `CentralPath` is non-empty, not textually the same path, AND file identity (volume serial + file index, `FileIdentity`) says it is a different file; same file (incl. aliases: mapped drive vs UNC, subst, `\\localhost\C$`, hard link), empty `CentralPath`, or an undetermined identity (central missing/unreachable/unreadable) is refused. Non-workshared files are never central. `BasicFileInfo.IsCentral` is not used: live on Revit 2024 it is true for a workshared local copy too (message: open a local copy; for an undetermined identity it says the central could not be confirmed as a different file) |
 | `later-version` | open of a file saved in a later Revit than the running one |
 | `recent-unavailable` | open --index when the recent list cannot be read |
 | `recent-index-out-of-range` | open --index N past the end of the list |
