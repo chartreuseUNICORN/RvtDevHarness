@@ -101,7 +101,9 @@ namespace RvtDevHarness.Shim
                 {
                     Id = requestId,
                     Code = ErrorCodes.Busy,
-                    Message = "another run is already in flight; retry when it completes.",
+                    Message = _eventHandler.IsHeldByHumanForm
+                        ? HarnessEventHandler.HumanFormBusyMessage
+                        : "another run is already in flight; retry when it completes.",
                 };
             }
 
