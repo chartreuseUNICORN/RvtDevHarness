@@ -131,9 +131,29 @@ The MCP tools are a front end for the same CLI verbs, so nothing changes about w
 
 ## Several Revit sessions
 
-If more than one Revit session has its MCP server ON, the bridge needs to know which one to use. Add
-`"--pid", "<revitPid>"` to `args` (the pid is in `rvtharness status`), or turn the button off in the
-sessions you don't want.
+Each Revit runs its own MCP server, so click **MCP Server** in every Revit you want the agent to use. A
+server only ever acts on the Revit that started it: a session whose button is OFF cannot be reached over MCP.
+
+You do not configure anything per session. The agent calls `harness_sessions`, which lists every running
+Revit with an id, year, window title and MCP port, and passes the id as `session` on each call:
+
+| Session id | What you see in Revit |
+|---|---|
+| `2024-56060-a3f1` | Revit 2024, window title `... [Tower.rvt - 3D View: {3D}]`, button `(ON :51200)` |
+| `2024-61244-09be` | Revit 2024, window title `... [Garage.rvt - Level 1]`, button `(ON :51201)` |
+
+- So you can say "use the Tower model" or "use the one on 51201".
+- With one session ON the agent can leave `session` out. With several, a call without it is refused and
+  nothing runs.
+- If the session in use closes and another is still open, a call that could change something is refused
+  until the agent names the session. It never moves to another model silently.
+- The id changes when Revit restarts. An old id is refused, never matched to another session.
+- Every result that came from a Revit names its session.
+- The window title is a hint: Windows may report an open dialog instead of the main window. Titles of
+  sessions with MCP OFF are not shown over MCP. `rvtharness sessions` prints the same list with every title.
+
+To tie one client to one Revit, add `"--pid", "<revitPid>"` to `args`. The pid changes at every Revit
+start, so this is rarely worth it.
 
 ## Claude Code
 
@@ -156,7 +176,11 @@ wire it up:
 | `install-mcp` says `RvtDevHarness.Mcp is running` | The ribbon server or a client's bridge holds the exe | Turn the button off, quit Claude Desktop from the tray, close Claude Code sessions; or use `--config-only` if you only need the config |
 | Exit code 10 (`unauthorized`) | The CLI/MCP build and the installed shim are out of step on the session token | Close Revit, run `install-shim` and `install-mcp` from the same build, restart Revit |
 | Exit code 8 (`gate-closed`) from `revit_run` | The gate is closed | Open the gate on the RvtDevHarness ribbon in Revit |
-| Calls go to the wrong Revit | Several sessions have the MCP server ON | Add `--pid`, or turn the others off |
+| `ambiguous-session` | Several sessions have the MCP server ON and the call named none | The agent passes `session` with an id from the answer; tell it which model you mean |
+| `mcp-off` for a Revit that is open | That Revit's own button is OFF | Click **MCP Server** in that Revit |
+| `session-gone` | That Revit was closed or restarted | The agent lists the sessions again |
+| `session-changed` | The session used before is gone and another is open | Confirm which model you mean; the agent passes its id |
+| `session-mismatch` | The call named two different sessions, or `--pid` ties this client to another one | The agent passes only `session`; remove `--pid` from the client config |
 
 Claude Desktop writes one log per MCP server under `%APPDATA%\Claude\logs\` (`mcp-server-<name>.log`).
 The ribbon server's activity is in the shim log, which `rvtharness logs` shows; look for

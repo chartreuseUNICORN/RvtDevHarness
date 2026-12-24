@@ -8,7 +8,7 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
-    /// <c>rvtharness status [--pid N] [--revit-version V] [--json]</c> — reports discovered Revit
+    /// <c>rvtharness status [--session ID] [--pid N] [--revit-version V] [--json]</c> — reports discovered Revit
     /// sessions, the selected session's freshness, and hotreload.json validity. Read-only.
     /// </summary>
     public sealed class StatusCommand : ICommand
@@ -17,7 +17,7 @@ namespace RvtDevHarness.Cli.Commands
 
         public int Run(string[] args, CliEnvironment env)
         {
-            var valueOptions = new[] { "--pid", "--revit-version" };
+            var valueOptions = new[] { "--session", "--pid", "--revit-version" };
             var flagOptions = new[] { "--json" };
 
             if (!ArgParsing.TryParse(args, valueOptions, flagOptions, out var values, out var flags, out var error))
@@ -38,9 +38,10 @@ namespace RvtDevHarness.Cli.Commands
             }
 
             values.TryGetValue("--revit-version", out var revitVersionArg);
+            values.TryGetValue("--session", out var sessionArg);
             var jsonOutput = flags.Contains("--json");
 
-            var result = new RevitDiscovery(env).Discover(pidArg, revitVersionArg);
+            var result = new RevitDiscovery(env).Discover(pidArg, revitVersionArg, sessionArg);
 
             var configPath = HotReloadConfig.FindConfig(env.WorkingDirectory);
             var configProblems = new List<string>();
@@ -279,7 +280,7 @@ namespace RvtDevHarness.Cli.Commands
             {
                 return $"pid {session.Pid} (no session stamp)";
             }
-            return $"pid {session.Pid}, Revit {stamp.RevitVersion}, shim {stamp.ShimVersion}, " +
+            return $"{session.Entry.Id ?? "(no id)"}, pid {session.Pid}, Revit {stamp.RevitVersion}, shim {stamp.ShimVersion}, " +
                 $"canConstructCommandData={stamp.CanConstructCommandData}, " +
                 $"http={(stamp.HttpPort > 0 ? stamp.HttpPort.ToString(CultureInfo.InvariantCulture) : "none")}";
         }
@@ -329,6 +330,7 @@ namespace RvtDevHarness.Cli.Commands
         {
             return new Dictionary<string, object?>
             {
+                ["session"] = session.Entry.Id,
                 ["pid"] = (long)session.Pid,
                 ["revitVersion"] = session.Stamp?.RevitVersion,
                 ["shimVersion"] = session.Stamp?.ShimVersion,

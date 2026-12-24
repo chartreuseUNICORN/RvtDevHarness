@@ -107,7 +107,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task ListTools_OverStreamableHttp_ReturnsTheElevenHarnessTools()
+        public async Task ListTools_OverStreamableHttp_ReturnsTheSeventeenHarnessTools()
         {
             await using var client = await ConnectAsync();
 
@@ -120,8 +120,14 @@ namespace RvtDevHarness.Tests.Unit
                 "harness_config",
                 "harness_logs",
                 "harness_reload_core",
+                "harness_sessions",
                 "harness_status",
                 "harness_test",
+                "revit_doc_close",
+                "revit_doc_list",
+                "revit_doc_open",
+                "revit_doc_recent",
+                "revit_doc_switch",
                 "revit_eval",
                 "revit_preview",
                 "revit_preview_clear",

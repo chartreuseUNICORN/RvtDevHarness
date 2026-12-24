@@ -15,7 +15,8 @@ namespace RvtDevHarness.Shim
     /// SECURITY: this file names an executable the shim will later spawn, so it is a trust input in the
     /// same family as <c>last-core.json</c> — but a much narrower one. Nothing here starts anything:
     /// a process is spawned ONLY when a human clicks the ribbon's "MCP Server" button (see
-    /// <see cref="McpServerLauncher"/>), there is no protocol op that reaches either this loader or the
+    /// <see cref="McpServerLauncher"/>) or, once per Revit start, when the human's startup.json sets
+    /// <c>mcpAutoStart</c> (applied in <c>ShimApp</c> on ApplicationInitialized; design §24), there is no protocol op that reaches either this loader or the
     /// launcher, and the child gets no harness privileges — it talks to the shim over the same loopback
     /// listeners as the CLI, behind the same gate/guard rails. The loader still validates what it reads:
     /// a blank <c>exePath</c>, an out-of-range <c>port</c>, or a <c>repo</c> containing a quote character

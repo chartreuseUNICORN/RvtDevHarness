@@ -40,6 +40,33 @@ namespace RvtDevHarness.Tests.Unit
         public IReadOnlyList<int> GetRevitPids() => Pids;
     }
 
+    /// <summary>A session directory listing under the test's control.</summary>
+    internal sealed class FakeSessionSource : ISessionSource
+    {
+        private volatile IReadOnlyList<SessionEntry> _entries = new SessionEntry[0];
+
+        public void Set(params SessionEntry[] entries) => _entries = entries;
+
+        public IReadOnlyList<SessionEntry> List() => _entries;
+
+        public static SessionEntry On(int pid, int mcpPort, string revitVersion = "2024", string? title = null, long started = 1) =>
+            new SessionEntry(
+                pid,
+                new SessionStamp { Pid = pid, RevitVersion = revitVersion, McpPort = mcpPort, StartedUtcTicks = started },
+                title);
+
+        public static SessionEntry Off(int pid, string revitVersion = "2024", string? title = null) =>
+            On(pid, 0, revitVersion, title);
+    }
+
+    /// <summary>Scripted <see cref="IRevitProcessInspector"/>; an unknown pid reads as "nothing known".</summary>
+    internal sealed class FakeProcessInspector : IRevitProcessInspector
+    {
+        public Dictionary<int, RevitProcessInfo> Infos { get; } = new Dictionary<int, RevitProcessInfo>();
+
+        public RevitProcessInfo Inspect(int pid) => Infos.TryGetValue(pid, out var info) ? info : RevitProcessInfo.Unknown;
+    }
+
     /// <summary>Scripted <see cref="IProcessFinder"/>: only the names put in <see cref="PidsByName"/> exist.</summary>
     internal sealed class FakeProcessFinder : IProcessFinder
     {

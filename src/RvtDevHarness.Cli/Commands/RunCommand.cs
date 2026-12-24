@@ -7,7 +7,7 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
-    /// <c>rvtharness run [name] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]</c> —
+    /// <c>rvtharness run [name] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]</c> —
     /// resolves a named hotreload.json command (or the last successful run, if no name is given), sends it
     /// to the shim's run pipe, and reports the result. See design doc §5/§6. The pipe execution itself is
     /// shared with <c>reload-run</c> via <see cref="RunPlumbing"/>.
@@ -26,7 +26,7 @@ namespace RvtDevHarness.Cli.Commands
                 rest = args.Skip(1).ToArray();
             }
 
-            var valueOptions = new[] { "--pid", "--revit-version", "--timeout", "--pipe" };
+            var valueOptions = new[] { "--session", "--pid", "--revit-version", "--timeout", "--pipe" };
             var flagOptions = new[] { "--json" };
 
             if (!ArgParsing.TryParse(rest, valueOptions, flagOptions, out var values, out var flags, out var error))

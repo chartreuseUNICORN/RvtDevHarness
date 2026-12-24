@@ -8,7 +8,7 @@ namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
     /// <c>rvtharness preview "&lt;statements&gt;" --transaction NAME [--label L] [--append] [--file P]
-    /// [--using NS,...] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]</c> — compiles a
+    /// [--using NS,...] [--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]</c> — compiles a
     /// model-mutating snippet marked <c>[RvtDevHarness.HarnessPreview]</c> and sends it to the shim, which
     /// dry-runs it inside a harness-owned transaction group that is always rolled back. Nothing is applied:
     /// the outcome is drawn as a light-blue overlay and left pending until a human clicks Accept or
@@ -58,7 +58,7 @@ namespace RvtDevHarness.Cli.Commands
         /// </summary>
         private static int RunClear(string[] args, CliEnvironment env)
         {
-            var valueOptions = new[] { "--pid", "--revit-version", "--timeout", "--port" };
+            var valueOptions = new[] { "--session", "--pid", "--revit-version", "--timeout", "--port" };
             var flagOptions = new[] { "--clear", "--json" };
 
             if (!ArgParsing.TryParse(args, valueOptions, flagOptions, out var values, out var flags, out var parseError))
@@ -82,6 +82,11 @@ namespace RvtDevHarness.Cli.Commands
             int? portOverride = null;
             if (values.TryGetValue("--port", out var portText))
             {
+                if (values.ContainsKey("--session"))
+                {
+                    env.Error.WriteLine("--port and --session both choose the target. Pass only one.");
+                    return ExitCodes.UsageOrConfig;
+                }
                 if (!ArgParsing.TryParseInt(portText, out var portValue) || portValue <= 0)
                 {
                     env.Error.WriteLine($"Invalid --port value '{portText}'.");

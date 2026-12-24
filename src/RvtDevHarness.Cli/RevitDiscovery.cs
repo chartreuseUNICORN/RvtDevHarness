@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Cli
 {
-    /// <summary>A discovered Revit process: its PID and its session stamp, if one could be loaded.</summary>
+    /// <summary>A discovered Revit process: its PID and its session stamp, if a usable one could be loaded.</summary>
     public sealed class DiscoveredSession
     {
         public int Pid { get; }
@@ -15,10 +16,21 @@ namespace RvtDevHarness.Cli
         {
             Pid = pid;
             Stamp = stamp;
+            Entry = new SessionEntry(pid, stamp);
         }
+
+        public DiscoveredSession(SessionEntry entry)
+        {
+            Pid = entry.Pid;
+            Stamp = entry.Stamp;
+            Entry = entry;
+        }
+
+        /// <summary>The session directory's view of this session (id, window title).</summary>
+        public SessionEntry Entry { get; }
     }
 
-    /// <summary>The outcome of a <see cref="RevitDiscovery.Discover(int?, string?)"/> call.</summary>
+    /// <summary>The outcome of a <see cref="RevitDiscovery.Discover(int?, string?, string?)"/> call.</summary>
     public sealed class DiscoveryResult
     {
         public int ExitCode { get; }
@@ -49,18 +61,25 @@ namespace RvtDevHarness.Cli
             _env = env;
         }
 
-        public DiscoveryResult Discover(int? pidArg, string? revitVersionArg)
+        public DiscoveryResult Discover(int? pidArg, string? revitVersionArg, string? sessionArg = null)
         {
             var revitPids = _env.ProcessLister.GetRevitPids();
             var revitPidSet = new HashSet<int>(revitPids);
 
             // Housekeeping: drop session stamps for PIDs that are no longer running Revit processes.
-            foreach (var stamp in SessionStamp.ListAll())
+            // A stamp another process is rewriting right now cannot be read; that only postpones the cleanup.
+            try
             {
-                if (!revitPidSet.Contains(stamp.Pid))
+                foreach (var stamp in SessionStamp.ListAll())
                 {
-                    SessionStamp.Delete(stamp.Pid);
+                    if (!revitPidSet.Contains(stamp.Pid))
+                    {
+                        SessionStamp.Delete(stamp.Pid);
+                    }
                 }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
             }
 
             if (revitPids.Count == 0)
@@ -72,12 +91,17 @@ namespace RvtDevHarness.Cli
                     "No running Revit process found. Start Revit and try again.");
             }
 
+            var directory = SessionDirectory.For(_env);
             var candidates = new List<DiscoveredSession>();
             foreach (var pid in revitPids)
             {
                 if (_env.PipeProber.ShimPipeExists(pid))
                 {
-                    candidates.Add(new DiscoveredSession(pid, SessionStamp.TryLoad(pid)));
+                    var entry = directory.Find(pid);
+                    if (entry != null)
+                    {
+                        candidates.Add(new DiscoveredSession(entry));
+                    }
                 }
             }
 
@@ -91,7 +115,7 @@ namespace RvtDevHarness.Cli
                     "Run 'rvtharness install-shim' to install it.");
             }
 
-            var selection = Select(candidates, pidArg, revitVersionArg);
+            var selection = Select(candidates, pidArg, revitVersionArg, sessionArg);
             if (selection.Selected == null)
             {
                 return new DiscoveryResult(ExitCodes.UsageOrConfig, null, candidates, selection.Error!);
@@ -112,8 +136,30 @@ namespace RvtDevHarness.Cli
         }
 
         private static (DiscoveredSession? Selected, string? Error) Select(
-            List<DiscoveredSession> candidates, int? pidArg, string? revitVersionArg)
+            List<DiscoveredSession> candidates, int? pidArg, string? revitVersionArg, string? sessionArg)
         {
+            if (sessionArg != null)
+            {
+                var match = candidates.FirstOrDefault(
+                    c => c.Entry.Id != null && string.Equals(c.Entry.Id, sessionArg, StringComparison.OrdinalIgnoreCase));
+                if (match == null)
+                {
+                    return (null, $"Session '{SessionId.Echo(sessionArg)}' is not running (it was closed or restarted). " +
+                        $"Candidates: {DescribeCandidates(candidates)}.");
+                }
+                if (pidArg.HasValue && pidArg.Value != match.Pid)
+                {
+                    return (null, $"--session {match.Entry.Id} is pid {match.Pid}, but --pid {pidArg.Value} was also given. " +
+                        "Pass only --session.");
+                }
+                if (!string.IsNullOrEmpty(revitVersionArg) && revitVersionArg != match.Entry.RevitVersion)
+                {
+                    return (null, $"--session {match.Entry.Id} is Revit {match.Entry.RevitVersion}, but --revit-version " +
+                        $"{SessionId.Echo(revitVersionArg!)} was also given. Pass only --session.");
+                }
+                return (match, null);
+            }
+
             if (pidArg.HasValue)
             {
                 var match = candidates.FirstOrDefault(c => c.Pid == pidArg.Value);
@@ -138,7 +184,7 @@ namespace RvtDevHarness.Cli
                         $"Candidates: {DescribeCandidates(candidates)}.");
                 }
                 return (null, $"Multiple candidate sessions match Revit version '{revitVersionArg}': " +
-                    $"{DescribeCandidates(matches)}. Pass --pid to disambiguate.");
+                    $"{DescribeCandidates(matches)}. Pass --session <id> (or --pid) to choose one.");
             }
 
             if (candidates.Count == 1)
@@ -146,7 +192,7 @@ namespace RvtDevHarness.Cli
                 return (candidates[0], null);
             }
 
-            return (null, $"Multiple Revit sessions found: {DescribeCandidates(candidates)}. Pass --pid to select one.");
+            return (null, $"Multiple Revit sessions found: {DescribeCandidates(candidates)}. Pass --session <id> (or --pid) to select one.");
         }
 
         private string CheckStaleness(DiscoveredSession selected, out bool isStale)
@@ -193,7 +239,8 @@ namespace RvtDevHarness.Cli
         private static string DescribeCandidates(IReadOnlyList<DiscoveredSession> candidates)
         {
             return string.Join(", ", candidates.Select(c =>
-                $"{c.Pid} (Revit {(c.Stamp != null && !string.IsNullOrEmpty(c.Stamp.RevitVersion) ? c.Stamp.RevitVersion : "unknown")})"));
+                $"{c.Entry.Id ?? "(no id)"} (pid {c.Pid}, Revit {c.Entry.RevitVersion ?? "unknown"}" +
+                $"{(c.Entry.WindowTitle != null ? ", \"" + c.Entry.WindowTitle + "\"" : string.Empty)})"));
         }
     }
 }
