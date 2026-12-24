@@ -1,6 +1,31 @@
 # Document navigation: live Revit verification
 
-Status: PENDING - human-run on Revit 2024 first, then 2025. No agent launches Revit or opens the gate.
+Status: PARTLY VERIFIED. On 2026-12-24 the user narrowed the live testing to one question: are the file operations
+usable as MCP tools? That check passed on Revit 2024 (next section). No row of the table below was run as written, so
+all 14 stay PENDING, which here means NOT RUN. No agent launches Revit or opens the gate.
+
+## MCP tool check, Revit 2024, 2026-12-24: PASS
+
+Build 6d3ff92, through the installed `RvtDevHarness.Mcp.exe stdio`, using only the `revit_doc_*` tools. The human had
+turned MCP Server on and opened the gate. Models: two non-workshared copies in a temp folder.
+
+| # | Call | Result |
+|---|---|---|
+| 1 | `revit_doc_list` | exit 0, no documents open |
+| 2 | `revit_doc_recent` | exit 0, recent files returned |
+| 3 | `revit_doc_open`, path of model 1 | exit 0, opened and active (15 s) |
+| 4 | `revit_doc_open`, path of model 2 | exit 0, opened and active (5.5 s) |
+| 5 | `revit_doc_list` | exit 0, both listed, model 2 active |
+| 6 | `revit_doc_switch`, title of model 1 | exit 0, model 1 active |
+| 7 | `revit_doc_close`, path of model 1 (active) | exit 1, refused because it is the active document |
+| 8 | `revit_doc_close`, path of model 2 | exit 0, closed |
+| 9 | `revit_doc_list` | exit 0, only model 1 left |
+
+No ERROR or SECURITY lines in the log for this period.
+
+Not seen live: refusal with the gate closed, refusal to close a modified document, opening by recent index, a
+workshared local copy or central (the check added in 28a05c2 has unit tests only), and open, switch or close on
+Revit 2025 (there only the core load and the CLI `doc list` were checked).
 
 ## Before you start
 
