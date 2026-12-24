@@ -7,7 +7,7 @@ using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Cli
 {
-    /// <summary>The outcome of a single <see cref="PipeClient.ExecuteRun"/> round trip.</summary>
+    /// <summary>The outcome of a single <see cref="PipeClient.Execute"/> round trip.</summary>
     public sealed class PipeClientResult
     {
         public int ExitCode { get; set; }
@@ -15,6 +15,9 @@ namespace RvtDevHarness.Cli
 
         /// <summary>Set instead of <see cref="Result"/> when the shim answered a <c>preview</c> request.</summary>
         public PreviewResultResponse? Preview { get; set; }
+
+        /// <summary>Set instead of <see cref="Result"/> when the shim answered a <c>core.*</c> request (op starts with <see cref="Ops.CorePrefix"/>).</summary>
+        public CoreResultResponse? Core { get; set; }
 
         public ErrorResponse? Error { get; set; }
         public string? TransportProblem { get; set; }
@@ -35,12 +38,12 @@ namespace RvtDevHarness.Cli
         /// The ONLY options the client pipe is opened with: <c>Asynchronous</c> for the deadline strategy below,
         /// <c>CurrentUserOnly</c> so the token is never written to a pipe another user (or another elevation level)
         /// created. Pinned by tests twice (audit F5/M4, WP-1.3a R3): the property value itself, and the options
-        /// <see cref="ExecuteRun"/> actually hands to <see cref="PipeFactory"/>.
+        /// <see cref="Execute"/> actually hands to <see cref="PipeFactory"/>.
         /// </summary>
         internal static PipeOptions ClientPipeOptions => PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
 
         /// <summary>
-        /// Test seam (WP-1.3a R3): <see cref="ExecuteRun"/> creates its client pipe ONLY through this factory and
+        /// Test seam (WP-1.3a R3): <see cref="Execute"/> creates its client pipe ONLY through this factory and
         /// always passes <see cref="ClientPipeOptions"/>, so a test can capture the options really used. The default
         /// opens the local pipe named by its parameter; it resolves to no user location. No production code sets it.
         /// </summary>
@@ -59,6 +62,14 @@ namespace RvtDevHarness.Cli
         /// a transport problem and disposes the pipe, which aborts any pending async read.
         /// </summary>
         public static PipeClientResult ExecuteRun(string pipeName, RunRequest request, TimeSpan clientTimeout)
+            => Execute(pipeName, request, clientTimeout);
+
+        /// <summary>
+        /// The general form of <see cref="ExecuteRun"/> for any request shape (e.g. a <c>core.*</c> request):
+        /// identical token handling, redaction, ack loop and deadline strategy. A <see cref="CoreResultResponse"/>
+        /// is terminal here and comes back in <see cref="PipeClientResult.Core"/>.
+        /// </summary>
+        public static PipeClientResult Execute(string pipeName, PipeRequest request, TimeSpan clientTimeout)
         {
             // Token (WP-1.3a): a caller-supplied request.Token wins; otherwise the per-session file / env var.
             // The caller's object is never left holding the token (restored in the finally below).
@@ -181,6 +192,19 @@ namespace RvtDevHarness.Cli
                             ExitCode = ExitCodes.Ok,
                             Preview = Redact(previewResult, lookup.Token),
                         };
+                    case CoreResultResponse coreResult:
+                        // A core.* reply (ok:false carries a refusal or failure payload in Data). Terminal only for a
+                        // core.* request; for any other op (run, reload-core, ...) it is skipped exactly as before.
+                        if (request.Op == null || !request.Op.StartsWith(Ops.CorePrefix, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        return new PipeClientResult
+                        {
+                            ExitCode = coreResult.Ok ? ExitCodes.Ok : ExitCodes.Failure,
+                            Core = Redact(coreResult, lookup.Token),
+                        };
                     case ErrorResponse error:
                         Annotate(error, lookup);
                         return new PipeClientResult
@@ -256,6 +280,19 @@ namespace RvtDevHarness.Cli
             r.TempFolder = RedactNullable(r.TempFolder, token);
             r.RunId = RedactNullable(r.RunId, token);
             return r;
+        }
+
+        /// <summary>
+        /// Scrubs every server-supplied text field of a core.* result (audit F4). <see cref="CoreResultResponse.Data"/>
+        /// is the re-serialized payload, so a \u-escaped echo in the raw line is literal again here and the text scrub
+        /// catches it. Mutates and returns <paramref name="c"/>.
+        /// </summary>
+        internal static CoreResultResponse Redact(CoreResultResponse c, string? token)
+        {
+            c.Id = Redact(c.Id, token);
+            c.Op = Redact(c.Op, token);
+            c.Data = Redact(c.Data, token);
+            return c;
         }
 
         /// <summary>

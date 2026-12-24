@@ -170,6 +170,21 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Pin_ADocumentToolNamingAnotherSession_IsRefused()
+        {
+            foreach (var result in new[]
+            {
+                DocumentTools.RevitDocList(Runner(A), session: B.Id),
+                DocumentTools.RevitDocOpen(Runner(A), index: 1, pid: 200),
+                DocumentTools.RevitDocClose(Runner(A), title: "x", session: B.Id),
+            })
+            {
+                Assert.That(
+                    result.StructuredContent!.Value.GetProperty("errorCode").GetString(), Is.EqualTo("session-mismatch"));
+            }
+        }
+
+        [Test]
         public void Pin_AnEndpointOptionInTheVector_IsRefusedWithoutRunning()
         {
             foreach (var option in new[] { "--pipe", "--port" })
@@ -281,7 +296,8 @@ namespace RvtDevHarness.Tests.Unit
                 catalog.Tools().Where(t => catalog.TargetsSession(t.Name)).Select(t => t.Name),
                 Is.EquivalentTo(new[]
                 {
-                    "harness_status", "harness_reload_core", "revit_eval", "revit_preview", "revit_preview_clear", "revit_query", "revit_run",
+                    "harness_status", "harness_reload_core", "revit_doc_close", "revit_doc_list", "revit_doc_open", "revit_doc_recent",
+                    "revit_doc_switch", "revit_eval", "revit_preview", "revit_preview_clear", "revit_query", "revit_run",
                 }));
             foreach (var tool in catalog.Tools().Where(t => catalog.TargetsSession(t.Name)))
             {
@@ -314,6 +330,11 @@ namespace RvtDevHarness.Tests.Unit
                 HarnessToolArgs.PreviewClear(null, null, null, "S"),
                 HarnessToolArgs.Run(null, false, null, null, null, "S"),
                 HarnessToolArgs.ReloadCore(null, null, null, "S"),
+                DocumentToolArgs.List(null, null, "S"),
+                DocumentToolArgs.Recent(null, null, "S"),
+                DocumentToolArgs.Open(null, 1, null, null, "S"),
+                DocumentToolArgs.Switch(null, "t", null, null, "S"),
+                DocumentToolArgs.Close(null, "t", null, null, "S"),
             };
             foreach (var args in vectors)
             {

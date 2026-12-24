@@ -311,10 +311,12 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("run")]
         [TestCase("reload-run")]
         [TestCase("reload-core")]
+        [TestCase("doc")]
         public void EveryTargetingVerb_AcceptsSession(string verb)
         {
             var args = verb == "preview" ? new[] { verb, "--clear", "--session", "2024-1-0000" }
                 : verb == "query" || verb == "eval" ? new[] { verb, "1", "--session", "2024-1-0000" }
+                : verb == "doc" ? new[] { verb, "list", "--session", "2024-1-0000" }
                 : new[] { verb, "--session", "2024-1-0000" };
 
             Program.Run(args, _env);

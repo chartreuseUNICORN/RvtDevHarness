@@ -180,6 +180,7 @@ namespace RvtDevHarness.Mcp
                 })
                 .WithHttpTransport(t => t.Stateless = true)
                 .WithTools<HarnessTools>()
+                .WithTools<DocumentTools>()
                 .WithResources<HarnessResources>();
 
             var app = builder.Build();

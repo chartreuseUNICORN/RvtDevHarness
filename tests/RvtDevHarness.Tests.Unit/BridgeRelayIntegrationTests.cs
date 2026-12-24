@@ -294,7 +294,7 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(TextOf(status), Does.Contain("<redacted>"));
                 Assert.That(status.StructuredContent!.Value.GetRawText(), Does.Not.Contain(Token));
                 Assert.That(status.StructuredContent!.Value.GetProperty("exitCode").GetInt32(), Is.EqualTo(ExitCodes.NoShimPipe));
-                Assert.That(tools.Count, Is.EqualTo(12));
+                Assert.That(tools.Count, Is.EqualTo(17));
                 Assert.That(tools.Single(t => t.Name == "revit_query").Description, Does.Contain("<redacted>"));
                 Assert.That(((TextResourceContents)resource.Contents.Single()).Text, Does.Contain("<redacted>").And.Not.Contain(Token));
             }
@@ -385,7 +385,7 @@ namespace RvtDevHarness.Tests.Unit
         // ---- relay ---------------------------------------------------------------------------------
 
         [Test]
-        public async Task ListToolsAsync_WithALiveServer_ReturnsTheTwelveToolsFromUpstream()
+        public async Task ListToolsAsync_WithALiveServer_ReturnsTheSeventeenToolsFromUpstream()
         {
             PointAt(await StartHostAsync());
             await using var bridge = BuildBridge();
@@ -403,6 +403,11 @@ namespace RvtDevHarness.Tests.Unit
                     "harness_sessions",
                     "harness_status",
                     "harness_test",
+                    "revit_doc_close",
+                    "revit_doc_list",
+                    "revit_doc_open",
+                    "revit_doc_recent",
+                    "revit_doc_switch",
                     "revit_eval",
                     "revit_preview",
                     "revit_preview_clear",
@@ -528,7 +533,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo }));
 
             var tools = await bridge.ListToolsAsync();
-            Assert.That(tools.Tools.Count, Is.EqualTo(12));
+            Assert.That(tools.Tools.Count, Is.EqualTo(17));
         }
     }
 }

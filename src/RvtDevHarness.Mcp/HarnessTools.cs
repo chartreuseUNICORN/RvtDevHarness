@@ -42,7 +42,7 @@ namespace RvtDevHarness.Mcp
             "ask the human to update both (rvtharness install-shim with Revit closed, then restart Revit) instead of retrying; " +
             "11 no Python host registered.";
 
-        private const string SessionParameter =
+        internal const string SessionParameter =
             "Which Revit session to act on: an id from harness_sessions, e.g. \"2024-56060-a3f1\". Optional while only one " +
             "session is available, required when there are several. Pass it on every call; nothing remembers it.";
 
