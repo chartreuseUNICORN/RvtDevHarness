@@ -227,6 +227,77 @@ namespace RvtDevHarness.Tests.Unit
             }
         }
 
+        /// <summary>The listing says A owns the port, but B's server has just taken it over.</summary>
+        [Test]
+        public async Task APortTakenOverByAnotherSessionsServer_RefusesTheCall()
+        {
+            var (appB, b) = await StartPinnedHostAsync(PidB, "2025");
+            try
+            {
+                var a = FakeSessionSource.On(PidA, b.McpPort);
+                _sessions.Set(a);
+                var lister = new FakeProcessLister { Pids = { PidA, PidB } };
+                await using var bridge = new BridgeCore(
+                    _sessions, (port, ct) => McpClientUpstream.ConnectAsync(port, lister, ct), new StaticCatalog(), null, _ => { });
+
+                foreach (var tool in new[] { "harness_status", "revit_eval", "revit_preview_clear" })
+                {
+                    var args = new Dictionary<string, System.Text.Json.JsonElement>();
+                    if (tool == "revit_eval")
+                    {
+                        args["snippet"] = System.Text.Json.JsonSerializer.SerializeToElement("1");
+                    }
+                    var result = await bridge.CallToolAsync(tool, args);
+
+                    Assert.That(
+                        result.StructuredContent!.Value.GetProperty("errorCode").GetString(), Is.EqualTo("session-mismatch"), tool);
+                }
+            }
+            finally
+            {
+                await appB.DisposeAsync();
+            }
+        }
+
+        /// <summary>Whatever answers on a cached connection may quote the Bearer back; no error may carry it on.</summary>
+        [Test]
+        public async Task AServerThatEchoesTheTokenLater_DoesNotGetItIntoTheErrorOrTheLog()
+        {
+            var echo = false;
+            var (app, a) = await StartPinnedHostAsync(PidA, "2024", web => web.Use(async (context, next) =>
+            {
+                if (!echo)
+                {
+                    await next(context);
+                    return;
+                }
+                context.Response.StatusCode = 500;
+                var body = Encoding.UTF8.GetBytes("saw " + context.Request.Headers.Authorization);
+                await context.Response.Body.WriteAsync(body);
+            }));
+            try
+            {
+                _sessions.Set(a);
+                var log = new StringBuilder();
+                var lister = new FakeProcessLister { Pids = { PidA } };
+                await using var bridge = new BridgeCore(
+                    _sessions, (port, ct) => McpClientUpstream.ConnectAsync(port, lister, ct), new StaticCatalog(), null,
+                    line => { lock (log) { log.AppendLine(line); } });
+                AssertAnsweredBy(a, await StatusAsync(bridge, a.Id!));
+
+                echo = true;
+                var result = await StatusAsync(bridge, a.Id!);
+
+                Assert.That(result.IsError, Is.True);
+                Assert.That(TextOf(result), Does.Contain("saw ").And.Not.Contain(Token));
+                Assert.That(log.ToString(), Does.Contain("saw ").And.Not.Contain(Token));
+            }
+            finally
+            {
+                await app.DisposeAsync();
+            }
+        }
+
         private static async Task<CallToolResult> StatusAsync(BridgeCore bridge, string session) =>
             await bridge.CallToolAsync(
                 "harness_status",
@@ -241,7 +312,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(session.GetString(), Is.EqualTo(expected.Id));
         }
 
-        private async Task<(WebApplication App, SessionEntry Entry)> StartPinnedHostAsync(int pid, string revitVersion)
+        private async Task<(WebApplication App, SessionEntry Entry)> StartPinnedHostAsync(
+            int pid, string revitVersion, Action<WebApplication>? configure = null)
         {
             SessionEntry? entry = null;
             var runner = new CliToolRunner(
@@ -254,6 +326,7 @@ namespace RvtDevHarness.Tests.Unit
             var app = ServeHost.Build(
                 new ServeOptions { Port = 0, RevitPid = 0, Repo = _serveRepo },
                 runner, new ResourcePaths(_serveRepo, _serveRepo), Token, portOverride: 0);
+            configure?.Invoke(app);
             await app.StartAsync();
 
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();

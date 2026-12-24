@@ -133,6 +133,7 @@ namespace RvtDevHarness.Tests.Unit
             File.WriteAllText(StampPath(100), "{\"pid\":100,\"rev");
 
             Assert.That(Only().Problem, Does.Contain("could not be read"));
+            Assert.That(Only().Unreadable, Is.True);
         }
 
         [Test]
@@ -171,6 +172,7 @@ namespace RvtDevHarness.Tests.Unit
         {
             _lister.Pids.Add(100);
             Assert.That(Only().Problem, Does.Contain("no session file"));
+            Assert.That(Only().Unreadable, Is.False);
 
             _lister.Pids.Clear();
             Revit(100);
@@ -259,6 +261,23 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(result.Session, Is.Null, wrong);
             }
             Assert.That(new RevitDiscovery(_env).Discover(999, null, id).Session, Is.Null, "contradicting --pid");
+        }
+
+        [Test]
+        public void Session_WithAContradictingOption_IsRefused()
+        {
+            Revit(100);
+            var id = Only().Id!;
+
+            Assert.That(new RevitDiscovery(_env).Discover(null, "2023", id).ExitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
+            Assert.That(new RevitDiscovery(_env).Discover(null, "2024", id).Session!.Pid, Is.EqualTo(100));
+            Assert.That(
+                Program.Run(new[] { "query", "1", "--session", id, "--port", "5000" }, _env), Is.EqualTo(ExitCodes.UsageOrConfig));
+            Assert.That(_err.ToString(), Does.Contain("--port and --session"));
+            var target = RunPlumbing.ResolveTarget(
+                new System.Collections.Generic.Dictionary<string, string> { ["--session"] = id, ["--pipe"] = "p" }, _env);
+            Assert.That(target.Resolved, Is.False);
+            Assert.That(target.ExitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
         }
 
         [Test]

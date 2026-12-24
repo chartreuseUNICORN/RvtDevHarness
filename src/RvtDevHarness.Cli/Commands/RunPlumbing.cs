@@ -64,6 +64,14 @@ namespace RvtDevHarness.Cli.Commands
         {
             if (values.TryGetValue("--pipe", out var pipeOverride))
             {
+                if (values.ContainsKey("--session"))
+                {
+                    return new TargetResolution
+                    {
+                        ExitCode = ExitCodes.UsageOrConfig,
+                        Message = "--pipe and --session both choose the target. Pass only one.",
+                    };
+                }
                 return new TargetResolution { PipeName = pipeOverride };
             }
 

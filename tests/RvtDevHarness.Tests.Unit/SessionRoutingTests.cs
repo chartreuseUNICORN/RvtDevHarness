@@ -79,6 +79,18 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Router_ASessionWhoseStateIsUnknown_BlocksAnUnnamedWriteOnly()
+        {
+            var all = new[] { A, new SessionEntry(200, null, null, "x", unreadable: true) };
+            Assert.That(Choose(all).Code, Is.EqualTo("ambiguous-session"));
+            Assert.That(Choose(all, version: "2024").Code, Is.EqualTo("ambiguous-session"));
+            Assert.That(Choose(all, mayChange: false).Entry, Is.SameAs(A));
+            Assert.That(Choose(all, A.Id).Entry, Is.SameAs(A));
+            Assert.That(Choose(all, pin: 100).Entry, Is.SameAs(A));
+            Assert.That(Choose(new[] { A, new SessionEntry(200, null, null, "no session file") }).Entry, Is.SameAs(A));
+        }
+
+        [Test]
         public void Router_Pinned()
         {
             Assert.That(Choose(new[] { A, B }, pin: 200).Entry, Is.SameAs(B));
@@ -155,6 +167,58 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(outcome.ExitCode, Is.EqualTo(ExitCodes.UsageOrConfig));
                 Assert.That(outcome.ErrorCode, Is.EqualTo("session-mismatch"));
             }
+        }
+
+        [Test]
+        public void Pin_AnEndpointOptionInTheVector_IsRefusedWithoutRunning()
+        {
+            foreach (var option in new[] { "--pipe", "--port" })
+            {
+                var command = new RecordingCommand("run");
+                var outcome = Runner(A).Run(command, new[] { "run", option, "--json" }, null);
+                Assert.That(command.Args, Is.Null, option);
+                Assert.That(outcome.ExitCode, Is.EqualTo(ExitCodes.UsageOrConfig), option);
+            }
+        }
+
+        [TestCase("--pipe")]
+        [TestCase(" --pipe")]
+        [TestCase("--timeout")]
+        [TestCase("-x")]
+        public void Tools_ACommandNameThatIsAnOption_IsRefused(string name)
+        {
+            foreach (var runner in new[] { Runner(A), Unpinned() })
+            {
+                foreach (var result in new[]
+                {
+                    HarnessTools.RevitRun(runner, name), HarnessTools.RevitRun(runner, name, rebuild: true), HarnessTools.HarnessBuild(runner, name),
+                })
+                {
+                    Assert.That(result.StructuredContent!.Value.GetProperty("exitCode").GetInt32(), Is.EqualTo(ExitCodes.UsageOrConfig));
+                    Assert.That(result.StructuredContent!.Value.GetProperty("stderr").GetString(), Does.Contain("not an option"));
+                }
+            }
+        }
+
+        private static CliToolRunner Unpinned() => new CliToolRunner(
+            _ => throw new InvalidOperationException("nothing may run"), null, null);
+
+        [Test]
+        public void Tools_AnErrorThatListsOtherSessions_ShowsNoWindowTitle()
+        {
+            var inspector = new FakeProcessInspector();
+            inspector.Infos[200] = new RevitProcessInfo(null, "Secret.rvt");
+            var runner = new CliToolRunner(
+                _ => new CliEnvironment(
+                    new FakeProcessLister { Pids = { 100, 200 } }, new FakePipeProber { PidsWithPipe = { 200 } }, new FakeFileHasher(),
+                    new FakeShimLocator(), new StringWriter(), new StringWriter(), Path.GetTempPath()) { ProcessInspector = inspector },
+                null, null, new SessionPin(100, () => A));
+
+            var result = HarnessTools.HarnessStatus(runner);
+
+            Assert.That(result.IsError, Is.True);
+            var all = result.StructuredContent!.Value.GetRawText();
+            Assert.That(all, Does.Contain("200").And.Not.Contain("Secret"));
         }
 
         [Test]

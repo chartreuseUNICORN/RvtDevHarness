@@ -174,8 +174,13 @@ namespace RvtDevHarness.Cli
         /// <summary>Why the session cannot be used, or null.</summary>
         public string? Problem { get; }
 
-        public SessionEntry(int pid, SessionStamp? stamp, string? windowTitle = null, string? problem = null)
+        /// <summary>There is a session file but it could not be read, so whether MCP is on is unknown.</summary>
+        public bool Unreadable { get; }
+
+        public SessionEntry(
+            int pid, SessionStamp? stamp, string? windowTitle = null, string? problem = null, bool unreadable = false)
         {
+            Unreadable = unreadable;
             Pid = pid;
             Stamp = stamp;
             Id = SessionId.For(pid, stamp);
@@ -260,6 +265,7 @@ namespace RvtDevHarness.Cli
         /// <summary>Clock slack between the OS process start time and the stamp the shim writes later.</summary>
         private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(2);
 
+        private const string UnreadableProblem = "the session file could not be read";
         private const int ReadAttempts = 3;
         private const int ReadRetryDelayMs = 15;
 
@@ -295,7 +301,7 @@ namespace RvtDevHarness.Cli
             {
                 problem = "the shim is not answering (no pipe)";
             }
-            return new SessionEntry(pid, stamp, info.WindowTitle, problem);
+            return new SessionEntry(pid, stamp, info.WindowTitle, problem, unreadable: stamp == null && problem == UnreadableProblem);
         }
 
         private static SessionStamp? LoadStamp(int pid, RevitProcessInfo info, out string? problem)
@@ -354,7 +360,7 @@ namespace RvtDevHarness.Cli
 
                 if (attempt >= ReadAttempts)
                 {
-                    problem = "the session file could not be read";
+                    problem = UnreadableProblem;
                     return null;
                 }
 

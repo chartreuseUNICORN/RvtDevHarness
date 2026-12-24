@@ -152,6 +152,11 @@ namespace RvtDevHarness.Cli
                     return (null, $"--session {match.Entry.Id} is pid {match.Pid}, but --pid {pidArg.Value} was also given. " +
                         "Pass only --session.");
                 }
+                if (!string.IsNullOrEmpty(revitVersionArg) && revitVersionArg != match.Entry.RevitVersion)
+                {
+                    return (null, $"--session {match.Entry.Id} is Revit {match.Entry.RevitVersion}, but --revit-version " +
+                        $"{SessionId.Echo(revitVersionArg!)} was also given. Pass only --session.");
+                }
                 return (match, null);
             }
 

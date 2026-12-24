@@ -107,6 +107,17 @@ namespace RvtDevHarness.Mcp
             }
 
             var only = on[0];
+            var unknown = mayChange
+                ? all.Where(e => e.Unreadable && (pinnedPid == null || e.Pid == pinnedPid.Value)).ToList()
+                : new List<SessionEntry>();
+            if (unknown.Count > 0)
+            {
+                return SessionChoice.Refuse(
+                    SessionChoice.AmbiguousSession,
+                    "Another Revit is running whose session file could not be read, so it is not certain that only one session is " +
+                    "available. Nothing was run. Pass 'session' with the id you mean:\n" + Lines(on.Concat(unknown)));
+            }
+
             if (mayChange && used.Any(id => !string.Equals(id, only.Id, StringComparison.Ordinal)))
             {
                 return SessionChoice.Refuse(

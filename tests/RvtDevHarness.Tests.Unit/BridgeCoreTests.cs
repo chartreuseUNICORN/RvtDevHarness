@@ -31,6 +31,7 @@ namespace RvtDevHarness.Tests.Unit
             public string? LastToolName { get; private set; }
             public IReadOnlyDictionary<string, object?>? LastArgs { get; private set; }
             public Exception? ThrowOnCall { get; set; }
+            public Task? DisposeBlocker { get; set; }
             public List<string> ToolNames { get; } = new List<string> { "harness_status", "revit_query" };
 
             public Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
@@ -83,7 +84,7 @@ namespace RvtDevHarness.Tests.Unit
             public ValueTask DisposeAsync()
             {
                 Disposed = true;
-                return default;
+                return DisposeBlocker == null ? default : new ValueTask(DisposeBlocker);
             }
         }
 
@@ -264,7 +265,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task CallToolAsync_WithNoDefaultRepoConfigured_ForwardsArgumentsUnchanged()
+        public async Task CallToolAsync_WithNoDefaultRepoConfigured_AddsOnlyTheChosenSession()
         {
             var harness = new Harness();
             harness.Sessions.Set(FakeSessionSource.On(100, 7500));
@@ -276,7 +277,7 @@ namespace RvtDevHarness.Tests.Unit
             });
 
             var upstream = harness.Connected.Single();
-            Assert.That(upstream.LastArgs!.Keys, Is.EqualTo(new[] { "snippet" }));
+            Assert.That(upstream.LastArgs!.Keys, Is.EquivalentTo(new[] { "snippet", "session", "pid" }));
         }
 
         [Test]
@@ -293,7 +294,7 @@ namespace RvtDevHarness.Tests.Unit
             });
 
             var upstream = harness.Connected.Single();
-            Assert.That(upstream.LastArgs!.Keys, Is.EqualTo(new[] { "snippet" }));
+            Assert.That(upstream.LastArgs!.Keys, Is.EquivalentTo(new[] { "snippet", "session", "pid" }));
         }
 
         [Test]
@@ -628,6 +629,89 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("bad-arguments"));
             Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_ForwardsTheChosenSession_SoATakenOverPortIsRefused()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            await bridge.CallToolAsync("revit_query", Args("snippet", "1"));
+
+            var sent = harness.Connected.Single().LastArgs!;
+            Assert.That(((JsonElement)sent["session"]!).GetString(), Is.EqualTo(A.Id));
+            Assert.That(((JsonElement)sent["pid"]!).GetInt32(), Is.EqualTo(100));
+        }
+
+        [TestCase("Session")]
+        [TestCase("session_id")]
+        [TestCase("PID")]
+        [TestCase("revit_version")]
+        public async Task CallToolAsync_AMisspelledSelector_IsRefusedNotDropped(string key)
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_eval", Args(key, "2024-1-dead"));
+
+            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("bad-arguments"));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_ASessionThatClosesWhileConnecting_DoesNotKeepOrUseTheConnection()
+        {
+            var hang = new TaskCompletionSource<IUpstream>();
+            var late = new FakeUpstream();
+            var sessions = new FakeSessionSource();
+            sessions.Set(A);
+            await using var bridge = new BridgeCore(sessions, (port, ct) => hang.Task, new StaticCatalog(), Repo, _ => { });
+
+            var stuck = bridge.CallToolAsync("revit_eval", Args("session", A.Id!));
+            sessions.Set();
+            await bridge.CallToolAsync("harness_sessions", null);
+            hang.SetResult(late);
+
+            Assert.That((await stuck).IsError, Is.True);
+            Assert.That(late.CallToolInvocations, Is.Zero);
+            Assert.That(late.Disposed, Is.True);
+        }
+
+        [Test]
+        public async Task DisposeAsync_WhileConnecting_DisposesTheLateConnection()
+        {
+            var hang = new TaskCompletionSource<IUpstream>();
+            var late = new FakeUpstream();
+            var sessions = new FakeSessionSource();
+            sessions.Set(A);
+            var bridge = new BridgeCore(sessions, (port, ct) => hang.Task, new StaticCatalog(), Repo, _ => { });
+
+            var stuck = bridge.CallToolAsync("revit_eval", null);
+            await bridge.DisposeAsync();
+            hang.SetResult(late);
+
+            Assert.That((await stuck).IsError, Is.True);
+            Assert.That(late.CallToolInvocations, Is.Zero);
+            Assert.That(late.Disposed, Is.True);
+        }
+
+        [Test]
+        public async Task HarnessSessions_WhileADroppedConnectionHangsOnClose_StillAnswers()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_query", null);
+            harness.Connected[0].DisposeBlocker = new TaskCompletionSource().Task;
+
+            harness.Sessions.Set();
+            var result = await bridge.CallToolAsync("harness_sessions", null).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(result.IsError, Is.False);
+            Assert.That(harness.Connected[0].Disposed, Is.True);
         }
 
         [Test]

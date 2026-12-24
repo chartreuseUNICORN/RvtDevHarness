@@ -131,8 +131,11 @@ Every tool that touches Revit gains an optional `session` string. The bridge app
 - Refusals use exit 7 (`no-revit` uses exit 2), so `ExitCodes` is unchanged. Each carries the code above as
   `errorCode` plus the directory entries as `sessions` in `structuredContent`, so an agent recovers in one more
   call. In all of them nothing was run.
-- Contradicting selectors are `session-mismatch`; a selector of the wrong JSON type is `bad-arguments`, never
-  ignored.
+- The bridge passes the session it chose on to the server, also when the caller named none. The bridge only dials a
+  port, and another Revit's server may have taken that port over; it then refuses with `session-mismatch`.
+- When another session's file cannot be read, a tool that can change something needs an explicit `session`.
+- Contradicting selectors are `session-mismatch`; a selector of the wrong JSON type, or a misspelled one, is `bad-arguments`,
+  never ignored.
 - A server that fails during a call is `mcp-unreachable` (exit 1). The call may have reached Revit, so the message
   says to check the model before repeating a change. A rejected token is `unauthorized` (exit 10).
 - The `session-changed` rule fixes P7. It lasts for the bridge's lifetime rather than clearing after one refusal,
@@ -150,7 +153,9 @@ several subagents (Claude Code). One agent's selection would silently redirect a
 ### 4.4 One session per server
 
 `serve` already receives `--pid`. It will use it as the target for every tool, and refuse a `session`, `pid` or
-`revitVersion` that names a different Revit. This fixes P4 and P5.
+`revitVersion` that names a different Revit. It also refuses `--pipe` and `--port` smuggled in through a tool's text
+arguments. CLI messages that list sessions carry no window titles here, because they could name a session whose MCP
+is OFF. This fixes P4 and P5.
 
 **Behaviour change:** today an MCP client can reach a Revit whose MCP button is OFF by passing its pid to another
 session's server. After this, each Revit needs its own button ON. The CLI is unaffected and can still target any
@@ -168,7 +173,8 @@ visible on the first call.
 ### 4.6 CLI
 
 - `rvtharness sessions` prints the directory. Exit 0 whenever the listing worked, even if it is empty.
-- `--session <id>` is accepted wherever `--pid` is.
+- `--session <id>` is accepted wherever `--pid` is. Together with `--pipe`, `--port`, or a `--pid` or
+  `--revit-version` that names something else, it is refused.
 - "Multiple Revit sessions found" lists id, year and window title for each.
 - `status` keeps its current JSON and adds `session` to each entry.
 

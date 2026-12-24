@@ -148,7 +148,7 @@ Revit with an id, year, window title and MCP port, and passes the id as `session
 - If the session in use closes and another is still open, a call that could change something is refused
   until the agent names the session. It never moves to another model silently.
 - The id changes when Revit restarts. An old id is refused, never matched to another session.
-- Every result names the session it came from.
+- Every result that came from a Revit names its session.
 - The window title is a hint: Windows may report an open dialog instead of the main window. Titles of
   sessions with MCP OFF are not shown over MCP. `rvtharness sessions` prints the same list with every title.
 

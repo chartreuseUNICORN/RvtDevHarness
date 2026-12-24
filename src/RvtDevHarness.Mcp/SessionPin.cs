@@ -59,6 +59,17 @@ namespace RvtDevHarness.Mcp
             error = null;
             var ownName = own?.Id ?? "pid " + Pid.ToString(CultureInfo.InvariantCulture);
 
+            // These choose an endpoint outright and would win over the appended --pid. No tool emits them, so one in
+            // the vector came from the caller's text.
+            for (var i = 1; i < args.Length; i++)
+            {
+                if (args[i] == "--pipe" || args[i] == "--port")
+                {
+                    error = $"'{args[i]}' is not accepted here: this MCP server only acts on Revit session {ownName}.";
+                    return null;
+                }
+            }
+
             for (var i = 1; i < args.Length - 1; i++)
             {
                 var value = args[i + 1];
@@ -72,7 +83,7 @@ namespace RvtDevHarness.Mcp
                         other = value != Pid.ToString(CultureInfo.InvariantCulture);
                         break;
                     case "--revit-version":
-                        other = own?.RevitVersion != null && value != own.RevitVersion;
+                        other = value != own?.RevitVersion;
                         break;
                     default:
                         continue;

@@ -37,10 +37,14 @@ namespace RvtDevHarness.Mcp
         /// </summary>
         private readonly HttpClientTransport _transport;
 
-        private McpClientUpstream(McpClient client, HttpClientTransport transport)
+        /// <summary>Kept only to redact it from error messages.</summary>
+        private readonly string _token;
+
+        private McpClientUpstream(McpClient client, HttpClientTransport transport, string token)
         {
             _client = client;
             _transport = transport;
+            _token = token;
         }
 
         /// <summary>Builds the one endpoint this bridge is allowed to use. Throws on an out-of-range port.</summary>
@@ -169,7 +173,7 @@ namespace RvtDevHarness.Mcp
                 throw;
             }
 
-            return new McpClientUpstream(client, transport);
+            return new McpClientUpstream(client, transport, token);
         }
 
         private static bool MentionsToken(Exception ex, string token)
@@ -194,9 +198,25 @@ namespace RvtDevHarness.Mcp
                 : new InvalidOperationException(ex.GetType().Name + ": " + message);
         }
 
+        /// <summary>
+        /// The connect-time scrub, for every later request: another process can take the port over while a
+        /// connection is cached, and quote the Bearer back in its error body.
+        /// </summary>
+        private async Task<T> ScrubAsync<T>(Func<Task<T>> operation)
+        {
+            try
+            {
+                return await operation().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException) && MentionsToken(ex, _token))
+            {
+                throw Scrubbed(ex, _token);
+            }
+        }
+
         public async Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
         {
-            var tools = await _client.ListToolsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            var tools = await ScrubAsync(() => _client.ListToolsAsync(cancellationToken: cancellationToken).AsTask()).ConfigureAwait(false);
             return tools.Select(t => t.ProtocolTool).ToList();
         }
 
@@ -218,18 +238,18 @@ namespace RvtDevHarness.Mcp
                 request.Arguments = arguments;
             }
 
-            return await _client.CallToolAsync(request, cancellationToken).ConfigureAwait(false);
+            return await ScrubAsync(() => _client.CallToolAsync(request, cancellationToken).AsTask()).ConfigureAwait(false);
         }
 
         public async Task<IList<Resource>> ListResourcesAsync(CancellationToken cancellationToken)
         {
-            var resources = await _client.ListResourcesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            var resources = await ScrubAsync(() => _client.ListResourcesAsync(cancellationToken: cancellationToken).AsTask()).ConfigureAwait(false);
             return resources.Select(r => r.ProtocolResource).ToList();
         }
 
         public async Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken)
         {
-            return await _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return await ScrubAsync(() => _client.ReadResourceAsync(uri, cancellationToken: cancellationToken).AsTask()).ConfigureAwait(false);
         }
 
         public async ValueTask DisposeAsync()

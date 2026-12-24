@@ -339,6 +339,10 @@ namespace RvtDevHarness.Mcp
             [Description("Revit version year, e.g. \"2024\". Prefer 'session'.")] string? revitVersion = null,
             [Description("Timeout in seconds (default 120).")] int? timeoutSeconds = null)
         {
+            if (!HarnessToolArgs.TryValidateCommandName("revit_run", name, out var nameError))
+            {
+                return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, nameError!));
+            }
             return CliToolRunner.ToCallToolResult(
                 runner.Run(
                     rebuild ? (RvtDevHarness.Cli.ICommand)new ReloadRunCommand() : new RunCommand(),
@@ -354,6 +358,10 @@ namespace RvtDevHarness.Mcp
             CliToolRunner runner,
             [Description("Command name from hotreload.json; omit to build the single/default command.")] string? name = null)
         {
+            if (!HarnessToolArgs.TryValidateCommandName("harness_build", name, out var nameError))
+            {
+                return CliToolRunner.ToCallToolResult(new ToolOutcome(UsageExitCode, string.Empty, nameError!));
+            }
             return CliToolRunner.ToCallToolResult(
                 runner.Run(new BuildCommand(), HarnessToolArgs.Build(name), null, toolName: "harness_build"));
         }

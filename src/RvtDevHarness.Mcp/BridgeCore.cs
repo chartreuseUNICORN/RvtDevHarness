@@ -107,7 +107,7 @@ namespace RvtDevHarness.Mcp
 
         public async Task<ListToolsResult> ListToolsAsync(CancellationToken cancellationToken = default)
         {
-            var target = AnyActive(await RefreshAsync().ConfigureAwait(false));
+            var target = AnyActive(Refresh());
             if (target == null)
             {
                 return new ListToolsResult { Tools = _catalog.Tools() };
@@ -120,7 +120,7 @@ namespace RvtDevHarness.Mcp
 
         public async Task<ListResourcesResult> ListResourcesAsync(CancellationToken cancellationToken = default)
         {
-            var target = AnyActive(await RefreshAsync().ConfigureAwait(false));
+            var target = AnyActive(Refresh());
             if (target == null)
             {
                 return new ListResourcesResult { Resources = _catalog.Resources() };
@@ -139,7 +139,7 @@ namespace RvtDevHarness.Mcp
                 return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, "A tool call must name a tool.", null);
             }
 
-            var entries = await RefreshAsync().ConfigureAwait(false);
+            var entries = Refresh();
 
             // Answered here, before any routing: this is the call that has to work when nothing is on, when several
             // sessions are, and when a session is busy. It opens no connection and reads no token.
@@ -149,6 +149,7 @@ namespace RvtDevHarness.Mcp
             }
 
             SessionEntry target;
+            var forwarded = WithDefaultRepo(args);
             if (_catalog.TargetsSession(name))
             {
                 if (!TryReadSelector(args, out var selector, out var badArgument))
@@ -172,6 +173,11 @@ namespace RvtDevHarness.Mcp
                     return Refusal(choice.ExitCode, choice.Code!, choice.Message!, entries);
                 }
                 target = choice.Entry;
+
+                // Only a port is dialled, and another Revit's server may have taken it over since the listing. Naming
+                // the chosen session makes such a server refuse the call. The pid covers tools without 'session'.
+                forwarded[SessionArgument] = JsonSerializer.SerializeToElement(target.Id);
+                forwarded[PidArgument] = JsonSerializer.SerializeToElement(target.Pid);
             }
             else
             {
@@ -202,14 +208,14 @@ namespace RvtDevHarness.Mcp
             }
 
             var outcome = await RelayAsync(
-                target, "call_tool", u => u.CallToolAsync(name, WithDefaultRepo(args), cancellationToken), cancellationToken)
+                target, "call_tool", u => u.CallToolAsync(name, forwarded.Count == 0 ? null : forwarded, cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
             return outcome.Failure == null ? outcome.Value! : Refusal(outcome.Failure, entries);
         }
 
         public async Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken = default)
         {
-            var target = AnyActive(await RefreshAsync().ConfigureAwait(false));
+            var target = AnyActive(Refresh());
             if (target == null)
             {
                 return NotActiveResource(uri, NotActiveMessage(null));
@@ -275,7 +281,7 @@ namespace RvtDevHarness.Mcp
                 _log($"{operation} failed against session {target.Id}: {Describe(ex)}");
                 if (slot != null && upstream != null)
                 {
-                    await DropAsync(slot, upstream).ConfigureAwait(false);
+                    Drop(slot, upstream);
                 }
                 return new Relayed<T>(default, FailureFor(target, ex));
             }
@@ -356,7 +362,7 @@ namespace RvtDevHarness.Mcp
         /// server moved to another port" are all self-healing. Drops the connections whose session is gone, off or
         /// moved, and returns the listing the call should use.
         /// </summary>
-        private async Task<IReadOnlyList<SessionEntry>> RefreshAsync()
+        private IReadOnlyList<SessionEntry> Refresh()
         {
             var entries = _sessions.List();
             var now = entries.ToDictionary(e => e.Pid);
@@ -388,14 +394,15 @@ namespace RvtDevHarness.Mcp
 
             foreach (var upstream in doomed)
             {
-                await SafeDisposeAsync(upstream).ConfigureAwait(false);
+                // Not awaited: closing a connection to a dead server can hang, and harness_sessions must not.
+                _ = SafeDisposeAsync(upstream);
             }
 
             return entries;
         }
 
         /// <summary>Drops a failed connection unless a newer one already took its place.</summary>
-        private async Task DropAsync(Slot slot, IUpstream failed)
+        private void Drop(Slot slot, IUpstream failed)
         {
             lock (_sync)
             {
@@ -406,7 +413,7 @@ namespace RvtDevHarness.Mcp
                 }
             }
 
-            await SafeDisposeAsync(failed).ConfigureAwait(false);
+            _ = SafeDisposeAsync(failed);
         }
 
         private static async Task SafeDisposeAsync(IUpstream upstream)
@@ -485,6 +492,17 @@ namespace RvtDevHarness.Mcp
             selector = SessionSelector.None;
             error = null;
 
+            foreach (var key in args?.Keys ?? Enumerable.Empty<string>())
+            {
+                // The server would drop a misspelled selector silently and the call would go to the default session.
+                var meant = SelectorMeantBy(key);
+                if (meant != null && meant != key)
+                {
+                    error = $"Unknown argument '{SessionId.Echo(key)}'; did you mean '{meant}'? Nothing was run.";
+                    return false;
+                }
+            }
+
             if (!TryReadText(args, SessionArgument, out var session, out error) ||
                 !TryReadText(args, RevitVersionArgument, out var revitVersion, out error))
             {
@@ -505,6 +523,25 @@ namespace RvtDevHarness.Mcp
 
             selector = new SessionSelector(session, pid, revitVersion);
             return true;
+        }
+
+        private static string? SelectorMeantBy(string key)
+        {
+            switch (key.Replace("_", string.Empty).Replace("-", string.Empty).ToLowerInvariant())
+            {
+                case "session":
+                case "sessionid":
+                    return SessionArgument;
+                case "pid":
+                case "revitpid":
+                case "processid":
+                    return PidArgument;
+                case "revitversion":
+                case "revityear":
+                    return RevitVersionArgument;
+                default:
+                    return null;
+            }
         }
 
         private static bool TryReadText(IDictionary<string, JsonElement>? args, string name, out string? value, out string? error)
@@ -533,7 +570,7 @@ namespace RvtDevHarness.Mcp
         /// any client-supplied <c>repo</c> is stripped instead. A client-supplied value is never forwarded
         /// unchanged, so a compromised MCP client cannot redirect a call at an arbitrary repo.
         /// </summary>
-        private IReadOnlyDictionary<string, object?>? WithDefaultRepo(IDictionary<string, JsonElement>? args)
+        private Dictionary<string, object?> WithDefaultRepo(IDictionary<string, JsonElement>? args)
         {
             var forwarded = new Dictionary<string, object?>(StringComparer.Ordinal);
             if (args != null)
@@ -553,7 +590,7 @@ namespace RvtDevHarness.Mcp
                 forwarded.Remove(RepoArgument);
             }
 
-            return forwarded.Count == 0 ? null : forwarded;
+            return forwarded;
         }
 
         /// <summary>

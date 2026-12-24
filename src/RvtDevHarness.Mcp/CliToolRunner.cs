@@ -34,6 +34,22 @@ namespace RvtDevHarness.Mcp
     }
 
     /// <summary>
+    /// Withholds window titles from the verbs: their messages name every candidate session, including those where
+    /// the human has not turned MCP on. Only <see cref="SessionListing"/> shows titles, and it hides those.
+    /// </summary>
+    internal sealed class UntitledProcessInspector : IRevitProcessInspector
+    {
+        private readonly IRevitProcessInspector _inner;
+
+        public UntitledProcessInspector(IRevitProcessInspector inner)
+        {
+            _inner = inner;
+        }
+
+        public RevitProcessInfo Inspect(int pid) => new RevitProcessInfo(_inner.Inspect(pid).StartedUtc, null);
+    }
+
+    /// <summary>
     /// Runs <see cref="ICommand"/> implementations in-process against a freshly built
     /// <see cref="CliEnvironment"/>, capturing stdout/stderr instead of writing to the console.
     /// Invocations are serialised: the shim serves one request at a time, and <c>last-run.json</c> plus the
@@ -136,6 +152,7 @@ namespace RvtDevHarness.Mcp
                     try
                     {
                         var env = _environmentFactory(resolvedRepo);
+                        env.ProcessInspector = new UntitledProcessInspector(env.ProcessInspector);
                         try
                         {
                             var exitCode = command.Run(args, env);

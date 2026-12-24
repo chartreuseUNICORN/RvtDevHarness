@@ -57,6 +57,22 @@ namespace RvtDevHarness.Mcp
             return args.ToArray();
         }
 
+        /// <summary>
+        /// A command name goes into the CLI vector as its first argument, where a leading dash would make it an
+        /// option: <c>--pipe</c> there would choose the pipe the run is sent to.
+        /// </summary>
+        public static bool TryValidateCommandName(string tool, string? name, out string? error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(name) || !name!.TrimStart().StartsWith("-", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            error = tool + " 'name' must be a command name from hotreload.json, not an option: '" + Echo(name) + "'.";
+            return false;
+        }
+
         public static string[] Run(string? name, bool rebuild, int? pid, string? revitVersion, int? timeoutSeconds, string? session = null)
         {
             var args = new List<string>();
