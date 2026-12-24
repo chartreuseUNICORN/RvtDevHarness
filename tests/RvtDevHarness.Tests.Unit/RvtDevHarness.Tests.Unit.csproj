@@ -138,6 +138,18 @@
     <Compile Include="..\..\src\RvtDevHarness.Shim\SaveSyncGuardState.cs">
       <Link>Linked\SaveSyncGuardState.cs</Link>
     </Compile>
+    <!-- startup.json (per-machine START state of the gate, the guard and MCP auto-start): the Revit-free,
+         fail-closed loader and the one-shot seal that the startup-only openers (TransactionGate.OpenAtStartup,
+         SaveSyncGuardState.TryLiftAtStartup) check. Neither touches a Revit type. -->
+    <Compile Include="..\..\src\RvtDevHarness.Shim\StartupRailSeal.cs">
+      <Link>Linked\StartupRailSeal.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\HarnessStartupConfig.cs">
+      <Link>Linked\HarnessStartupConfig.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\StartupSettingsEditor.cs">
+      <Link>Linked\StartupSettingsEditor.cs</Link>
+    </Compile>
     <!-- Same link-compile pattern for the Revit-free pieces of the HTTP transport (design §4): the route
          table (which decides the op a POST dispatches as, and builds the loopback-ONLY listener prefix),
          the port probe, and HttpServer itself. HttpServer takes injected factories (ping, router) and

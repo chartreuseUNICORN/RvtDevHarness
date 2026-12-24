@@ -134,8 +134,8 @@ Nothing persists until the human clicks **Accept** on the harness options bar un
 
 | Rail | Default | Changed by | Effect |
 |---|---|---|---|
-| Transaction gate | CLOSED at every Revit start | human only: the ribbon gate control: the **Open Gate** / **Close Gate** buttons on older builds, or the single toggle ("Gate CLOSED" / "Gate OPEN", one click flips it) on newer builds | any hot-loaded type not marked `[HarnessQuery]` is refused with exit 8: `run`, `reload-run`, `eval`, and the ribbon **Re-run last** (refused with Revit's own "command failed" dialog) |
-| Save/Sync guard | ON | human only: ribbon **Allow Save/Sync** (until Revit restarts) | `Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled and logged `SaveSyncGuard blocked ...` |
+| Transaction gate | CLOSED at every Revit start unless the human's `startup.json` opens it (agents never create or edit that file) | human only: the ribbon gate control: the **Open Gate** / **Close Gate** buttons on older builds, or the single toggle ("Gate CLOSED" / "Gate OPEN", one click flips it) on newer builds | any hot-loaded type not marked `[HarnessQuery]` is refused with exit 8: `run`, `reload-run`, `eval`, and the ribbon **Re-run last** (refused with Revit's own "command failed" dialog) |
+| Save/Sync guard | ON unless the human's `startup.json` starts it lifted | human only: ribbon **Allow Save/Sync** (until Revit restarts) | `Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled and logged `SaveSyncGuard blocked ...` |
 
 The gate decides on the loaded TYPE, not on the verb, so sending a mutating command as a query does
 not bypass it; a marked type runs in a rolled-back sandbox while the gate is closed. The guard also

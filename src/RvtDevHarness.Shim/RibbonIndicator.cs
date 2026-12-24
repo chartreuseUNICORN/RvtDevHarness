@@ -65,6 +65,33 @@ namespace RvtDevHarness.Shim
         /// <summary>The Save/Sync toggle's caption: the current state, which is also what a click will change.</summary>
         public static string SaveGuardLabel(bool isBlocked) => isBlocked ? "Save/Sync\nBLOCKED" : "Save/Sync\nALLOWED";
 
+        /// <summary>The suffix a state-bearing button's tooltip carries when startup.json set that switch's initial state.</summary>
+        public const string StartupToolTipSuffix = "(initial state set by startup.json)";
+
+        /// <summary>The gate toggle's tooltip text before the startup suffix.</summary>
+        public const string GateToolTipBase = "Transaction gate: a click opens a closed gate and closes an open one.";
+
+        /// <summary>The Save/Sync toggle's tooltip text before the startup suffix.</summary>
+        public const string SaveGuardToolTipBase = "Save/Sync guard: a click lifts an armed guard and re-arms a lifted one.";
+
+        /// <summary>The MCP Server button's tooltip text before the startup suffix.</summary>
+        public const string McpToolTipBase = "MCP server: a click starts a stopped server and stops a running one.";
+
+        /// <summary>The "Startup Settings" button's caption (a fixed label: the button carries no state).</summary>
+        public const string EditStartupSettingsLabel = "Startup\nSettings";
+
+        /// <summary>The "Startup Settings" button's tooltip. Says plainly that a click changes nothing in this session.</summary>
+        public const string EditStartupSettingsToolTip =
+            "Opens %LOCALAPPDATA%\\RvtDevHarness\\startup.json in Notepad (creates it with the defaults if missing). " +
+            "Changes apply at the NEXT Revit start only; this button never changes the current gate, save/sync guard or MCP server.";
+
+        /// <summary>
+        /// The tooltip for a state-bearing button: <paramref name="baseText"/>, plus
+        /// <see cref="StartupToolTipSuffix"/> when startup.json set that switch to a non-default initial state.
+        /// </summary>
+        public static string StartupToolTip(string baseText, bool setByStartupJson) =>
+            setByStartupJson ? baseText + " " + StartupToolTipSuffix : baseText;
+
         /// <summary>
         /// The "MCP Server" button's caption. A null <paramref name="status"/> (startup could not build a
         /// launcher) reads N/A rather than pretending the server is merely off.

@@ -234,13 +234,14 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void UnguardedCommands_NameNoHumanCommandContext()
         {
-            // Lower privilege only (Reject), no privilege (Prev/Next), or grant nothing a run does not (MCP toggle)
+            // Lower privilege only (Reject), no privilege (Prev/Next, Startup Settings), or grant nothing a run does not (MCP toggle)
             // - guarding them would only lock the human out. The gate's close direction is now the else branch of
             // the toggle (GateToggle_Close_StaysUnguarded).
             foreach (var file in new[]
             {
                 "RejectChangeCommand.cs", "PrevOptionCommand.cs",
                 "NextOptionCommand.cs", "ToggleMcpServerCommand.cs", "AcceptChangeCommand.cs",
+                "EditStartupSettingsCommand.cs",
             })
             {
                 Assert.That(Code(file), Does.Not.Contain("HumanCommandContext"), file);
@@ -367,7 +368,7 @@ namespace RvtDevHarness.Tests.Unit
         // Every IExternalCommand the shim ships. A new one must be added here (and so pass the pin below).
         private static readonly string[] ShimCommandFiles =
         {
-            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs",
+            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "EditStartupSettingsCommand.cs",
             "NextOptionCommand.cs", "OpenTransactionGateCommand.cs", "PrevOptionCommand.cs",
             "ReRunLastCommand.cs", "RejectChangeCommand.cs", "ToggleMcpServerCommand.cs",
         };
@@ -571,6 +572,13 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase(@"(?<!void\s+)\bIssueReplayPermit\b", "PreviewDecisions.cs=1")]
         [TestCase(@"(?<!void\s+)\bRestoreGateClosed\b", "RailSnapshot.cs=3")]
         [TestCase(@"\bSaveSyncGuardState\s*\.\s*Set\b", "RailSnapshot.cs=2;SaveSyncGuard.cs=2")]
+        // startup.json: the startup-only openers, each behind the one-shot StartupRailSeal. Only OnStartup applies
+        // them, and only OnStartup seals; the seal's two gated writes are the gate's and the guard flag's own.
+        [TestCase(@"\bTransactionGate\s*\.\s*OpenAtStartup\b", "ShimApp.cs=1")]
+        [TestCase(@"\bSaveSyncGuard\s*\.\s*AllowAtStartup\b", "ShimApp.cs=1")]
+        [TestCase(@"\bSaveSyncGuardState\s*\.\s*TryLiftAtStartup\b", "SaveSyncGuard.cs=1")]
+        [TestCase(@"\bStartupRailSeal\s*\.\s*Seal\b", "ShimApp.cs=1")]
+        [TestCase(@"\bStartupRailSeal\s*\.\s*TryApplyBeforeSeal\b", "SaveSyncGuardState.cs=1;TransactionGate.cs=1")]
         public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
         {
             var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -642,6 +650,10 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Regex.Matches(Code("TransactionGate.cs"), @"\bOpen\b").Count, Is.EqualTo(1), "TransactionGate.Open: the declaration, no self-call");
             Assert.That(Regex.Matches(Code("SaveSyncGuard.cs"), @"\bAllow\b").Count, Is.EqualTo(1), "SaveSyncGuard.Allow: the declaration, no self-call");
             Assert.That(Regex.Matches(Code("SaveSyncGuardState.cs"), @"\bSet\b").Count, Is.EqualTo(1), "SaveSyncGuardState.Set: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("TransactionGate.cs"), @"\bOpenAtStartup\b").Count, Is.EqualTo(1), "TransactionGate.OpenAtStartup: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("SaveSyncGuard.cs"), @"\bAllowAtStartup\b").Count, Is.EqualTo(1), "SaveSyncGuard.AllowAtStartup: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("SaveSyncGuardState.cs"), @"\bTryLiftAtStartup\b").Count, Is.EqualTo(1), "SaveSyncGuardState.TryLiftAtStartup: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("StartupRailSeal.cs"), @"\bSeal\s*\(").Count, Is.EqualTo(1), "StartupRailSeal.Seal: the declaration, no self-call");
         }
 
         // F1: `using static` would let a file call Open()/Allow()/Set() unqualified, so none of the qualified

@@ -4,16 +4,18 @@ using System.Threading;
 namespace RvtDevHarness.Shim
 {
     /// <summary>
-    /// The harness's human-controlled permission gate (design §2). Closed at every session start and
-    /// openable ONLY by a human clicking the ribbon (<see cref="OpenTransactionGateCommand"/>) — there is
+    /// The harness's human-controlled permission gate (design §2). Closed at every session start unless the
+    /// human's hand-edited <c>%LOCALAPPDATA%\RvtDevHarness\startup.json</c> says otherwise (applied once, in
+    /// <c>ShimApp.OnStartup</c>, through the one-shot <see cref="OpenAtStartup"/>), and after startup openable
+    /// ONLY by a human clicking the ribbon (<see cref="OpenTransactionGateCommand"/>) — there is
     /// deliberately no protocol op, request field, or environment switch that can open it, so an LLM
     /// driving the CLI cannot open it for itself.
     ///
     /// Enforcement lives at the single dispatch point, <see cref="CommandInvoker.Invoke"/>, so the pipe
     /// and the (later) HTTP transport share one decision and no second path can bypass it.
     ///
-    /// State is process-wide and deliberately not persisted: it is a gate, not a setting, and must
-    /// re-close on every Revit restart. Revit-free (link-compiled into the unit tests).
+    /// State is process-wide and deliberately not persisted: it is a gate, not a setting, and returns to
+    /// its startup state (closed by default) on every Revit restart. Revit-free (link-compiled into the unit tests).
     ///
     /// It also holds the change-preview feature's ONE-SHOT REPLAY PERMIT (design §7) — a separate,
     /// single-use permission with the same human-only property. See the permit region below for why it is
@@ -27,12 +29,14 @@ namespace RvtDevHarness.Shim
         /// <summary>Whether model-modifying hot-loaded code is currently allowed to run. Starts false.</summary>
         public static bool IsOpen => _isOpen;
 
-        // Counts calls to the human-only opener. Monotonic: never decremented, reset or rewritten.
+        // Counts calls to the human-only opener and to the startup-only OpenAtStartup. Monotonic: never
+        // decremented, reset or rewritten.
         private static long _epoch;
 
         /// <summary>
         /// Monotonic count of <see cref="Open"/> calls this process has seen (including calls while already
-        /// open). Read-only; <see cref="RailSnapshot"/> captures it so an open-then-close or close-then-open
+        /// open), plus the one startup-only <see cref="OpenAtStartup"/> apply (it bumps the epoch too, and is
+        /// refused once <see cref="StartupRailSeal"/> is sealed, before any request path exists). Read-only; <see cref="RailSnapshot"/> captures it so an open-then-close or close-then-open
         /// inside one hot-loaded run is detected even though the open/closed flag ends up equal.
         /// Interlocked.Read because a 64-bit read is not atomic on net48 x86.
         /// </summary>
@@ -49,6 +53,50 @@ namespace RvtDevHarness.Shim
             Interlocked.Increment(ref _epoch);
             _isOpen = true;
             SafeLog("TransactionGate opened by the ribbon: model-modifying commands are now allowed.");
+        }
+
+        /// <summary>
+        /// Opens the gate at Revit start because the human's hand-edited <c>startup.json</c> asked for it
+        /// (<c>transactionGateOpen: true</c>). Called ONLY by <c>ShimApp.OnStartup</c>, before the ExternalEvent,
+        /// the core autoload and either transport exist (source-pinned). It increments the epoch exactly as the
+        /// ribbon opener does, so <c>RailSnapshot</c> and <c>PySandbox</c>'s epoch check see one settled epoch for
+        /// the whole session until a human clicks, and every later bracket captures the open gate as its baseline.
+        ///
+        /// One-shot: guarded by <see cref="StartupRailSeal"/>. Once <c>OnStartup</c> has sealed the startup apply,
+        /// a call is REFUSED, logged at ERROR, and changes neither the flag nor the epoch, so this can never become
+        /// a runtime opener. Not reachable from a protocol path, <c>KernelServices</c>, <c>IHarnessKernel</c> or
+        /// the core. internal: hygiene, not a boundary against NonPublic reflection.
+        /// </summary>
+        /// <param name="source">What asked for it (the startup.json path); logged.</param>
+        /// <returns>True when the gate was changed; false when the call was refused.</returns>
+        internal static bool OpenAtStartup(string source)
+        {
+            var label = string.IsNullOrEmpty(source) ? "(unknown source)" : source;
+            bool applied;
+            try
+            {
+                applied = StartupRailSeal.TryApplyBeforeSeal(() =>
+                {
+                    Interlocked.Increment(ref _epoch);
+                    _isOpen = true;
+                });
+            }
+            catch (Exception ex)
+            {
+                SafeError("SECURITY: TransactionGate startup open by " + label + " failed; the gate is unchanged.", ex);
+                return false;
+            }
+
+            if (applied)
+            {
+                SafeError("SECURITY: TransactionGate OPEN at startup by " + label + " (no ribbon click).", null);
+            }
+            else
+            {
+                SafeError("SECURITY: TransactionGate startup open REFUSED: the startup apply is sealed; the gate and its epoch are unchanged (requested by " + label + ").", null);
+            }
+
+            return applied;
         }
 
         /// <summary>
@@ -146,6 +194,18 @@ namespace RvtDevHarness.Shim
             try
             {
                 ShimLog.Info(message);
+            }
+            catch
+            {
+                // A gate transition must never fail because logging failed.
+            }
+        }
+
+        private static void SafeError(string message, Exception? ex)
+        {
+            try
+            {
+                ShimLog.Error(message, ex);
             }
             catch
             {

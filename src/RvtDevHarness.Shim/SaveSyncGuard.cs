@@ -13,7 +13,9 @@ namespace RvtDevHarness.Shim
     /// Like <see cref="TransactionGate"/>, the override is human-only: <see cref="Allow"/> and
     /// <see cref="Restore"/> are reachable solely from the ribbon
     /// (<see cref="AllowSaveAndSyncCommand"/>). There is deliberately no protocol op, request field or
-    /// environment switch that lifts it, so an LLM driving the CLI cannot disarm it.
+    /// environment switch that lifts it, so an LLM driving the CLI cannot disarm it. The one exception is
+    /// the START state: the human's hand-edited <c>startup.json</c> can ask for the guard to start lifted,
+    /// applied once in <c>ShimApp.OnStartup</c> through the one-shot <see cref="AllowAtStartup"/>.
     ///
     /// Event handlers run inside Revit's save pipeline: none of them may throw, so every handler body
     /// is fully guarded and a logging failure is swallowed.
@@ -49,6 +51,38 @@ namespace RvtDevHarness.Shim
         {
             SaveSyncGuardState.Set(false);
             SafeLog("SaveSyncGuard DISARMED by the ribbon: Save/SaveAs/SynchronizeWithCentral are now allowed.", null);
+        }
+
+        /// <summary>
+        /// Lifts the guard at Revit start because the human's hand-edited <c>startup.json</c> asked for it
+        /// (<c>saveSyncGuardActive: false</c>). Called ONLY by <c>ShimApp.OnStartup</c>, before the ExternalEvent,
+        /// the core autoload and either transport exist (source-pinned). One-shot: the flag write goes through
+        /// <see cref="SaveSyncGuardState.TryLiftAtStartup"/>, which refuses once <see cref="StartupRailSeal"/> is
+        /// sealed, so this can never become a runtime way to lift the guard. A refusal is logged at ERROR and
+        /// changes nothing. Never throws. internal: hygiene, not a boundary against NonPublic reflection.
+        /// </summary>
+        /// <param name="source">What asked for it (the startup.json path); logged.</param>
+        /// <returns>True when the guard was lifted; false when the call was refused.</returns>
+        internal static bool AllowAtStartup(string source)
+        {
+            var label = string.IsNullOrEmpty(source) ? "(unknown source)" : source;
+            try
+            {
+                if (SaveSyncGuardState.TryLiftAtStartup())
+                {
+                    SafeLog("SECURITY: SaveSyncGuard LIFTED at startup by " + label +
+                            " (no ribbon click): Save/SaveAs/SynchronizeWithCentral are not blocked until a human re-arms it.", null, isError: true);
+                    return true;
+                }
+
+                SafeLog("SECURITY: SaveSyncGuard startup lift REFUSED: the startup apply is sealed; the guard is unchanged (requested by " + label + ").", null, isError: true);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                SafeLog("SECURITY: SaveSyncGuard startup lift by " + label + " failed; the guard is unchanged.", ex);
+                return false;
+            }
         }
 
         /// <summary>
