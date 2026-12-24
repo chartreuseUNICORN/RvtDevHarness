@@ -340,7 +340,7 @@ The human can set the INITIAL state of the two rails and the MCP server per mach
 
 **Agents never create or edit `startup.json`, and never suggest writing it for their own benefit** (for
 example to get past exit 8). If a human wants it, they use the **Startup Settings** form: the button is in the
-slide-out of the RvtDevHarness panel (the arrow at the bottom of the panel). It has a pair of radio buttons per
+slide-out of the RvtDevHarness panel (the arrow at the bottom of the panel). It has one checkbox per
 setting, and OK | Cancel. It applies at the NEXT Revit start only and never changes the live gate, guard or MCP
 server. While the form is open every request that needs Revit is answered `busy` (exit 5) and does not run: tell the human, and
 retry after they close it.

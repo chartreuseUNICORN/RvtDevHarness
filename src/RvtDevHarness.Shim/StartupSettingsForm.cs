@@ -56,7 +56,7 @@ namespace RvtDevHarness.Shim
 
             return From(file.WithRailsAtDefaults(),
                 "startup.json asks for " + StartupApproval.Describe(file) +
-                ", but that was not approved here, so Revit ignores it. Select it above if you want it. OK replaces the file.");
+                ", but that was not approved here, so Revit ignores it. Check it above if you want it. OK replaces the file.");
         }
 
         /// <summary>

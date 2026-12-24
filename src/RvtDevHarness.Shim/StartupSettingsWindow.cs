@@ -6,7 +6,7 @@ using System.Windows.Interop;
 namespace RvtDevHarness.Shim
 {
     /// <summary>
-    /// The "Startup Settings" form: one pair of radio buttons per setting, OK and Cancel. It is a view only: the
+    /// The "Startup Settings" form: one checkbox per setting, OK and Cancel. All unchecked is the defaults. It is a view only: the
     /// values and the save are <see cref="StartupSettingsForm"/>'s. A failed save keeps the form open with the
     /// reason on it, never in a second dialog.
     ///
@@ -16,9 +16,9 @@ namespace RvtDevHarness.Shim
     internal sealed class StartupSettingsWindow : Window
     {
         private readonly string _localAppData;
-        private readonly RadioButton _gateOpen;
-        private readonly RadioButton _savesAllowed;
-        private readonly RadioButton _mcpOn;
+        private readonly CheckBox _gateOpen;
+        private readonly CheckBox _savesAllowed;
+        private readonly CheckBox _mcpOn;
         private readonly TextBlock _message;
 
         internal StartupSettingsWindow(string localAppData, StartupSettingsForm form, IntPtr owner)
@@ -39,11 +39,13 @@ namespace RvtDevHarness.Shim
             }
 
             var body = new StackPanel { Margin = new Thickness(16) };
-            body.Children.Add(Text("These apply the next time Revit starts. This session does not change.", 12));
+            body.Children.Add(Text("When Revit starts:", 12));
 
-            _gateOpen = AddSetting(body, "Transaction gate", "Closed (default)", "Open: agents can change the model without a click", form.TransactionGateOpen);
-            _savesAllowed = AddSetting(body, "Save and sync", "Blocked (default)", "Allowed: agents can save and sync the model", !form.SaveSyncGuardActive);
-            _mcpOn = AddSetting(body, "MCP server", "Off (default)", "Start with Revit", form.McpAutoStart);
+            _gateOpen = AddSetting(body, "Open the transaction gate (agents can change the model)", form.TransactionGateOpen);
+            _savesAllowed = AddSetting(body, "Allow save and sync (agents can save and sync the model)", !form.SaveSyncGuardActive);
+            _mcpOn = AddSetting(body, "Start the MCP server", form.McpAutoStart);
+
+            body.Children.Add(Text("OK applies from the next Revit start. This session does not change.", 12));
 
             _message = Text(string.Empty, 12);
             _message.FontWeight = FontWeights.SemiBold;
@@ -93,16 +95,11 @@ namespace RvtDevHarness.Shim
             _message.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        /// <summary>Adds one titled pair of radio buttons and returns the second, non-default one.</summary>
-        private static RadioButton AddSetting(Panel body, string title, string defaultText, string otherText, bool otherSelected)
+        private static CheckBox AddSetting(Panel body, string text, bool isChecked)
         {
-            var usual = new RadioButton { Content = defaultText, GroupName = title, IsChecked = !otherSelected, Margin = new Thickness(0, 0, 0, 6) };
-            var other = new RadioButton { Content = otherText, GroupName = title, IsChecked = otherSelected };
-            var choices = new StackPanel { Margin = new Thickness(8) };
-            choices.Children.Add(usual);
-            choices.Children.Add(other);
-            body.Children.Add(new GroupBox { Header = title, Content = choices, Margin = new Thickness(0, 0, 0, 12) });
-            return other;
+            var box = new CheckBox { Content = text, IsChecked = isChecked, Margin = new Thickness(0, 0, 0, 12) };
+            body.Children.Add(box);
+            return box;
         }
 
         private static TextBlock Text(string text, double below) =>
