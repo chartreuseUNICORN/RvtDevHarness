@@ -308,8 +308,8 @@ Once the failing step is fixed, run the real change once with `--transaction` (o
 
 | Rail | Default | Who changes it | What you see |
 |---|---|---|---|
-| **Transaction gate** | CLOSED at every Revit start unless the human's `startup.json` opens it | Human: the ribbon **Gate** toggle (RvtDevHarness panel; reads `Gate CLOSED` with an empty circle or `Gate OPEN` with a green one; a click flips it) | `gate-closed` error, exit **8**, for any hot-loaded type not marked `[HarnessQuery]` — from `run`, `reload-run`, `eval`, and the ribbon "Re-run last" alike. `query` is never gated. |
-| **Save/Sync guard** | ON (blocking) unless the human's `startup.json` starts it lifted | Human: ribbon **Save/Sync** toggle (toggles; stays lifted until Revit restarts) | `Document.Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled by the shim and logged (`SaveSyncGuard blocked …` in `rvtharness logs`). Applies to everything in the session while armed. |
+| **Transaction gate** | CLOSED at every Revit start unless the human's approved `startup.json` opens it | Human: the ribbon **Gate** toggle (RvtDevHarness panel; reads `Gate CLOSED` with an empty circle or `Gate OPEN` with a green one; a click flips it) | `gate-closed` error, exit **8**, for any hot-loaded type not marked `[HarnessQuery]` — from `run`, `reload-run`, `eval`, and the ribbon "Re-run last" alike. `query` is never gated. |
+| **Save/Sync guard** | ON (blocking) unless the human's approved `startup.json` starts it lifted | Human: ribbon **Save/Sync** toggle (toggles; stays lifted until Revit restarts) | `Document.Save`, `SaveAs`, `SynchronizeWithCentral` are cancelled by the shim and logged (`SaveSyncGuard blocked …` in `rvtharness logs`). Applies to everything in the session while armed. |
 
 Both states are read-only visible in `rvtharness status` (`Gate: OPEN|CLOSED`, `Save/Sync guard:
 ON|OFF`) and in `GET /ping`. `status` also prints the core line: `Core: loaded  <assembly>  stamp …
@@ -342,6 +342,17 @@ The human can set the INITIAL state of the two rails and the MCP server per mach
 example to get past exit 8). If a human wants it, they edit it themselves through the **Startup Settings**
 ribbon button, which opens the file in Notepad (creating it with the defaults if it is missing). It applies
 at the NEXT Revit start only; neither the button nor an edit changes the live gate, guard or MCP server.
+
+**Approval:** `transactionGateOpen: true` and `saveSyncGuardActive: false` count only after the human approves
+that exact version of the file with the **Approve Startup** ribbon button. After an edit, the first click shows
+the values on the button and a second click approves them. Any later edit needs a new approval. Until then the
+gate starts closed and the guard on, and the log has a SECURITY line. `mcpAutoStart` needs no approval.
+
+- **Agents never write the approval record** (`startup.approved`, same folder). A record that a harness run
+  creates or changes is deleted when the run ends and logged SECURITY. Code that writes it later, or that kills
+  Revit first, is not caught.
+- This is not a boundary against a program running as the same Windows user that sets out to forge the record;
+  it stops an edit to `startup.json` alone from taking effect unnoticed.
 
 - The file is read once, at Revit start. After that, only a ribbon click changes the gate or the guard. No
   protocol op, CLI verb, MCP tool or `install-*` flag reads or writes the file.

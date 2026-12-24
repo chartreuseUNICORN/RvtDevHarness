@@ -37,6 +37,9 @@ namespace RvtDevHarness.Shim
         /// <summary>The "MCP Server" button, or null when the ribbon could not be built.</summary>
         public static PushButton? McpButton { get; set; }
 
+        /// <summary>The "Approve Startup" button, or null when the ribbon could not be built.</summary>
+        public static PushButton? ApproveStartupButton { get; set; }
+
         /// <summary>The "Accept Change" button, or null when the ribbon could not be built.</summary>
         public static PushButton? AcceptButton { get; set; }
 
@@ -62,6 +65,7 @@ namespace RvtDevHarness.Shim
             Guarded("gate button", RefreshGate);
             Guarded("save/sync button", RefreshSaveGuard);
             Guarded("MCP button", RefreshMcp);
+            Guarded("startup approval button", RefreshApproveStartup);
             Guarded("change-preview surfaces", RefreshPreview);
         }
 
@@ -170,6 +174,20 @@ namespace RvtDevHarness.Shim
 
             mcp.ItemText = RibbonIndicator.McpLabel(status, port);
             SetIndicator(mcp, RibbonIndicator.ForMcp(status));
+        }
+
+        /// <summary>Repaints from <see cref="StartupApprovalPrompt"/> only; never re-reads the file, so a refresh cannot change what a click approves.</summary>
+        private static void RefreshApproveStartup()
+        {
+            var approve = ApproveStartupButton;
+            if (approve == null)
+            {
+                return;
+            }
+
+            approve.ItemText = RibbonIndicator.ApproveStartupLabel(StartupApprovalPrompt.Status, StartupApprovalPrompt.ShownValues);
+            StartupApprovalPrompt.MarkPainted();
+            approve.ToolTip = RibbonIndicator.ApproveStartupToolTip(StartupApprovalPrompt.Status, StartupApprovalPrompt.ShownValues);
         }
 
         /// <summary>

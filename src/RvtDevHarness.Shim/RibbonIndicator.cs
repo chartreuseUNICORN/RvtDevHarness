@@ -83,7 +83,40 @@ namespace RvtDevHarness.Shim
         /// <summary>The "Startup Settings" button's tooltip. Says plainly that a click changes nothing in this session.</summary>
         public const string EditStartupSettingsToolTip =
             "Opens %LOCALAPPDATA%\\RvtDevHarness\\startup.json in Notepad (creates it with the defaults if missing). " +
-            "Changes apply at the NEXT Revit start only; this button never changes the current gate, save/sync guard or MCP server.";
+            "Changes apply at the NEXT Revit start only; this button never changes the current gate, save/sync guard or MCP server. " +
+            "Starting with the gate open or Save/Sync allowed also needs a click on Approve Startup after you save the file.";
+
+        /// <summary>
+        /// The "Approve Startup" caption. It carries the values themselves, not only "needed", so the human reads
+        /// what a click approves without hovering.
+        /// </summary>
+        internal static string ApproveStartupLabel(StartupApprovalStatus status, string values)
+        {
+            switch (status)
+            {
+                case StartupApprovalStatus.Needed:
+                    return "APPROVE startup:\n" + values;
+                case StartupApprovalStatus.Approved:
+                    return "Startup approved:\n" + values;
+                default:
+                    return "Approve\nStartup (none)";
+            }
+        }
+
+        /// <summary>The "Approve Startup" tooltip for the same state.</summary>
+        internal static string ApproveStartupToolTip(StartupApprovalStatus status, string values)
+        {
+            switch (status)
+            {
+                case StartupApprovalStatus.Needed:
+                    return "startup.json asks to start Revit with " + values + ", and this version of the file is NOT approved, so Revit starts with the defaults. " +
+                           "Click to approve it for the NEXT Revit start. If the file changed since, the click only shows the new values.";
+                case StartupApprovalStatus.Approved:
+                    return "This version of startup.json (" + values + ") is approved and applies at each Revit start. Any edit to the file needs a new approval.";
+                default:
+                    return "Nothing to approve. After you save a startup.json that opens the gate or allows Save/Sync, click once to show its values and again to approve them.";
+            }
+        }
 
         /// <summary>
         /// The tooltip for a state-bearing button: <paramref name="baseText"/>, plus

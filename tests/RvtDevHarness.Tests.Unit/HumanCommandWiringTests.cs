@@ -165,6 +165,21 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(refusalReturn.Index, Is.LessThan(refresh.Index));
         }
 
+        // ---- Approve Startup ----
+
+        [Test]
+        public void ApproveStartup_GuardIsTheFirstThingInTheMethod_AndGatesTheClick()
+        {
+            var code = Code("ApproveStartupSettingsCommand.cs");
+            var sequence = ExecuteEntry + @"try\s*\{\s*"
+                + GuardBlock("ApproveStartupSettings", @"commandData\s*!=\s*null", EmptyMessageRefusal)
+                + @"\s*StartupApprovalPrompt\.Click\(";
+
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1));
+            Assert.That(Regex.Matches(code, @"TransactionGate|SaveSyncGuard|StartupRailSeal|McpServer|TaskDialog|MessageBox").Count, Is.EqualTo(0),
+                "it never touches the live session and shows no dialog");
+        }
+
         // ---- Accept (ribbon button and options bar share PreviewDecisions.Accept) ----
 
         [Test]
@@ -259,7 +274,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void TryAllow_IsCalledExactlyThreeTimes_InExactlyTheThreeGuardedFiles()
+        public void TryAllow_IsCalledExactlyOnce_InExactlyTheFourGuardedFiles()
         {
             var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
             foreach (var file in ShimCode.AllShimFiles())
@@ -279,6 +294,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(callers, Is.EqualTo(new SortedDictionary<string, int>(StringComparer.Ordinal)
             {
                 ["AllowSaveAndSyncCommand.cs"] = 1,
+                ["ApproveStartupSettingsCommand.cs"] = 1,
                 ["OpenTransactionGateCommand.cs"] = 1,
                 ["PreviewDecisions.cs"] = 1,
             }));
@@ -299,6 +315,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(named, Is.EqualTo(new[]
             {
                 "AllowSaveAndSyncCommand.cs",
+                "ApproveStartupSettingsCommand.cs",
                 "CommandInvoker.cs",
                 "HarnessEventHandler.cs",
                 "OpenTransactionGateCommand.cs",
@@ -368,7 +385,7 @@ namespace RvtDevHarness.Tests.Unit
         // Every IExternalCommand the shim ships. A new one must be added here (and so pass the pin below).
         private static readonly string[] ShimCommandFiles =
         {
-            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "EditStartupSettingsCommand.cs",
+            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "ApproveStartupSettingsCommand.cs", "EditStartupSettingsCommand.cs",
             "NextOptionCommand.cs", "OpenTransactionGateCommand.cs", "PrevOptionCommand.cs",
             "ReRunLastCommand.cs", "RejectChangeCommand.cs", "ToggleMcpServerCommand.cs",
         };
@@ -578,6 +595,10 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase(@"\bSaveSyncGuard\s*\.\s*AllowAtStartup\b", "ShimApp.cs=1")]
         [TestCase(@"\bSaveSyncGuardState\s*\.\s*TryLiftAtStartup\b", "SaveSyncGuard.cs=1")]
         [TestCase(@"\bStartupRailSeal\s*\.\s*Seal\b", "ShimApp.cs=1")]
+        // The approval record: one writer, reached by one ribbon command.
+        [TestCase(@"\bStartupApproval\s*\.\s*Store\b", "StartupApprovalPrompt.cs=1")]
+        [TestCase(@"\bStartupApprovalPrompt\s*\.\s*MarkPainted\b", "RibbonState.cs=1")]
+        [TestCase(@"\bStartupApprovalPrompt\s*\.\s*Click\b", "ApproveStartupSettingsCommand.cs=1")]
         [TestCase(@"\bStartupRailSeal\s*\.\s*TryApplyBeforeSeal\b", "SaveSyncGuardState.cs=1;TransactionGate.cs=1")]
         public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
         {

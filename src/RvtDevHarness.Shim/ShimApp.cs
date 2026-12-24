@@ -99,7 +99,14 @@ namespace RvtDevHarness.Shim
             var startupConfig = HarnessStartupConfig.Defaults(string.Empty);
             try
             {
-                startupConfig = HarnessStartupConfig.Load(SafeLocalAppData(), SafeStartupConfigLog);
+                // The gate and guard values count only when the human approved this exact file (StartupApproval);
+                // the ribbon still shows what the file asks for, so an unapproved one is visible.
+                var startupRoot = SafeLocalAppData();
+                var requestedStartup = HarnessStartupConfig.Load(startupRoot, SafeStartupConfigLog);
+                startupConfig = StartupApproval.Apply(requestedStartup, startupRoot, SafeStartupConfigLog);
+                StartupApprovalPrompt.Show(requestedStartup, startupRoot);
+                StartupApprovalRail.Changed = OnStartupApprovalRemoved;
+
                 foreach (var line in startupConfig.DescribeNonDefault())
                 {
                     SafeStartupConfigLog(line, null);
@@ -143,7 +150,7 @@ namespace RvtDevHarness.Shim
 
                 ShimLog.Info(
                     $"Harness gates at startup: transactionGateOpen={TransactionGate.IsOpen}, saveSyncGuardActive={SaveSyncGuard.Active}, " +
-                    $"mcpAutoStart={startupConfig.McpAutoStart}, source={startupConfig.Source}. " +
+                    $"mcpAutoStart={startupConfig.McpAutoStart}, source={startupConfig.Source}, startupApproval={StartupApprovalPrompt.Status}. " +
                     "From here on both are human-only: use the RvtDevHarness ribbon to change them.");
 
                 // Startup order matters: the ONE handler + ExternalEvent, then the SECOND, kernel-private
@@ -554,6 +561,9 @@ namespace RvtDevHarness.Shim
                 ShimLog.Error("Failed to stop the harness core.", ex);
             }
 
+            // After the transports and the core have stopped, so no new run can write the startup.json approval.
+            StartupApprovalRail.OnShutdown(SafeStartupConfigLog);
+
             // The MCP server is a child process, so it would outlive Revit if nobody killed it - and its
             // published port would then point at a server with no session behind it. Stopped here (after
             // the core, before the stamp is deleted) in its own try/catch.
@@ -875,6 +885,13 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>A run touched the approval record and the rail removed it: the button must stop reading "approved".</summary>
+        private static void OnStartupApprovalRemoved()
+        {
+            StartupApprovalPrompt.MarkNotApproved();
+            RibbonState.Refresh();
+        }
+
         /// <summary>
         /// The sink for <see cref="HarnessStartupConfig.Load"/> and its <see cref="HarnessStartupConfig.DescribeNonDefault"/>
         /// lines. Everything that reaches it is ERROR, WARN or SECURITY, and this logger has no WARN level (ShimLog's
@@ -1059,6 +1076,11 @@ namespace RvtDevHarness.Shim
                     }
                 }
 
+                RibbonState.ApproveStartupButton = AddButton(
+                    panel, shimPath, "RvtDevHarnessApproveStartup",
+                    RibbonIndicator.ApproveStartupLabel(StartupApprovalStatus.NothingToApprove, string.Empty),
+                    "RvtDevHarness.Shim.ApproveStartupSettingsCommand");
+
                 // The change-preview controls (design §7/§8). Like the gate buttons these are a security
                 // control, not decoration: Accept is the only thing in the process that can issue a replay
                 // permit, and it is reachable by a human click and nothing else.
@@ -1080,7 +1102,7 @@ namespace RvtDevHarness.Shim
 
                 RibbonState.Refresh();
                 ShimLog.Info(
-                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Save/Sync (toggle), MCP Server, Startup Settings, " +
+                    "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Save/Sync (toggle), MCP Server, Startup Settings, Approve Startup, " +
                     "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK, " +
                     "hidden by default: they show only while a change is pending and the preview options bar is not showing it.");
             }

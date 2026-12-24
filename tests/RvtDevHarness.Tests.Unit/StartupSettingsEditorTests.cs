@@ -404,7 +404,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RibbonIndicator.EditStartupSettingsLabel, Is.EqualTo("Startup\nSettings"));
             Assert.That(RibbonIndicator.EditStartupSettingsToolTip, Is.EqualTo(
                 "Opens %LOCALAPPDATA%\\RvtDevHarness\\startup.json in Notepad (creates it with the defaults if missing). " +
-                "Changes apply at the NEXT Revit start only; this button never changes the current gate, save/sync guard or MCP server."));
+                "Changes apply at the NEXT Revit start only; this button never changes the current gate, save/sync guard or MCP server. " +
+                "Starting with the gate open or Save/Sync allowed also needs a click on Approve Startup after you save the file."));
         }
 
         private static string TryBuildRibbonBody()
@@ -495,6 +496,8 @@ namespace RvtDevHarness.Tests.Unit
                 ["EditStartupSettingsCommand.cs"] = "open=1;create=0;load=0",
                 ["HarnessStartupConfig.cs"] = "open=0;create=1;load=0", // the declaration
                 ["ShimApp.cs"] = "open=0;create=0;load=1",              // the ONE startup apply
+                ["StartupApproval.cs"] = "open=0;create=0;load=1",       // the shutdown stale-approval check
+                ["StartupApprovalPrompt.cs"] = "open=0;create=0;load=1", // an Approve click re-reads what it approves
                 ["StartupSettingsEditor.cs"] = "open=0;create=1;load=0",
             }));
         }

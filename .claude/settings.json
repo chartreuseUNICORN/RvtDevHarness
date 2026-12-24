@@ -1,7 +1,8 @@
 {
   "permissions": {
     "deny": [
-      "Edit(//c/Users/*/AppData/Local/RvtDevHarness/startup.json)"
+      "Edit(//c/Users/*/AppData/Local/RvtDevHarness/startup.json)",
+      "Edit(//c/Users/*/AppData/Local/RvtDevHarness/startup.approved)"
     ]
   },
   "hooks": {

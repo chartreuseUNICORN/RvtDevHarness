@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using RvtDevHarness.Protocol;
 
@@ -23,6 +24,9 @@ namespace RvtDevHarness.Shim
     /// is not a boundary against a process that can already write files as the Windows user (that process could
     /// equally edit <c>mcp.json</c>), which is why every non-default value is logged (see
     /// <see cref="DescribeNonDefault"/>) and shown on the ribbon.
+    ///
+    /// The two rail values also need the human's approval of the exact file (<see cref="StartupApproval"/>);
+    /// <see cref="Load"/> only reports what the file asks for.
     ///
     /// This type only DECIDES. Applying the decision is <c>ShimApp.OnStartup</c>'s job, through the one-shot,
     /// sealed <c>TransactionGate.OpenAtStartup</c> / <c>SaveSyncGuard.AllowAtStartup</c>.
@@ -63,13 +67,14 @@ namespace RvtDevHarness.Shim
 
         private const string DefaultsTail = "the WHOLE file is ignored; using defaults (gate closed, save/sync guard on, MCP off).";
 
-        private HarnessStartupConfig(string configPath, bool appliedFromFile, bool transactionGateOpen, bool saveSyncGuardActive, bool mcpAutoStart)
+        private HarnessStartupConfig(string configPath, bool appliedFromFile, bool transactionGateOpen, bool saveSyncGuardActive, bool mcpAutoStart, string contentSha256 = "")
         {
             ConfigPath = configPath ?? string.Empty;
             AppliedFromFile = appliedFromFile;
             TransactionGateOpen = transactionGateOpen;
             SaveSyncGuardActive = saveSyncGuardActive;
             McpAutoStart = mcpAutoStart;
+            ContentSha256 = contentSha256;
         }
 
         /// <summary>Whether the gate starts open. False unless an accepted file said <c>true</c>.</summary>
@@ -86,6 +91,16 @@ namespace RvtDevHarness.Shim
 
         /// <summary>True only when the file existed, was read, and was accepted (even if every value in it is a default).</summary>
         internal bool AppliedFromFile { get; }
+
+        /// <summary>Lower-case hex SHA-256 of the exact bytes that were parsed; empty when no file was accepted.</summary>
+        internal string ContentSha256 { get; }
+
+        /// <summary>True when a rail would start more permissive than its default, which needs <see cref="StartupApproval"/>.</summary>
+        internal bool RequiresApproval => TransactionGateOpen || !SaveSyncGuardActive;
+
+        /// <summary>This configuration with the gate closed and the guard armed; everything else is kept.</summary>
+        internal HarnessStartupConfig WithRailsAtDefaults() =>
+            new HarnessStartupConfig(ConfigPath, AppliedFromFile, transactionGateOpen: false, saveSyncGuardActive: true, McpAutoStart, ContentSha256);
 
         /// <summary>True when all three values are the defaults.</summary>
         internal bool IsDefault => !TransactionGateOpen && SaveSyncGuardActive && !McpAutoStart;
@@ -274,9 +289,10 @@ namespace RvtDevHarness.Shim
             }
 
             string? text;
+            string contentSha256;
             try
             {
-                text = ReadBounded(configPath);
+                text = ReadBounded(configPath, out contentSha256);
             }
             catch (Exception ex)
             {
@@ -359,16 +375,18 @@ namespace RvtDevHarness.Shim
                              " more unknown keys in '" + configPath + "' ignored.");
             }
 
-            return new HarnessStartupConfig(configPath, true, gateOpen, guardActive, mcpAutoStart);
+            return new HarnessStartupConfig(configPath, true, gateOpen, guardActive, mcpAutoStart, contentSha256);
         }
 
         /// <summary>
         /// Reads at most <see cref="MaxFileBytes"/> bytes from one open handle (so a file that grows between a size
         /// check and the read cannot get past the limit) and decodes them as UTF-8, dropping a byte-order mark.
-        /// Returns null when the file is larger than the limit. Throws on an I/O failure (the caller logs it).
+        /// <paramref name="contentSha256"/> is the hash of those same bytes, so an approval can never be compared with
+        /// a different read of the file. Returns null when the file is larger than the limit. Throws on an I/O failure (the caller logs it).
         /// </summary>
-        private static string? ReadBounded(string path)
+        private static string? ReadBounded(string path, out string contentSha256)
         {
+            contentSha256 = string.Empty;
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 if (stream.CanSeek && stream.Length > MaxFileBytes)
@@ -387,6 +405,11 @@ namespace RvtDevHarness.Shim
                 if (total > MaxFileBytes)
                 {
                     return null;
+                }
+
+                using (var sha = SHA256.Create())
+                {
+                    contentSha256 = BitConverter.ToString(sha.ComputeHash(buffer, 0, total)).Replace("-", string.Empty).ToLowerInvariant();
                 }
 
                 using (var reader = new StreamReader(new MemoryStream(buffer, 0, total, writable: false), new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true))

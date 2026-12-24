@@ -39,6 +39,7 @@ namespace RvtDevHarness.Tests.Unit
 
             var attach = IndexOfOnce(body, @"SaveSyncGuard\.Attach\(application\)");
             var load = IndexOfOnce(body, @"HarnessStartupConfig\.Load\(");
+            var approve = IndexOfOnce(body, @"startupConfig\s*=\s*StartupApproval\.Apply\(requestedStartup,");
             var open = IndexOfOnce(body, @"TransactionGate\.OpenAtStartup\(");
             var lift = IndexOfOnce(body, @"SaveSyncGuard\.AllowAtStartup\(");
             var seal = IndexOfOnce(body, @"StartupRailSeal\.Seal\(\)");
@@ -49,7 +50,9 @@ namespace RvtDevHarness.Tests.Unit
             var ribbon = IndexOfOnce(body, @"TryBuildRibbon\(");
 
             Assert.That(attach, Is.LessThan(load), "the guard is attached before startup.json is read");
-            Assert.That(load, Is.LessThan(open));
+            Assert.That(load, Is.LessThan(approve));
+            Assert.That(approve, Is.LessThan(open), "only the approved configuration reaches the openers");
+            Assert.That(Regex.Matches(body, @"\bstartupConfig\s*=").Count, Is.EqualTo(2), "the defaults, then Apply's result; never the raw file");
             Assert.That(open, Is.LessThan(lift));
             Assert.That(lift, Is.LessThan(seal), "both openers run before the seal");
             Assert.That(seal, Is.LessThan(externalEvent), "sealed before the ExternalEvent exists");
@@ -110,7 +113,7 @@ namespace RvtDevHarness.Tests.Unit
         {
             var coreDir = Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Core");
             var protocolDir = Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Protocol");
-            var names = new[] { "OpenAtStartup", "AllowAtStartup", "TryLiftAtStartup", "StartupRailSeal", "HarnessStartupConfig" };
+            var names = new[] { "OpenAtStartup", "AllowAtStartup", "TryLiftAtStartup", "StartupRailSeal", "HarnessStartupConfig", "StartupApprovalPrompt", "StartupApproval." };
 
             var files = Directory.GetFiles(coreDir, "*.cs", SearchOption.AllDirectories)
                 .Concat(Directory.GetFiles(protocolDir, "*.cs", SearchOption.AllDirectories))
@@ -127,6 +130,24 @@ namespace RvtDevHarness.Tests.Unit
                     Assert.That(file.Item2, Does.Not.Contain(name), file.Item1 + " must not name " + name);
                 }
             }
+        }
+
+        // Every place that runs hot-loaded or Python code on its own: the work item (run, query, eval, preview,
+        // Python, reload-core), the ribbon Re-run and the Accept replay. Captured before the impl is loaded,
+        // checked in the finally, after the unload.
+        [TestCase("HarnessEventHandler.cs", @"item\.Work\(app\)", @"outerChanged\s*=\s*RailSnapshot\.RestoreIfChanged\(")]
+        [TestCase("ReRunLastCommand.cs", @"ImplLoader\.Load\(", @"RailSnapshot\.DisposeBracketed\(")]
+        [TestCase("PreviewDecisions.cs", @"return\s+Replay\(uiApp,", @"return\s+Replay\(uiApp,")]
+        public void EveryRunPath_IsBracketedByTheApprovalRail(string file, string runs, string lastRailStep)
+        {
+            var code = ShimCode.Read(file);
+            var capture = IndexOfOnce(code, @"var\s+approval\s*=\s*StartupApprovalRail\.Capture\(\);");
+            var restore = Regex.Match(code, @"finally\s*\{(?:(?!\bfinally\b).)*?StartupApprovalRail\.RemoveIfChanged\(approval,", RegexOptions.Singleline);
+
+            Assert.That(restore.Success, Is.True, "restored in a finally");
+            Assert.That(Regex.Matches(code, @"StartupApprovalRail\.").Count, Is.EqualTo(2));
+            Assert.That(capture, Is.LessThan(IndexOfOnce(code, runs)));
+            Assert.That(restore.Index + restore.Length, Is.GreaterThan(IndexOfOnce(code, lastRailStep)));
         }
 
         [Test]

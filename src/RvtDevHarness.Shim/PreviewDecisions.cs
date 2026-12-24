@@ -82,7 +82,16 @@ namespace RvtDevHarness.Shim
                     return Result.Cancelled;
                 }
 
-                return Replay(uiApp, option, ref message);
+                var approval = StartupApprovalRail.Capture();
+                try
+                {
+                    return Replay(uiApp, option, ref message);
+                }
+                finally
+                {
+                    // Around the whole replay, so it also covers the impl's unload.
+                    StartupApprovalRail.RemoveIfChanged(approval, option.ClassName);
+                }
             }
             catch (Exception ex)
             {

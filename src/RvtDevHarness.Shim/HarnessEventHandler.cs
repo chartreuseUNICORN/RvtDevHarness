@@ -130,6 +130,7 @@ namespace RvtDevHarness.Shim
                 // reports a tamper made outside the inner bracket. The outer also guarantees the caller gets
                 // an error response whenever any bracket inside this item reported a tamper, whatever the
                 // loaded core returned.
+                var approval = StartupApprovalRail.Capture();
                 var rails = RailSnapshot.Capture();
                 var tamperBefore = RailSnapshot.TamperCount;
                 PipeResponse response;
@@ -148,6 +149,7 @@ namespace RvtDevHarness.Shim
                 finally
                 {
                     outerChanged = RailSnapshot.RestoreIfChanged(rails, item.OpLabel);
+                    StartupApprovalRail.RemoveIfChanged(approval, item.OpLabel);
                 }
 
                 // A tamper reported by ANY bracket inside this item (CommandInvoker, core Start/Stop) or by this
