@@ -54,8 +54,8 @@ namespace RvtDevHarness.Cli.Snippets
             }
 
             var valueOptions = kind == SnippetKind.Preview
-                ? new[] { "--file", "--using", "--transaction", "--label", "--pid", "--revit-version", "--timeout", "--port" }
-                : new[] { "--file", "--using", "--transaction", "--pid", "--revit-version", "--timeout", "--port" };
+                ? new[] { "--file", "--using", "--transaction", "--label", "--session", "--pid", "--revit-version", "--timeout", "--port" }
+                : new[] { "--file", "--using", "--transaction", "--session", "--pid", "--revit-version", "--timeout", "--port" };
             var flagOptions = kind == SnippetKind.Preview ? new[] { "--json", "--append" } : new[] { "--json" };
 
             if (!ArgParsing.TryParse(rest, valueOptions, flagOptions, out var values, out var flags, out var parseError))
@@ -538,7 +538,7 @@ namespace RvtDevHarness.Cli.Snippets
             var transaction = verb == "eval" ? " [--transaction \"name\"]" : string.Empty;
             env.Error.WriteLine(
                 $"Usage: rvtharness {verb} \"<snippet>\" | --file <path> [--using NS,...]{transaction} " +
-                "[--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
+                "[--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
         }
 
         /// <summary>Both forms of the preview verb; shared with PreviewCommand's --clear and --help paths.</summary>
@@ -546,10 +546,10 @@ namespace RvtDevHarness.Cli.Snippets
         {
             writer.WriteLine(
                 "Usage: rvtharness preview \"<snippet>\" | --file <path> --transaction \"name\" " +
-                "[--using NS,...] [--label L] [--append] [--pid N] [--revit-version V] [--timeout S] " +
+                "[--using NS,...] [--label L] [--append] [--session ID] [--pid N] [--revit-version V] [--timeout S] " +
                 "[--port N] [--json]");
             writer.WriteLine(
-                "       rvtharness preview --clear [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
+                "       rvtharness preview --clear [--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
             writer.WriteLine();
             writer.WriteLine(
                 "Dry-runs the snippet inside a harness-owned transaction group that is ALWAYS rolled back, draws");
