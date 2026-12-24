@@ -24,6 +24,7 @@
     <ProjectReference Include="..\..\src\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\RvtDevHarness.Graph\RvtDevHarness.Graph.csproj" />
     <!-- Copies HotTarget.dll into the test bin as a hot-load target for LoaderAlcTests. The tests never
          name its types (reflection only), so this reference never loads it into the default context. -->
     <ProjectReference Include="..\RvtDevHarness.Tests.HotLoadTarget\RvtDevHarness.Tests.HotLoadTarget.csproj" />
@@ -116,6 +117,35 @@
          ChangeSetCapture feeds it plain strings, longs and doubles, so the rules are dogfooded here. -->
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewGeometryPolicy.cs">
       <Link>Linked\PreviewGeometryPolicy.cs</Link>
+    </Compile>
+    <!-- WP-KG.5a: the Revit-free pieces of the graph extraction (pending-change journal, batch/delta file
+         writer). GraphBatchFormat itself comes from the RvtDevHarness.Graph ProjectReference above, so it
+         is deliberately NOT linked a second time here. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\DeltaJournal.cs">
+      <Link>Linked\DeltaJournal.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\BatchWriter.cs">
+      <Link>Linked\BatchWriter.cs</Link>
+    </Compile>
+    <!-- WP-KG.5b: the Revit-free source contract (IGraphSource, ExtractionCursor) and the delta pump. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphSource.cs">
+      <Link>Linked\GraphSource.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\DeltaPump.cs">
+      <Link>Linked\DeltaPump.cs</Link>
+    </Compile>
+    <!-- WP-KG.5c: the build loop and the core.graph.* ops (Revit-free; the dispatcher is a seam). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphOps.cs">
+      <Link>Linked\GraphOps.cs</Link>
+    </Compile>
+    <!-- WP-KG.6a: the Revit-free rules behind GraphExtractor (document keys, units, 4x4 and box math). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphExtractionMath.cs">
+      <Link>Linked\GraphExtractionMath.cs</Link>
+    </Compile>
+    <!-- WP-KG.6b: the Revit-free change relay and the composite/switchable app-event sinks (the Revit adapter of
+         the change sink is deliberately NOT linked). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Graph\GraphChangeRelay.cs">
+      <Link>Linked\GraphChangeRelay.cs</Link>
     </Compile>
     <!-- Same link-compile pattern: ShimLog touches no Revit types (hand-rolled, no Serilog), so its
          CLEF-line builder is dogfooded Revit-free from net8. -->

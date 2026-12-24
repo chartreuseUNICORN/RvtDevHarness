@@ -491,3 +491,42 @@ Unit suite (`scripts\run-unit-tests.ps1`): `Passed!  - Failed:     0, Passed:  2
 Shim bin allow-list for WP-MV.2 (zero-dependency rule; names only, pdb/deps/addin included):
 - `src\RvtDevHarness.Shim\bin\Debug R24\net48\`: `RvtDevHarness.Protocol.dll`, `RvtDevHarness.Protocol.pdb`, `RvtDevHarness.Shim.addin`, `RvtDevHarness.Shim.dll`, `RvtDevHarness.Shim.pdb`
 - `src\RvtDevHarness.Shim\bin\Debug R25\net8.0-windows\`: `RvtDevHarness.Protocol.dll`, `RvtDevHarness.Protocol.pdb`, `RvtDevHarness.Shim.addin`, `RvtDevHarness.Shim.deps.json`, `RvtDevHarness.Shim.dll`, `RvtDevHarness.Shim.pdb`
+
+---
+
+### Phase KG — model knowledge graph stage 2 (branch feat/model-graph)
+
+Status (2026-12-17): plan approved; standing OK to commit each KG WP locally after its audit PASS (worklog in a separate commit); push and PR wait for the user.
+
+Plan: `C:\Users\mattycakes\.claude\plans\iterative-dreaming-stardust-of-63629980-cfa1-49ea-b833-86d368ec0615.md`. Design doc: `docs\model-graph-design.md`. Fact sheets: `.claude\worklog\research\RS-24-graphql-graph-bakeoff\` (prototype), `.claude\worklog\research\RS-25-revit-api-model-graph-extraction.md`.
+
+Supersedes Phase 6 'Liminal KG' items 6.2 and 6.3 in §4 (graph extraction in Core and core.graph.* ops); the rest of Phase 6 is unchanged.
+
+**Work packages.**
+| WP | Role | Scope / files | Proof (agent-runnable) | After |
+|---|---|---|---|---|
+| KG.0 | mech-executor | Rename branch to `feat/model-graph`; baseline the DoD commands (records whether issue #11, the NUnit 4.6.1 compile break, bites); new `docs\model-graph-design.md` (this Architecture section plus a live-verification log skeleton); selection doc status → "Approved 2026-12-17"; `execution-strategy.md` "Phase KG" section | Baseline output recorded verbatim; files exist | — |
+| KG.1 | software-engineer | `Core\Graph\GraphBatchFormat.cs` (kinds, edge kinds, file names, NDJSON line encode/decode, manifest model, delta record); link it into Tests.Unit; `GraphBatchFormatTests.cs` (round-trip, escaping, unknown kind refused) | matrix green (Core compiles R23–R27); tests red-first then green | KG.0 |
+| KG.2a | executor | New `src\RvtDevHarness.Graph` csproj (net8; links GraphBatchFormat); `GraphStore.cs`, `AsyncReadWriteLease.cs`, `SpatialGrid.cs`; sln entry; Tests.Unit ProjectReference; tests (load, adjacency both ways, BFS depth, grid on a real-extent box, lease writer-preference, cancellation) | Mcp build, unit green | KG.1 |
+| KG.5 | software-engineer (beside KG.2a) | Core Revit-free: `Graph\DeltaJournal.cs` (pending set, ElementId→UniqueId map, coalescing), `Graph\BatchWriter.cs` (atomic temp+rename, manifest last, fixed root under `%LOCALAPPDATA%`), `Graph\ExtractionCursor.cs` (chunk state machine), `Graph\GraphOps.cs` (`core.graph.build`/`status`/`cancel`) registered in `CoreRouter.cs:45-48`; link-compiled tests | matrix + unit green | KG.1 |
+| KG.2b | software-engineer | `GraphHost`-side loader in the Graph lib: generation and delta catch-up, binary snapshot write/load, `GraphLoader.cs`, `GraphSnapshot.cs`; tests on fixture dirs (out-of-order delta refused, torn manifest ignored) | unit green | KG.2a |
+| KG.3 | executor | Graph lib: `Schema\*.cs` (types, AEC pagination, filters, `connectedElements`, `overlaps`, `summary`), `GraphQueryService.cs` (ExecuteAsync, SDL slicing, 16 KB refusal, lease middleware), cost calibration from the real ops; tests: RS-24 G11 probes (mutation refused, depth 15 refused, cost refused, `limit` 100000 refused, timeout honoured by a token-checking resolver), pagination round-trip | unit green; recorded G11 text | KG.2b |
+| KG.6 | executor + revit-api skill (beside KG.3) | Core Revit side: `Graph\GraphExtractor.cs` (walks per RS-25, `#if R23` for `CreationGUID`/ElementId), `Graph\GraphAppEventSink.cs` (DocumentChanged → journal; OnIdle → delta), wiring in `HarnessCore.cs:44,68` (compose with the existing sink, don't replace it) | matrix green R23–R27; no Revit run possible → live rows in KG.8 | KG.5 |
+| KG.4 `[sec]` | software-engineer → blocking auditor | Mcp: `GraphTools.cs`, `GraphHost.cs` (singleton, pid→dir), `HarnessResources.cs` (summary), `ServeHost.cs` (register, `POST /graph` behind bearer, body cap), `StaticCatalog.cs`; tests: StaticCatalog lists the new tools, `/graph` 401 without bearer / 403 with Origin / 413 over cap, 16 KB refusal | Mcp build, unit green, audit PASS | KG.3 |
+| KG.7 | software-engineer | CLI `Commands\GraphCommand.cs` (4 verbs), `Program.cs` registration; tests with fake transports (MCP off → exit 2 with hint; token header present) | unit green | KG.4, KG.5 |
+| KG.8 | mech-executor | `.claude\skills\rvtharness\SKILL.md` (graph section; frontmatter checked via `rvtharness skill`), `CONNECTIONS.md`, `README.md`, new `.claude\worklog\kg-session.md` live checklist, design-doc live-verification table | `rvtharness skill` parses; checklist covers every live row below | KG.7, KG.6 |
+| KG.9 | verifier (opus) | Fresh-context pass across the branch against this plan | CONFIRMED or a findings list fed back | all |
+
+#### Baseline (2026-12-17)
+
+Branch `feat/model-graph` at `890e00a` (renamed from `research/model-knowledge-graph`). All builds with `-p:SkipAddinDeploy=true` where the script applies it.
+
+| Build | Result |
+|---|---|
+| `scripts\build-matrix.ps1` (Shim/Core/Sample x R23-R27) | All 15 rows OK. `build-matrix: 15 built, 0 skipped, 0 failed`. Exit code 0 |
+| Mcp `dotnet build -c Debug` | Build succeeded. 0 Warning(s) 0 Error(s). Exit code 0 |
+| Tests.Revit `dotnet build -c "Debug R24"` | Build succeeded. 0 Warning(s) 0 Error(s). Exit code 0 |
+
+Unit suite (`scripts\run-unit-tests.ps1`, exit code 0): `Passed!  - Failed:     0, Passed:  2844, Skipped:     1, Total:  2845, Duration: 1 m 8 s - RvtDevHarness.Tests.Unit.dll (net8.0)`
+
+Issue #11 (NUnit 4.6.1 CS0121 ambiguous Assert overloads) did NOT reproduce: `tests\RvtDevHarness.Tests.Unit` pins NUnit 4.6.1 and compiled and ran clean.

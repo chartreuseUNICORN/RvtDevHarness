@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>$(NoWarn);IL2026;IL3050</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- data, databases, downloads, the JDK and Neo4j live beside the project in the work folder -->
+    <Compile Remove="data/**;db/**;dl/**;jdk/**;neo4j/**;packages/**;tools/**;scratch/**" />
+    <None Remove="data/**;db/**;dl/**;jdk/**;neo4j/**;packages/**;tools/**;scratch/**" />
+    <None Include="ops/*.graphql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- LadybugDB's native engine needs OpenSSL 3 (libssl-3-x64.dll, libcrypto-3-x64.dll); the NuGet packages do not
+       bundle it (RS-21). Default source is the copy shipped by Git for Windows; override with -p:OpenSslDir=<folder>. -->
+  <PropertyGroup>
+    <OpenSslDir Condition="'$(OpenSslDir)' == ''">$(ProgramFiles)\Git\ucrt64\bin</OpenSslDir>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(OpenSslDir)\libssl-3-x64.dll')">
+    <None Include="$(OpenSslDir)\libssl-3-x64.dll;$(OpenSslDir)\libcrypto-3-x64.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="HotChocolate" Version="16.8.0" />
+    <PackageReference Include="LadybugDB" Version="0.22.3" />
+    <PackageReference Include="LadybugDB.Native.win-x64" Version="0.22.3" />
+    <PackageReference Include="Neo4j.Driver" Version="6.5.1" />
+  </ItemGroup>
+
+</Project>

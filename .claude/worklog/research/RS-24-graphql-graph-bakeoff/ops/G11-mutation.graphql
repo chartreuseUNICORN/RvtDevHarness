@@ -1,0 +1,2 @@
+# G11 probe: a mutation document against a schema with no Mutation type
+mutation M { element(document: "H", uid: "x") { uid } }

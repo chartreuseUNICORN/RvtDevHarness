@@ -24,6 +24,14 @@ namespace RvtDevHarness.Tests.Unit
             TimeoutMs = 5000,
         }.Encode();
 
+        // A GraphOps for routing tests that never build: the writer factory throws if anything starts one.
+        private static RvtDevHarness.Core.Graph.GraphOps IdleGraph(FakeHarnessKernel kernel) =>
+            new RvtDevHarness.Core.Graph.GraphOps(
+                new RvtDevHarness.Core.Graph.KernelGraphDispatcher(kernel),
+                () => throw new InvalidOperationException("the writer factory must not run here"),
+                new RvtDevHarness.Core.Graph.DeltaJournal(),
+                RvtDevHarness.Core.Graph.GraphBuildOptions.Default);
+
         private static HarnessCore StartedCore(FakeHarnessKernel kernel)
         {
             var core = new HarnessCore();
@@ -239,13 +247,15 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void CoreOpNames_AreExactlyStatusAndTheDocOps_AndSatisfyTheNameRule()
+        public void CoreOpNames_AreExactlyStatusTheDocOpsAndTheGraphOps_AndSatisfyTheNameRule()
         {
-            var router = new CoreRouter(new FakeHarnessKernel(), new CoreStatus());
+            var kernel = new FakeHarnessKernel();
+            var router = new CoreRouter(kernel, new CoreStatus(), IdleGraph(kernel));
 
             Assert.That(router.CoreOpNames, Is.EquivalentTo(new[]
             {
                 "status", "doc.list", "doc.recent", "doc.open", "doc.switch", "doc.close",
+                "graph.build", "graph.status", "graph.cancel",
             }));
 
             foreach (var name in router.CoreOpNames)
@@ -307,7 +317,7 @@ namespace RvtDevHarness.Tests.Unit
             // Audit M5: a fake reader, so this routing test never reads the real user's Revit.ini.
             var kernel = new FakeHarnessKernel();
             var readerCalls = 0;
-            var router = new CoreRouter(kernel, new CoreStatus(), version =>
+            var router = new CoreRouter(kernel, new CoreStatus(), IdleGraph(kernel), version =>
             {
                 readerCalls++;
                 return new RvtDevHarness.Core.Docs.RecentFileSnapshot { RevitVersion = version };

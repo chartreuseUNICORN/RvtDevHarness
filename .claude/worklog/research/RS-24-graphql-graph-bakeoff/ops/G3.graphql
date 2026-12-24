@@ -1,0 +1,8 @@
+# G3 point lookup: one element by (document, uid) with every scalar property
+query G3($doc: String!, $uid: String!) {
+  element(document: $doc, uid: $uid) {
+    uid document name category
+    boundingBox { minX minY minZ maxX maxY maxZ }
+    p1 p2 p3 p4 p5 p6
+  }
+}

@@ -1,0 +1,4 @@
+# G6 aggregate: elements per (room, category) on one level
+query G6($levelDoc: String!, $levelUid: String!) {
+  roomCategoryCounts(levelDocument: $levelDoc, levelUid: $levelUid) { room { uid name } category count }
+}

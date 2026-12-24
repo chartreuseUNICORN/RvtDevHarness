@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>RvtDevHarness.Graph</AssemblyName>
+    <RootNamespace>RvtDevHarness.Graph</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
+    <!-- The KG.1 record types and key rules are compiled into this assembly from the Core source, so the
+         host-side graph library and the hot-loaded Core share one definition without a Core reference
+         (Core is net48 / net8.0-windows, this library is plain net8.0). -->
+    <Compile Include="..\RvtDevHarness.Core\Graph\GraphBatchFormat.cs" Link="Linked\GraphBatchFormat.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The overlap-visit cap is injectable (an internal overload) so a unit test can hit it with a few boxes. -->
+    <InternalsVisibleTo Include="RvtDevHarness.Tests.Unit" />
+  </ItemGroup>
+
+</Project>

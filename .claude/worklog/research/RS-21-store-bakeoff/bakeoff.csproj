@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- reference copies of upstream sources, generated data and databases live beside the project -->
+    <Compile Remove="docs/**;data/**;db/**;packages/**;scratch/**;duckdb-ext/**" />
+    <None Remove="docs/**;data/**;db/**;packages/**;scratch/**;duckdb-ext/**" />
+  </ItemGroup>
+
+  <!-- LadybugDB's native engine needs OpenSSL 3 (libssl-3-x64.dll, libcrypto-3-x64.dll) and the NuGet packages do not
+       bundle it. Copy a local copy next to the exe when one is found; default is the copy shipped by Git for Windows.
+       Override with -p:OpenSslDir=<folder>. Without it Ladybug fails with DllNotFoundException for 'lbug_shared'
+       unless the DLLs are on PATH (Git Bash puts Git's ucrt64\bin on PATH; pwsh does not). -->
+  <PropertyGroup>
+    <OpenSslDir Condition="'$(OpenSslDir)' == ''">$(ProgramFiles)\Git\ucrt64\bin</OpenSslDir>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(OpenSslDir)\libssl-3-x64.dll')">
+    <None Include="$(OpenSslDir)\libssl-3-x64.dll;$(OpenSslDir)\libcrypto-3-x64.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LadybugDB" Version="0.22.3" />
+    <PackageReference Include="LadybugDB.Native.win-x64" Version="0.22.3" />
+    <PackageReference Include="DuckDB.NET.Data.Full" Version="1.5.6.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>
