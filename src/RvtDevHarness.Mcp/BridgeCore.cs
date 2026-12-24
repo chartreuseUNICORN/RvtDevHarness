@@ -149,7 +149,8 @@ namespace RvtDevHarness.Mcp
             }
 
             // The server drops an argument it does not know, so a misspelled 'session' would silently mean "any".
-            var unknown = args?.Keys.FirstOrDefault(key => key != RepoArgument && !_catalog.Declares(name, key));
+            var unknown = args?.Keys.FirstOrDefault(key => key != RepoArgument &&
+                (!_catalog.Declares(name, key) || (SelectorMeantBy(key) ?? key) != key));
             if (unknown != null)
             {
                 var meant = SelectorMeantBy(unknown);

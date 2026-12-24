@@ -666,6 +666,19 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public async Task CallToolAsync_AMisspelledSelectorOnAToolOnlyTheServerKnows_IsRefusedToo()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_future_tool", Args("Session", "2024-1-dead"));
+
+            Assert.That(TextOf(result), Does.Contain("did you mean 'session'"));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
         public async Task CallToolAsync_ASessionThatClosesWhileConnecting_DoesNotKeepOrUseTheConnection()
         {
             var hang = new TaskCompletionSource<IUpstream>();

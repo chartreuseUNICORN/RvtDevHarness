@@ -189,7 +189,8 @@ visible on the first call.
   excluded. The directory must take the pid from the file name and process list, never from the stamp body.
 - The bridge starts answering one tool itself. That handler must stay passive: no token, no socket, no CLI verb
   that contacts Revit.
-- The session token is redacted from everything a server returns, in errors and in successful replies.
+- Every literal occurrence of the session token is redacted from what a server returns, in errors and in successful
+  replies. A hostile server could still return it re-encoded.
 - §4.4 narrows what an MCP client can reach.
 
 ## 6. Work packages

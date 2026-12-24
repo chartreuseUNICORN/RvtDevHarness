@@ -490,7 +490,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(afterRestart.StructuredContent, Is.Not.Null, TextOf(afterRestart));
             Assert.That(
                 afterRestart.StructuredContent!.Value.GetProperty("exitCode").GetInt32(),
-                Is.EqualTo(ExitCodes.NoShimPipe));
+                Is.EqualTo(ExitCodes.NoRevit));
             Assert.That(
                 ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo, _serveRepo }),
                 "The reconnected call must reach the harness with the server's own repo; the bridge cannot steer it.");
