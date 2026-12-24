@@ -90,6 +90,23 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewHandler.cs">
       <Link>Linked\PreviewHandler.cs</Link>
     </Compile>
+    <!-- Same link-compile pattern for the core's document navigation ops (WP-DOC): the argument rules, the gate
+         check inside the work item, targeting, policies, response shaping and the Revit.ini recent-file parser are
+         all Revit-free. Docs\RevitDocSession.cs and Docs\DocSessionFactory.cs are deliberately NOT linked - they are
+         the only doc sources that name Autodesk.Revit types. This project compiles its own stand-in of that
+         factory (in DocFakes.cs). -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Docs\IDocSession.cs">
+      <Link>Linked\Docs\IDocSession.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Docs\DocOps.cs">
+      <Link>Linked\Docs\DocOps.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Docs\RecentFileList.cs">
+      <Link>Linked\Docs\RecentFileList.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Docs\FileIdentity.cs">
+      <Link>Linked\Docs\FileIdentity.cs</Link>
+    </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs">
       <Link>Linked\PreviewMeshBuilder.cs</Link>
     </Compile>

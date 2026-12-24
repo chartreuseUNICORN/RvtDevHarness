@@ -130,6 +130,54 @@ Nothing persists until the human clicks **Accept** on the harness options bar un
   snippet threw, and nothing is committed. Bisect the steps with the recipe in
   `references/troubleshooting.md`.
 
+## Documents: list, recent, open, switch, close
+
+`rvtharness doc` moves between documents in the live session.
+
+```powershell
+rvtharness doc list                             # open documents (* = active), with flags like [modified]
+rvtharness doc recent                           # Revit's recent files, numbered; UNC paths "(not checked)"
+rvtharness doc open   --path P                  # or --index N (number from `doc recent`); GATED
+rvtharness doc switch --title T                 # or --path P; GATED
+rvtharness doc close  --title T                 # or --path P; GATED, never saves
+```
+
+Also `--pid N`, `--pipe NAME`, `--timeout S` (default 300 s for `open`, 60 s otherwise), `--json`.
+`--title` must match exactly, including case.
+
+- `list` and `recent` are read-only and not gated. `open`, `switch` and `close` need the gate (exit 8):
+  say what you will open or close, then ask the human to open it.
+- `close` never saves. It refuses the active document (switch first), a modified one and a linked one.
+- `open` refuses a central model (use a local copy) and a file from a later Revit. An older file is
+  upgraded in memory. An already-open file is only activated, without those two checks.
+- Revit's own dialogs (upgrade, missing links) are not suppressed; only the human can answer them. On a
+  timeout (exit 5), ask the human to look at Revit, then run `doc list` before retrying.
+- The recent list comes from `%APPDATA%\Autodesk\Revit\Autodesk Revit <year>\Revit.ini`, section
+  `[Recent File List]`, keys `FileN`. It may refresh only when Revit exits. Revit 2023 and 2027 are
+  unverified. A UNC path is never probed: its `exists` is `null` in `--json`.
+
+A refusal exits 1 with `Refused (<code>): <message>`. Do not retry it unchanged or work around it with
+`eval`.
+
+| Code | Meaning / do |
+|---|---|
+| `bad-arguments` | wrong or extra target option (usually caught by the CLI as exit 7) |
+| `not-found` | no open, non-linked document matches; check `doc list` |
+| `ambiguous-title` | several documents share the title; use `--path` |
+| `linked` | the target is a linked document |
+| `active-document` | cannot close the active document; `switch` first |
+| `modified` | unsaved changes; left open. Ask the human |
+| `no-path` | cannot switch to a never-saved document; ask the human |
+| `not-absolute`, `file-missing`, `bad-extension` | bad `open` target (`.rvt`, `.rfa`, `.rte`, `.rft` only) |
+| `central-model` | open a local copy |
+| `later-version` | file saved in a later Revit |
+| `recent-unavailable` | recent list unreadable; use `--path` |
+| `recent-index-out-of-range` | run `doc recent` again |
+| `switch-mismatch` | activation did not end as expected; check Revit and `doc list` |
+| `open-mismatch` | after opening, the file is not the one new, active document; it may still be open, run `doc list` first |
+| `close-cancelled` | a `DocumentClosing` handler cancelled |
+| `revit-refused` | Revit threw; read the message |
+
 ## Gates
 
 | Rail | Default | Changed by | Effect |
@@ -150,7 +198,7 @@ goal is to persist the model.
 | Code | Meaning | Do |
 |---|---|---|
 | 0 | ok | continue (for `preview`, read `state`) |
-| 1 | build error, snippet compile error, or the command threw (stack in output) | fix the code, rerun |
+| 1 | build error, snippet compile error, the command threw (stack in output), or a `doc` refusal | fix the code, rerun; for `Refused (<code>)` follow the "Documents" table |
 | 2 | no Revit running | ask the human to start Revit and approve dialogs |
 | 3 | Revit up but no shim pipe / no HTTP port | shim not installed or not loaded: human checkpoint (see troubleshooting) |
 | 4 | shim stale (redeployed since this Revit started) | ask the human to restart Revit |
@@ -250,7 +298,9 @@ newest Revit journal (see `revit-csharp-addin`).
 
 The same verbs are MCP tools: `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
 `revit_preview_clear`, `revit_run`, `harness_build`, `harness_reload_core`, `harness_test`,
-`harness_logs`, `harness_config`. `structuredContent.exitCode` carries the CLI exit code: apply the
+`harness_logs`, `harness_config`, and for documents `revit_doc_list`, `revit_doc_recent` (read-only, not
+gated), `revit_doc_open` (path, or 1-based recent-list index), `revit_doc_switch`, `revit_doc_close`
+(path or title; these three need the gate; `path` must be absolute, a relative one is exit 7). `structuredContent.exitCode` carries the CLI exit code: apply the
 same table. If every call returns an error starting "RvtDevHarness MCP server is not active", the
 human must click **MCP Server** on the RvtDevHarness ribbon; the next call reconnects by itself.
 Details (result envelope, timeouts, output caps, client wiring): read
