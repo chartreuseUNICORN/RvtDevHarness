@@ -369,6 +369,26 @@ a policy answer: do not retry unchanged, and do not work around it with `eval`.
 | `close-cancelled` | a `DocumentClosing` handler cancelled the close |
 | `revit-refused` | Revit threw an API exception; the message carries it |
 
+## Model graph: scan once, then ask
+
+`rvtharness graph` answers questions about elements, spaces, levels, systems and connections from a graph of the
+model, without C# and without using Revit's UI thread. Prefer it to `query` for finding, counting, tracing and
+relating elements; use `query` for what the graph does not hold (views, sheets, geometry beyond boxes).
+
+```powershell
+rvtharness graph scan --wait                    # active document + links; read-only, not gated, Revit stays usable
+rvtharness graph guide                          # the tools, the filter syntax and the SQL tables: read it first
+rvtharness graph overview                       # levels, categories, systems, property names
+rvtharness graph find --file q.json             # or inline JSON; --file avoids PowerShell quoting
+rvtharness graph status                         # "building", then "idle"
+```
+
+- Scan once per session. Edits follow by themselves when Revit is idle; a `Note:` on stderr says when some may
+  be missing or when to scan again (always after `reload-core`, or after the user switched documents).
+- Tools: `overview`, `find`, `get`, `trace`, `impact`, `path`, `relate`, `near`, and `sql` (one read-only SELECT).
+- The graph is a file per session under `%LOCALAPPDATA%\RvtDevHarness\graph\<pid>\`; the next scan deletes those
+  of ended sessions.
+
 ## Gates — what the shim refuses, and who can change it
 
 | Rail | Default | Who changes it | What you see |
@@ -627,6 +647,8 @@ design doc §20.
   | `revit_doc_open` | `doc open`, by absolute path or 1-based recent-list index (gated; a non-rooted path is exit 7) |
   | `revit_doc_switch` | `doc switch`, by absolute path or title (gated) |
   | `revit_doc_close` | `doc close`, by absolute path or title (gated; never saves) |
+  | `revit_graph` | `graph <tool>` (read-only, not gated) |
+  | `revit_graph_scan` | `graph scan` / `status` / `cancel` (not gated) |
 
   No tool takes a `repo` argument. Which repo's `hotreload.json` a tool call runs against is fixed for the
   whole MCP server process by the `allowedRepos` check above, at `serve` startup — the model cannot steer it
@@ -679,10 +701,10 @@ Every MCP tool result's `structuredContent` carries a typed envelope: `exitCode`
 character); when `stdout` itself was cut, `stdoutTail` holds its last 4096 characters, otherwise it is null;
 `truncated` is true when either the text or `stdout` was cut. `stderr` and any per-tool extra fields
 (`previewed`, `gateOpen`, `changeSetId`, …) are not capped. Tool annotations on the wire: `harness_sessions`, `harness_status`,
-`revit_query`, `harness_logs`, `harness_config`, `revit_doc_list`, `revit_doc_recent` are `readOnlyHint: true`; `revit_eval`/`revit_run` are
+`revit_query`, `harness_logs`, `harness_config`, `revit_doc_list`, `revit_doc_recent`, `revit_graph` are `readOnlyHint: true`; `revit_eval`/`revit_run` are
 `destructiveHint: true`; every other tool is `destructiveHint: false` (a preview always rolls back; clear only
-removes a pending set; build/reload/test change files, not the model) and `revit_preview_clear` is also
-`idempotentHint: true`; all seventeen are `openWorldHint: false`.
+removes a pending set; build/reload/test change files, not the model) and `revit_preview_clear` and `revit_graph_scan` are also
+`idempotentHint: true`; all nineteen are `openWorldHint: false`.
 
 Known issue (observed 2026-11-18): when `revit_eval` previews (`previewed:true`), `structuredContent.changeSetId`
 and `state` can come back as empty strings even though the preview succeeded (the CLI JSON inside `stdout` had

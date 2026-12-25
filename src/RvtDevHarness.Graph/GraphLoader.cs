@@ -42,18 +42,25 @@ namespace RvtDevHarness.Graph
     }
 
     /// <summary>
-    /// Catch-up from the Core batch directory into a <see cref="GraphStore"/> (WP-KG.2b): the newest complete
+    /// Catch-up from the Core batch directory into a <see cref="GraphStore"/> or a <see cref="SqliteGraphStore"/> (WP-KG.2b): the newest complete
     /// generation (manifest.json present) is loaded in full, then its delta files are applied in order. It is
     /// the only holder of the store's write lease path. All file reading and decoding happens WITHOUT a lease;
     /// the write lease is taken only to run BulkLoad/ApplyDelta, and never when there is nothing to do, so an
     /// idle catch-up never waits for a query. Calls are serialised, so two concurrent callers load once.
+    ///
+    /// A SQLite store needs no lease and no snapshot. It keeps its own position in the file, which is read at the start of every
+    /// call, because another process may have moved it on; the store refuses a write planned from an older position, and the call
+    /// then plans again.
     /// </summary>
     public sealed class GraphLoader
     {
         private const long MaxManifestBytes = 16L * 1024 * 1024;
         private const long MaxDeltaSeq = 99999999;
 
-        private readonly GraphStore _store;
+        // Exactly one of the two is set.
+        private readonly GraphStore? _store;
+        private readonly SqliteGraphStore? _file;
+        private readonly string _notBefore = "";
         private readonly SemaphoreSlim _serial = new SemaphoreSlim(1, 1);
 
         // State, touched only inside _serial (the public getters read it unlocked).
@@ -78,6 +85,19 @@ namespace RvtDevHarness.Graph
             BatchRoot = batchRoot;
             _store = store;
             SnapshotPath = snapshotPath;
+        }
+
+        /// <param name="batchRoot">An absolute directory holding the gen-N directories. Nothing is read or created here.</param>
+        /// <param name="notBefore">
+        /// UTC start of the Revit session. A generation written earlier belongs to an older Revit process that had the same id, and is ignored.
+        /// </param>
+        public GraphLoader(string batchRoot, SqliteGraphStore store, DateTime? notBefore = null)
+        {
+            if (string.IsNullOrEmpty(batchRoot)) throw new ArgumentException("batchRoot must not be empty", nameof(batchRoot));
+            if (!Path.IsPathRooted(batchRoot)) throw new ArgumentException("batchRoot must be an absolute path", nameof(batchRoot));
+            BatchRoot = batchRoot;
+            _file = store ?? throw new ArgumentNullException(nameof(store));
+            if (notBefore != null) _notBefore = GraphManifest.FormatCreatedUtc(notBefore.Value);
         }
 
         /// <summary>The production root of one Revit process: <c>%LOCALAPPDATA%\RvtDevHarness\graph\&lt;pid&gt;</c> (mirror of BatchWriter.ForProcess). Creates nothing.</summary>
@@ -132,6 +152,17 @@ namespace RvtDevHarness.Graph
             var allowSnapshot = true;
             while (true)
             {
+                var from = GraphPosition.None;
+                if (_file != null)
+                {
+                    from = _file.ReadPosition();
+                    var usable = !IsTooOld(from.CreatedUtc);
+                    Volatile.Write(ref _loadedGen, usable ? from.BatchGeneration : -1);
+                    _loadedCreated = usable ? from.CreatedUtc : "";
+                    Volatile.Write(ref _lastSeq, usable ? from.DeltaSeq : 0);
+                    _lastStale = _file.StaleDocuments();
+                }
+
                 var plan = await PlanWithPruneRetryAsync(allowSnapshot, ct).ConfigureAwait(false);
                 if (plan.Error != null || !plan.HasWork)
                 {
@@ -153,7 +184,7 @@ namespace RvtDevHarness.Graph
                 var redoWithoutSnapshot = false;
 
                 // PHASE B: the only place the write lease is taken.
-                using (await _store.Lease.AcquireWriteAsync(ct).ConfigureAwait(false))
+                using (_store is null ? null : await _store.Lease.AcquireWriteAsync(ct).ConfigureAwait(false))
                 {
                     try
                     {
@@ -161,7 +192,10 @@ namespace RvtDevHarness.Graph
                         {
                             try
                             {
-                                _store.BulkLoad(plan.Nodes!, plan.Edges!, ct);
+                                var to = new GraphPosition(plan.Generation, plan.CreatedUtc, plan.BaseSeq);
+                                if (_file != null) _file.LoadAt(plan.Nodes!, plan.Edges!, from, to, ct);
+                                else _store!.BulkLoad(plan.Nodes!, plan.Edges!, ct);
+                                from = to;
                                 loadedFull = true;
                                 Volatile.Write(ref _loadedGen, plan.Generation);
                                 _loadedCreated = plan.CreatedUtc;
@@ -192,7 +226,10 @@ namespace RvtDevHarness.Graph
                             {
                                 try
                                 {
-                                    _store.ApplyDelta(delta.Records, ct);
+                                    var to = new GraphPosition(plan.Generation, plan.CreatedUtc, delta.Seq);
+                                    if (_file != null) _file.ApplyAt(delta.Records, from, to, ct);
+                                    else _store!.ApplyDelta(delta.Records, ct);
+                                    from = to;
                                 }
                                 catch (GraphStoreException ex)
                                 {
@@ -207,10 +244,15 @@ namespace RvtDevHarness.Graph
                             if (error == null && plan.PendingError != null) error = plan.PendingError;
                         }
                     }
+                    catch (GraphPositionChangedException)
+                    {
+                        // Another process got here first; what this call had already written stays valid.
+                        continue;
+                    }
                     finally
                     {
                         // The write lease satisfies the store's read check, so the stale list is read before it is released.
-                        if (loadedFull || applied > 0) _lastStale = _store.StaleDocuments();
+                        if (loadedFull || applied > 0) _lastStale = _file != null ? _file.StaleDocuments() : _store!.StaleDocuments();
                     }
                 }
 
@@ -439,6 +481,9 @@ namespace RvtDevHarness.Graph
             return plan;
         }
 
+        // Both are "yyyy-MM-ddTHH:mm:ssZ", so ordinal order is time order.
+        private bool IsTooOld(string createdUtc) => string.CompareOrdinal(createdUtc, _notBefore) < 0;
+
         /// <summary>The newest generation directory that holds a manifest, with the manifest decoded; null when none.</summary>
         private Probed? Probe()
         {
@@ -498,6 +543,7 @@ namespace RvtDevHarness.Graph
                     if (manifest.Generation != candidate.Key)
                         throw new GraphFormatException("generation " + manifest.Generation.ToString(CultureInfo.InvariantCulture)
                             + " does not match directory gen-" + candidate.Key.ToString(CultureInfo.InvariantCulture));
+                    if (IsTooOld(manifest.CreatedUtc)) return null;
                     return new Probed { Dir = candidate.Value, Number = candidate.Key, Manifest = manifest };
                 }
                 catch (GraphFormatException ex)

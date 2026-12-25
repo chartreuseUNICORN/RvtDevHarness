@@ -88,6 +88,7 @@ namespace RvtDevHarness.Mcp
                 .AddMcpServer()
                 .WithTools<HarnessTools>()
                 .WithTools<DocumentTools>()
+                .WithTools<GraphTools>()
                 .WithResources<HarnessResources>();
 
             using var provider = services.BuildServiceProvider();

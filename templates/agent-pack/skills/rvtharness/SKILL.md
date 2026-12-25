@@ -178,6 +178,26 @@ A refusal exits 1 with `Refused (<code>): <message>`. Do not retry it unchanged 
 | `close-cancelled` | a `DocumentClosing` handler cancelled |
 | `revit-refused` | Revit threw; read the message |
 
+## Model graph: scan once, then ask
+
+`rvtharness graph` answers questions about elements, spaces, levels, systems and connections from a graph of the
+model, without C# and without using Revit's UI thread. Prefer it to `query` for finding, counting, tracing and
+relating elements; use `query` for what the graph does not hold (views, sheets, geometry beyond boxes).
+
+```powershell
+rvtharness graph scan --wait                    # active document + links; read-only, not gated, Revit stays usable
+rvtharness graph guide                          # the tools, the filter syntax and the SQL tables: read it first
+rvtharness graph overview                       # levels, categories, systems, property names
+rvtharness graph find --file q.json             # or inline JSON; --file avoids PowerShell quoting
+rvtharness graph status                         # "building", then "idle"
+```
+
+- Scan once per session. Edits follow by themselves when Revit is idle; a `Note:` on stderr says when some may
+  be missing or when to scan again (always after `reload-core`, or after the user switched documents).
+- Tools: `overview`, `find`, `get`, `trace`, `impact`, `path`, `relate`, `near`, and `sql` (one read-only SELECT).
+- The graph is a file per session under `%LOCALAPPDATA%\RvtDevHarness\graph\<pid>\`; the next scan deletes those
+  of ended sessions.
+
 ## Gates
 
 | Rail | Default | Changed by | Effect |
@@ -300,7 +320,8 @@ The same verbs are MCP tools: `harness_sessions`, `harness_status`, `revit_query
 `revit_preview_clear`, `revit_run`, `harness_build`, `harness_reload_core`, `harness_test`,
 `harness_logs`, `harness_config`, and for documents `revit_doc_list`, `revit_doc_recent` (read-only, not
 gated), `revit_doc_open` (path, or 1-based recent-list index), `revit_doc_switch`, `revit_doc_close`
-(path or title; these three need the gate; `path` must be absolute, a relative one is exit 7). `structuredContent.exitCode` carries the CLI exit code: apply the
+(path or title; these three need the gate; `path` must be absolute, a relative one is exit 7), and for the
+model graph `revit_graph_scan` and `revit_graph` (not gated). `structuredContent.exitCode` carries the CLI exit code: apply the
 same table. With more than one Revit open, call `harness_sessions` first and pass the id you want as
 `session` on EVERY call that touches Revit; pick by window title and ask the human when it is not clear
 which model they mean. If every call returns an error starting "RvtDevHarness MCP server is not active", the

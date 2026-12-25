@@ -720,7 +720,7 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void NoWriteSurface()
         {
-            var asm = typeof(GraphStore).Assembly;
+            var asm = typeof(GraphSchemaBuilder).Assembly;
             var schemaTypes = asm.GetTypes().Where(t => t.Namespace == "RvtDevHarness.Graph"
                 && (t.Name.EndsWith("Gql", StringComparison.Ordinal) || t.Name.EndsWith("Payload", StringComparison.Ordinal)
                     || t.Name.EndsWith("Input", StringComparison.Ordinal) || t.Name.StartsWith("GraphSchema", StringComparison.Ordinal)

@@ -69,7 +69,7 @@ namespace RvtDevHarness.Cli
         /// identical token handling, redaction, ack loop and deadline strategy. A <see cref="CoreResultResponse"/>
         /// is terminal here and comes back in <see cref="PipeClientResult.Core"/>.
         /// </summary>
-        public static PipeClientResult Execute(string pipeName, PipeRequest request, TimeSpan clientTimeout)
+        public static PipeClientResult Execute(string pipeName, PipeRequest request, TimeSpan clientTimeout, TimeSpan? connectTimeout = null)
         {
             // Token (WP-1.3a): a caller-supplied request.Token wins; otherwise the per-session file / env var.
             // The caller's object is never left holding the token (restored in the finally below).
@@ -85,7 +85,7 @@ namespace RvtDevHarness.Cli
 
             try
             {
-                pipe.Connect((int)ConnectTimeout.TotalMilliseconds);
+                pipe.Connect((int)(connectTimeout ?? ConnectTimeout).TotalMilliseconds);
             }
             catch (Exception ex)
             {

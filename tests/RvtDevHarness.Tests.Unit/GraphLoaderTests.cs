@@ -1377,7 +1377,7 @@ namespace RvtDevHarness.Tests.Unit
             var store = new GraphStore();
             Assert.Throws<ArgumentException>(() => new GraphLoader("", store, null));
             Assert.Throws<ArgumentException>(() => new GraphLoader(@"relative\dir", store, null));
-            Assert.Throws<ArgumentNullException>(() => new GraphLoader(_root, null!, null));
+            Assert.Throws<ArgumentNullException>(() => new GraphLoader(_root, (GraphStore)null!, null));
             Assert.Throws<ArgumentException>(() => new GraphLoader(_root, store, @"relative\snapshot.bin"));
 
             var ok = new GraphLoader(_root, store, _snap);

@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
+    <ProjectReference Include="..\RvtDevHarness.Graph\RvtDevHarness.Graph.csproj" />
   </ItemGroup>
 
 </Project>

@@ -112,6 +112,12 @@ Parameter bag cap: 64 parameters, string values capped at 256 chars, units conve
 
 | Date | WP | Decision | Reason |
 |---|---|---|---|
+| 2026-12-25 | KG.3, KG.4, KG.7 | Agents get purpose-built tools plus read-only SQL over one SQLite file per session, instead of GraphQL over an in-memory store. The data stays a graph of generic nodes and edges behind `IGraphView`. | User's choice after a pilot: agents answered faster with it, and equally well. |
+| 2026-12-25 | KG.4, KG.7 | No `GraphHost`, no `POST /graph`, no summary resource. `rvtharness graph` reads the file itself, and the MCP tools `revit_graph` and `revit_graph_scan` are a façade over it like every other tool. | The file opens in milliseconds, so nothing has to stay in memory; no new network surface; works with the MCP server off. |
+| 2026-12-25 | KG.2b | The loader's position is kept in the file and checked in the transaction that writes. No snapshot for this store. | CLI and MCP server can catch up at the same time. |
+| 2026-12-25 | KG.3 | GraphQL moved to `RvtDevHarness.Graph.GraphQL`, referenced by the unit tests only. | The CLI and MCP server do not ship an engine they do not use. |
+
+The Architecture section above is the original plan; where it differs from this table, the table holds.
 
 ## Live-verification log
 

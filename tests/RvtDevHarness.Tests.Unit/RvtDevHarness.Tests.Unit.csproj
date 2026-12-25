@@ -25,6 +25,7 @@
     <ProjectReference Include="..\..\src\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj" />
     <ProjectReference Include="..\..\src\RvtDevHarness.Graph\RvtDevHarness.Graph.csproj" />
+    <ProjectReference Include="..\..\src\RvtDevHarness.Graph.GraphQL\RvtDevHarness.Graph.GraphQL.csproj" />
     <!-- Copies HotTarget.dll into the test bin as a hot-load target for LoaderAlcTests. The tests never
          name its types (reflection only), so this reference never loads it into the default context. -->
     <ProjectReference Include="..\RvtDevHarness.Tests.HotLoadTarget\RvtDevHarness.Tests.HotLoadTarget.csproj" />

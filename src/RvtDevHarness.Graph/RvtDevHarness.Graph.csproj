@@ -16,7 +16,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="HotChocolate" Version="16.8.0" />
     <!-- The .Core package plus an explicit native bundle: the bundle Microsoft.Data.Sqlite itself pulls in carries a SQLite
          older than 3.50.2, which has CVE-2025-6965 (memory corruption from a crafted query), and agents write queries here. -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.16" />

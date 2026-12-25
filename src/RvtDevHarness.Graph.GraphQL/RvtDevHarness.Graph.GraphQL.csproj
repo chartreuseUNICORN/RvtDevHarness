@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The GraphQL surface over the in-memory graph. Kept apart, and referenced by the unit tests only, so that the CLI and the MCP
+       server, which answer from RvtDevHarness.Graph, do not ship the GraphQL engine. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>RvtDevHarness.Graph.GraphQL</AssemblyName>
+    <RootNamespace>RvtDevHarness.Graph</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RvtDevHarness.Graph\RvtDevHarness.Graph.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="HotChocolate" Version="16.8.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RvtDevHarness.Tests.Unit" />
+  </ItemGroup>
+
+</Project>

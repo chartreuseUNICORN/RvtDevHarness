@@ -294,7 +294,7 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(TextOf(status), Does.Contain("<redacted>"));
                 Assert.That(status.StructuredContent!.Value.GetRawText(), Does.Not.Contain(Token));
                 Assert.That(status.StructuredContent!.Value.GetProperty("exitCode").GetInt32(), Is.EqualTo(ExitCodes.NoShimPipe));
-                Assert.That(tools.Count, Is.EqualTo(17));
+                Assert.That(tools.Count, Is.EqualTo(19));
                 Assert.That(tools.Single(t => t.Name == "revit_query").Description, Does.Contain("<redacted>"));
                 Assert.That(((TextResourceContents)resource.Contents.Single()).Text, Does.Contain("<redacted>").And.Not.Contain(Token));
             }
@@ -385,7 +385,7 @@ namespace RvtDevHarness.Tests.Unit
         // ---- relay ---------------------------------------------------------------------------------
 
         [Test]
-        public async Task ListToolsAsync_WithALiveServer_ReturnsTheSeventeenToolsFromUpstream()
+        public async Task ListToolsAsync_WithALiveServer_ReturnsTheNineteenToolsFromUpstream()
         {
             PointAt(await StartHostAsync());
             await using var bridge = BuildBridge();
@@ -409,6 +409,8 @@ namespace RvtDevHarness.Tests.Unit
                     "revit_doc_recent",
                     "revit_doc_switch",
                     "revit_eval",
+                    "revit_graph",
+                    "revit_graph_scan",
                     "revit_preview",
                     "revit_preview_clear",
                     "revit_query",
@@ -533,7 +535,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(ObservedRepos(), Is.EqualTo(new List<string?> { _serveRepo }));
 
             var tools = await bridge.ListToolsAsync();
-            Assert.That(tools.Tools.Count, Is.EqualTo(17));
+            Assert.That(tools.Tools.Count, Is.EqualTo(19));
         }
     }
 }

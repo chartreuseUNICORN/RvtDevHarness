@@ -77,6 +77,12 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
 
 **Put new request handling and features in Core, not the shim; a shim change needs a human restart
 cycle, a core change needs `reload-core`.**
+- `src\RvtDevHarness.Graph` — net8 library, **no Revit references**: the model graph an agent asks about. Core's
+  `Graph\` extracts it to files; this library loads those into one SQLite file per Revit session
+  (`GraphLoader` → `SqliteGraphStore`) and answers from it (`GraphQueries`, `GraphToolbox`, `GraphSql`). Reached
+  through `rvtharness graph` and the MCP tools `revit_graph`/`revit_graph_scan`. Queries go through `IGraphView`, so
+  the storage engine can be replaced. `GraphSql` runs SQL written by an agent: keep its read-only connection and
+  authorizer. `src\RvtDevHarness.Graph.GraphQL` is an earlier GraphQL surface, used by the unit tests only.
 - `samples\RvtDevHarness.SampleAddin` — hot-loadable impl. Impls reference only Revit API + BCL
   (design §12): never a harness assembly. Read-only intent is declared by an attribute the impl
   defines itself, matched by name `RvtDevHarness.HarnessQueryAttribute`.

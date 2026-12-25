@@ -21,9 +21,9 @@ namespace RvtDevHarness.Tests.Unit
         public string? ReceivedLine { get; private set; }
         public string? SentLine { get; private set; }
 
-        public DocCliFakeServer(Func<string?, string> reply)
+        public DocCliFakeServer(Func<string?, string> reply, string? pipeName = null)
         {
-            PipeName = "rvtharness-doctest-" + Guid.NewGuid().ToString("N");
+            PipeName = pipeName ?? "rvtharness-doctest-" + Guid.NewGuid().ToString("N");
             _reply = reply;
             _pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             _task = Task.Run(Serve);

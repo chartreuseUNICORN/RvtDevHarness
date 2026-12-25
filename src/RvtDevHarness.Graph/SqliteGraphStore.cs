@@ -12,6 +12,23 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Graph
 {
     /// <summary>
+    /// How far a store has followed the extraction: a batch generation, told apart from another with the same number by its creation
+    /// time, and the last delta file applied to it.
+    /// </summary>
+    public readonly record struct GraphPosition(long BatchGeneration, string CreatedUtc, long DeltaSeq)
+    {
+        public static readonly GraphPosition None = new GraphPosition(-1, "", 0);
+    }
+
+    /// <summary>Another process moved the graph file on since the caller read its position. Nothing was written; read it again.</summary>
+    public sealed class GraphPositionChangedException : Exception
+    {
+        public GraphPositionChangedException() : base("the graph file was updated by another process")
+        {
+        }
+    }
+
+    /// <summary>
     /// The model graph in one SQLite file: a table of nodes, a table of edges indexed in both directions, and an R*Tree over the
     /// boxes. The tables are generic on purpose (never one per Revit category), so the file holds the same graph as the in-memory
     /// store and can be loaded into another engine edge by edge.
@@ -20,6 +37,10 @@ namespace RvtDevHarness.Graph
     /// changes nothing. A view or a SQL query sees the graph as it was when it began, also while a write runs (WAL mode).
     ///
     /// GENERATION: goes up by one with every successful write and is kept in the file.
+    ///
+    /// POSITION: the CLI and the MCP server of one Revit session share the file. <see cref="LoadAt"/> and <see cref="ApplyAt"/> write
+    /// the new position in the same transaction as the data and refuse when the file is no longer at the position the caller read, so
+    /// two processes catching up at once can neither apply a delta twice nor go back to an older one.
     /// </summary>
     public sealed class SqliteGraphStore : IGraphWriter, IGraphViewSource, IDisposable
     {
@@ -74,10 +95,13 @@ drop table if exists edge; drop table if exists node;";
             {
                 Run(_writer, "pragma journal_mode = wal; pragma synchronous = normal;");
                 var version = (long)Scalar(_writer, "pragma user_version")!;
-                if (version == 0 && (long)Scalar(_writer, "select count(*) from sqlite_master")! == 0)
+                if (version == 0)
                 {
+                    // Looked at again inside the transaction: another process may be creating the same file.
                     using (var tx = _writer.BeginTransaction())
                     {
+                        if ((long)Scalar(_writer, "pragma user_version")! == SchemaVersion) return;
+                        if ((long)Scalar(_writer, "select count(*) from sqlite_master")! != 0) throw NotAGraph(path);
                         Run(_writer, "create table meta(name text primary key, value text not null) without rowid; insert into meta values('generation', '0');"
                                      + Schema + "pragma user_version = " + SchemaVersion.ToString(CultureInfo.InvariantCulture) + ";");
                         tx.Commit();
@@ -85,7 +109,7 @@ drop table if exists edge; drop table if exists node;";
                 }
                 else if (version != SchemaVersion)
                 {
-                    throw new GraphStoreException("bad-store", "'" + path + "' is not a model graph of version " + SchemaVersion.ToString(CultureInfo.InvariantCulture));
+                    throw NotAGraph(path);
                 }
             }
             catch (SqliteException ex)
@@ -100,7 +124,35 @@ drop table if exists edge; drop table if exists node;";
             }
         }
 
+        private static GraphStoreException NotAGraph(string path)
+        {
+            return new GraphStoreException("bad-store", "'" + path + "' is not a model graph of version " + SchemaVersion.ToString(CultureInfo.InvariantCulture));
+        }
+
         public string FilePath { get; }
+
+        public GraphPosition ReadPosition()
+        {
+            using (var c = Connect(SqliteOpenMode.ReadOnly)) return ReadPosition(c);
+        }
+
+        private static GraphPosition ReadPosition(SqliteConnection c)
+        {
+            if (!(Scalar(c, "select value from meta where name = 'position'") is string text)) return GraphPosition.None;
+            var parts = text.Split('|');
+            return new GraphPosition(long.Parse(parts[0], CultureInfo.InvariantCulture), parts[2], long.Parse(parts[1], CultureInfo.InvariantCulture));
+        }
+
+        private void WritePosition(GraphPosition p)
+        {
+            using (var cmd = _writer.CreateCommand())
+            {
+                cmd.CommandText = "insert or replace into meta values('position', $0)";
+                cmd.Parameters.AddWithValue("$0", p.BatchGeneration.ToString(CultureInfo.InvariantCulture) + "|"
+                                                  + p.DeltaSeq.ToString(CultureInfo.InvariantCulture) + "|" + p.CreatedUtc);
+                cmd.ExecuteNonQuery();
+            }
+        }
 
         public long Generation
         {
@@ -149,13 +201,16 @@ drop table if exists edge; drop table if exists node;";
 
         // ---- writes ----------------------------------------------------------------------------------------
 
-        private void Write(Action<WriteSession> body, CancellationToken ct)
+        // Without a position the write leaves the file at none, so that a later catch-up starts from a full load.
+        private void Write(Action<WriteSession> body, CancellationToken ct, GraphPosition? from = null, GraphPosition? to = null)
         {
             _write.Wait(ct);
             try
             {
                 using (var tx = _writer.BeginTransaction())
                 {
+                    if (from != null && ReadPosition(_writer) != from) throw new GraphPositionChangedException();
+                    WritePosition(to ?? GraphPosition.None);
                     using (var session = new WriteSession(_writer))
                     {
                         body(session);
@@ -173,6 +228,17 @@ drop table if exists edge; drop table if exists node;";
         }
 
         public void BulkLoad(IEnumerable<GraphNode> nodes, IEnumerable<GraphEdge> edges, CancellationToken ct = default)
+        {
+            Load(nodes, edges, ct, null, null);
+        }
+
+        /// <summary><see cref="BulkLoad"/> that moves the file from one position to another.</summary>
+        public void LoadAt(IEnumerable<GraphNode> nodes, IEnumerable<GraphEdge> edges, GraphPosition from, GraphPosition to, CancellationToken ct = default)
+        {
+            Load(nodes, edges, ct, from, to);
+        }
+
+        private void Load(IEnumerable<GraphNode> nodes, IEnumerable<GraphEdge> edges, CancellationToken ct, GraphPosition? from, GraphPosition? to)
         {
             if (nodes is null) throw new ArgumentNullException(nameof(nodes));
             if (edges is null) throw new ArgumentNullException(nameof(edges));
@@ -204,7 +270,7 @@ drop table if exists edge; drop table if exists node;";
 
                 ct.ThrowIfCancellationRequested();
                 Run(_writer, "analyze;");
-            }, ct);
+            }, ct, from, to);
         }
 
         public void Clear() => Write(_ => Run(_writer, DropSchema + Schema), CancellationToken.None);
@@ -214,6 +280,17 @@ drop table if exists edge; drop table if exists node;";
         /// refused record rolls the whole call back, so there is no separate validation pass.
         /// </summary>
         public void ApplyDelta(IEnumerable<GraphDeltaRecord> records, CancellationToken ct = default)
+        {
+            Apply(records, ct, null, null);
+        }
+
+        /// <summary><see cref="ApplyDelta"/> that moves the file from one position to another.</summary>
+        public void ApplyAt(IEnumerable<GraphDeltaRecord> records, GraphPosition from, GraphPosition to, CancellationToken ct = default)
+        {
+            Apply(records, ct, from, to);
+        }
+
+        private void Apply(IEnumerable<GraphDeltaRecord> records, CancellationToken ct, GraphPosition? from, GraphPosition? to)
         {
             if (records is null) throw new ArgumentNullException(nameof(records));
             Write(s =>
@@ -257,7 +334,7 @@ drop table if exists edge; drop table if exists node;";
                             throw new GraphStoreException("invalid-node", where + "unknown delta op '" + rec.Op + "'");
                     }
                 }
-            }, ct);
+            }, ct, from, to);
         }
 
         private static void ReplaceOutEdges(WriteSession s, GraphDeltaRecord rec, string where)

@@ -13,7 +13,7 @@ namespace RvtDevHarness.Mcp
     {
         /// <summary>Verbs that act on a live session (they accept <c>--pid</c>). The others never touch Revit.</summary>
         private static readonly string[] SessionVerbs =
-            { "status", "query", "eval", "preview", "run", "reload-run", "reload-core", "doc" };
+            { "status", "query", "eval", "preview", "run", "reload-run", "reload-core", "doc", "graph" };
 
         private readonly Func<SessionEntry?> _find;
 

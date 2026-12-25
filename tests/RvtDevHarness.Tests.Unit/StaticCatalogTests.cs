@@ -32,6 +32,8 @@ namespace RvtDevHarness.Tests.Unit
             "revit_doc_recent",
             "revit_doc_switch",
             "revit_eval",
+            "revit_graph",
+            "revit_graph_scan",
             "revit_preview",
             "revit_preview_clear",
             "revit_query",
@@ -39,7 +41,7 @@ namespace RvtDevHarness.Tests.Unit
         };
 
         [Test]
-        public void Tools_FromTheAttributedToolType_AreTheSeventeenHarnessTools()
+        public void Tools_FromTheAttributedToolType_AreTheNineteenHarnessTools()
         {
             var catalog = new StaticCatalog();
 
@@ -143,10 +145,13 @@ namespace RvtDevHarness.Tests.Unit
                 ["revit_doc_open"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_switch"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_close"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["revit_graph"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["revit_graph_scan"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false },
             };
 
             var methods = typeof(HarnessTools).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Concat(typeof(DocumentTools).GetMethods(BindingFlags.Public | BindingFlags.Static));
+                .Concat(typeof(DocumentTools).GetMethods(BindingFlags.Public | BindingFlags.Static))
+                .Concat(typeof(GraphTools).GetMethods(BindingFlags.Public | BindingFlags.Static));
             var seen = new List<string>();
 
             foreach (var method in methods)
@@ -167,7 +172,7 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(attr.OpenWorld, Is.EqualTo(row.OpenWorld), $"{attr.Name}.OpenWorld");
             }
 
-            Assert.That(seen.Count, Is.EqualTo(17), "expected exactly 17 methods to carry [McpServerTool]");
+            Assert.That(seen.Count, Is.EqualTo(19), "expected exactly 19 methods to carry [McpServerTool]");
         }
 
         /// <summary>What a client actually sees in tools/list: ProtocolTool.Annotations.*Hint, not the
@@ -203,6 +208,8 @@ namespace RvtDevHarness.Tests.Unit
                 ["revit_doc_open"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_switch"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_close"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["revit_graph"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["revit_graph_scan"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = true, OpenWorldHint = false },
             };
 
             var catalog = new StaticCatalog();

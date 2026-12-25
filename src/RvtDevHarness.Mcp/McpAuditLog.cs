@@ -116,6 +116,7 @@ namespace RvtDevHarness.Mcp
             //   - the value immediately following "--label"            -> preview option label
             //   - the value immediately following "--transaction"      -> transaction name
             //   - the value immediately following "--using"            -> extra using namespaces
+            //   - the value immediately following "--args"             -> graph tool arguments
             //   - the value immediately following "--session", unless it has the shape of a session id
             var result = (string[])args.Clone();
             if (result.Length > 1 && (result[0] == "query" || result[0] == "eval" || result[0] == "preview"))
@@ -124,7 +125,7 @@ namespace RvtDevHarness.Mcp
             }
             for (var i = 0; i < result.Length - 1; i++)
             {
-                if (result[i] == "-filter" || result[i] == "--label" || result[i] == "--transaction" || result[i] == "--using")
+                if (result[i] == "-filter" || result[i] == "--label" || result[i] == "--transaction" || result[i] == "--using" || result[i] == "--args")
                 {
                     result[i + 1] = Tag(result[i + 1]);
                 }
