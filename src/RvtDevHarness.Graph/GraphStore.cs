@@ -14,8 +14,8 @@ namespace RvtDevHarness.Graph
 
     /// <summary>
     /// The single refusal mechanism of the store. <see cref="Code"/> is one of: bad-cursor, stale-cursor,
-    /// bad-limit, no-lease, duplicate-key, dangling-edge, unknown-key, invalid-node, invalid-edge, bad-filter, bad-field,
-    /// ambiguous-key, too-much-work.
+    /// bad-limit, no-lease, duplicate-key, dangling-edge, unknown-key, invalid-node, invalid-edge; from the query layer also
+    /// bad-filter, bad-field, bad-query, unknown-name, ambiguous-key, too-much-work, and bad-store from the SQLite store.
     /// </summary>
     public sealed class GraphStoreException : Exception
     {
@@ -51,10 +51,7 @@ namespace RvtDevHarness.Graph
         public bool Truncated { get; }
     }
 
-    /// <summary>
-    /// All members optional and combined with AND. Kind, Document, Category and Name match exactly (ordinal); NameContains and
-    /// NameStartsWith are case-insensitive. Level, Space and System match the related node by name, key or uid.
-    /// </summary>
+    /// <summary>All members optional. Kind, Document and Category match exactly (ordinal); NameContains is case-insensitive.</summary>
     public sealed class GraphNodeFilter
     {
         public string? Kind { get; set; }
@@ -64,26 +61,6 @@ namespace RvtDevHarness.Graph
         public string? Category { get; set; }
 
         public string? NameContains { get; set; }
-
-        public string? Name { get; set; }
-
-        public string? NameStartsWith { get; set; }
-
-        /// <summary>The level the node is on.</summary>
-        public string? Level { get; set; }
-
-        /// <summary>The space the node is in.</summary>
-        public string? Space { get; set; }
-
-        /// <summary>A system the node is a member of.</summary>
-        public string? System { get; set; }
-
-        /// <summary>True: joined to at least one other element through connectors. False: joined to none.</summary>
-        public bool? Connected { get; set; }
-
-        public IReadOnlyList<GraphFieldCondition>? Where { get; set; }
-
-        public IReadOnlyList<GraphRelatedCondition>? Related { get; set; }
     }
 
     public sealed class GraphTraceHit
@@ -167,27 +144,6 @@ namespace RvtDevHarness.Graph
         GraphTraceResult Trace(string startKey, int maxDepth, IReadOnlyList<string>? edgeKinds, int limit = 50, CancellationToken ct = default);
 
         GraphPage<GraphOverlapPair> Overlaps(GraphNodeFilter a, GraphNodeFilter b, string? cursor = null, int limit = 50, CancellationToken ct = default);
-
-        /// <summary>
-        /// Like <see cref="Nodes"/>, ordered by a field (see <see cref="GraphFields"/>). Nodes without the field come last in both
-        /// directions; ties keep store order.
-        /// </summary>
-        GraphPage<GraphNode> NodesOrdered(GraphNodeFilter filter, string orderBy, bool descending, string? cursor = null, int limit = 50, CancellationToken ct = default);
-
-        /// <summary>Counts and numeric measures over the matching nodes, optionally per group.</summary>
-        GraphAggregateResult Aggregate(GraphAggregateRequest request, CancellationToken ct = default);
-
-        /// <summary>Pairs of matching nodes whose boxes are within a distance of each other, nearest first.</summary>
-        GraphPage<GraphNearPair> Near(GraphNodeFilter a, GraphNodeFilter b, double maxDistance, bool nearestOnly = false, string? cursor = null, int limit = 50, CancellationToken ct = default);
-
-        /// <summary>Elements reachable from an element through connectors, counted in element hops (WP-KG.3 section 12).</summary>
-        GraphTraceResult TraceElements(string startKey, int maxDepth, int limit = 50, CancellationToken ct = default);
-
-        /// <summary>The whole connected network around an element, with optional restrictions. Not limited by <see cref="GraphStore.MaxTraceDepth"/>.</summary>
-        GraphReachResult Reach(GraphReachRequest request, CancellationToken ct = default);
-
-        /// <summary>The shortest route between two elements through connectors, both ends included; null when there is none.</summary>
-        IReadOnlyList<GraphNode>? Path(string from, string to, GraphNodeFilter? within = null, IReadOnlyList<string>? without = null, CancellationToken ct = default);
 
         GraphCounts CountsByKind(CancellationToken ct = default);
 
@@ -366,6 +322,17 @@ namespace RvtDevHarness.Graph
             return true;
         }
 
+        private static bool Matches(GraphNode n, GraphNodeFilter? f)
+        {
+            if (f is null) return true;
+            if (f.Kind != null && !string.Equals(n.Kind, f.Kind, StringComparison.Ordinal)) return false;
+            if (f.Document != null && !string.Equals(n.Document, f.Document, StringComparison.Ordinal)) return false;
+            if (f.Category != null && !string.Equals(n.Category, f.Category, StringComparison.Ordinal)) return false;
+            if (!string.IsNullOrEmpty(f.NameContains)
+                && (n.Name is null || n.Name.IndexOf(f.NameContains, StringComparison.OrdinalIgnoreCase) < 0)) return false;
+            return true;
+        }
+
         // ---- reads -----------------------------------------------------------------------------------------
 
         public GraphNode? GetByKey(string key, CancellationToken ct = default)
@@ -429,7 +396,6 @@ namespace RvtDevHarness.Graph
             CheckLimit(limit);
             var offset = DecodeCursor(cursor, 'l');
             var st = _state;
-            var match = new Matcher(st, filter, ct);
             var items = new List<GraphNode>();
             var matched = 0;
             for (var slot = 0; slot < st.SlotCount; slot++)
@@ -437,7 +403,7 @@ namespace RvtDevHarness.Graph
                 if ((slot & 1023) == 1023) ct.ThrowIfCancellationRequested();
                 if (!st.Alive[slot]) continue;
                 var node = st.Nodes[slot]!;
-                if (!match.Test(slot)) continue;
+                if (!Matches(node, filter)) continue;
                 if (matched >= offset && items.Count < limit) items.Add(node);
                 matched++;
             }
@@ -520,8 +486,6 @@ namespace RvtDevHarness.Graph
             CheckLimit(limit);
             var offset = DecodeCursor(cursor, 'o');
             var st = _state;
-            var matchA = new Matcher(st, a, ct);
-            var matchB = new Matcher(st, b, ct);
             var items = new List<GraphOverlapPair>();
             var candidates = new List<int>();
             int[]? stamp = null; // the grid's dedupe scratch, one array per call, allocated at the first grid query
@@ -537,7 +501,7 @@ namespace RvtDevHarness.Graph
                 var boxA = st.Boxes[slotA];
                 if (!boxA.IsSet) continue;
                 var nodeA = st.Nodes[slotA]!;
-                if (!matchA.Test(slotA)) continue;
+                if (!Matches(nodeA, a)) continue;
 
                 candidates.Clear();
                 stamp ??= new int[st.SlotCount];
@@ -565,7 +529,7 @@ namespace RvtDevHarness.Graph
                     var boxB = st.Boxes[slotB];
                     if (!boxB.IsSet || !boxA.Intersects(boxB)) continue;
                     var nodeB = st.Nodes[slotB]!;
-                    if (!matchB.Test(slotB)) continue;
+                    if (!Matches(nodeB, b)) continue;
 
                     if (total >= offset && items.Count < limit) items.Add(new GraphOverlapPair(nodeA, nodeB));
                     total++;
@@ -796,7 +760,7 @@ namespace RvtDevHarness.Graph
         // Pass 1's re-check of a prune-children record (the same rules as GraphDeltaRecord.PruneChildren, which a hand-built
         // or decoded record has already passed; the store does not trust that): at most MaxPruneKeep entries, each a
         // strict descendant of the key (key + "#" + something, ordinal), no duplicates.
-        private static HashSet<string> ValidatedKeepSet(string key, List<string> keep, string where)
+        internal static HashSet<string> ValidatedKeepSet(string key, List<string> keep, string where)
         {
             if (keep.Count > GraphLimits.MaxPruneKeep)
                 throw new GraphStoreException("invalid-node", where + "prune-children 'keep' has more than " + GraphLimits.MaxPruneKeep.ToString(CultureInfo.InvariantCulture) + " entries");
@@ -818,7 +782,7 @@ namespace RvtDevHarness.Graph
 
         // ---- node / edge mechanics -------------------------------------------------------------------------
 
-        private static void ValidateNode(GraphNode? node, string where)
+        internal static void ValidateNode(GraphNode? node, string where)
         {
             if (node is null) throw new GraphStoreException("invalid-node", where + ": node is null");
             if (string.IsNullOrEmpty(node.Key)) throw new GraphStoreException("invalid-node", where + ": node key is empty");
