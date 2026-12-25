@@ -157,7 +157,7 @@ namespace RvtDevHarness.Core.Graph
     /// <summary>Encoder caps on <see cref="GraphNode.Props"/>.</summary>
     public static class GraphLimits
     {
-        public const int MaxProps = 64;
+        public const int MaxProps = 256;
         public const int MaxPropString = 256;
 
         /// <summary>Most keys one <c>prune-children</c> record may keep (bounds the keep set built by the store).</summary>

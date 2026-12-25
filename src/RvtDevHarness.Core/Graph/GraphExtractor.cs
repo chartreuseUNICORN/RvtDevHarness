@@ -635,11 +635,15 @@ namespace RvtDevHarness.Core.Graph
         {
             var level = element as Level;
             if (level == null) return;
+            ReadParameters(element, nb.Node.Props);
             try { Put(nb.Node.Props, "elevation", GraphExtractionMath.ToMetres(level.Elevation)); } catch (Exception) { }
         }
 
         private static void FillSpace(NodeBuild nb, Element element, ResolvedDoc rd, TargetCache targets)
         {
+            // First, so that this method's own names win.
+            ReadParameters(element, nb.Node.Props);
+
             string spatialKind = "area";
             if (element is Arch.Room) spatialKind = "room";
             else if (element is Mech.Space) spatialKind = "space";
@@ -657,6 +661,7 @@ namespace RvtDevHarness.Core.Graph
 
         private static void FillSystem(NodeBuild nb, Element element)
         {
+            ReadParameters(element, nb.Node.Props);
             Put(nb.Node.Props, "systemClass", element.GetType().Name);
 
             string? domain = null;
@@ -675,6 +680,7 @@ namespace RvtDevHarness.Core.Graph
 
         private static void FillElementType(NodeBuild nb, Element element)
         {
+            ReadParameters(element, nb.Node.Props);
             try
             {
                 var type = element as ElementType;
@@ -963,7 +969,7 @@ namespace RvtDevHarness.Core.Graph
                                 var v = p.AsDouble();
                                 if (double.IsNaN(v) || double.IsInfinity(v)) break;
                                 var unit = UnitOf(definition);
-                                var converted = unit == null ? v : UnitUtils.ConvertFromInternalUnits(v, unit.Id);
+                                var converted = unit?.Id == null ? v : UnitUtils.ConvertFromInternalUnits(v, unit.Id);
                                 if (double.IsNaN(converted) || double.IsInfinity(converted)) break;
                                 props[name + (unit == null ? "@internal" : unit.Suffix)] = converted;
                                 collected++;
@@ -985,13 +991,14 @@ namespace RvtDevHarness.Core.Graph
 
         private sealed class PropertyUnit
         {
-            public PropertyUnit(ForgeTypeId id, string suffix)
+            public PropertyUnit(ForgeTypeId? id, string suffix)
             {
                 Id = id;
                 Suffix = suffix;
             }
 
-            public ForgeTypeId Id { get; }
+            /// <summary>Null for a number without a unit, which is written as it is.</summary>
+            public ForgeTypeId? Id { get; }
 
             public string Suffix { get; }
         }
@@ -1001,7 +1008,7 @@ namespace RvtDevHarness.Core.Graph
         private static readonly Lazy<Dictionary<string, PropertyUnit>> Units = new Lazy<Dictionary<string, PropertyUnit>>(() =>
         {
             var units = new Dictionary<string, PropertyUnit>(StringComparer.Ordinal);
-            void Add(ForgeTypeId unit, string suffix, params ForgeTypeId[] specs)
+            void Add(ForgeTypeId? unit, string suffix, params ForgeTypeId[] specs)
             {
                 foreach (var spec in specs) units[spec.TypeId] = new PropertyUnit(unit, suffix);
             }
@@ -1010,13 +1017,18 @@ namespace RvtDevHarness.Core.Graph
             Add(UnitTypeId.Meters, "", SpecTypeId.Length, SpecTypeId.Distance, SpecTypeId.DuctSize, SpecTypeId.DuctInsulationThickness,
                 SpecTypeId.DuctLiningThickness, SpecTypeId.PipeSize, SpecTypeId.PipeDimension, SpecTypeId.PipeInsulationThickness,
                 SpecTypeId.ConduitSize, SpecTypeId.CableTraySize, SpecTypeId.SectionDimension, SpecTypeId.BarDiameter,
-                SpecTypeId.ReinforcementLength, SpecTypeId.ReinforcementCover);
+                SpecTypeId.ReinforcementLength, SpecTypeId.ReinforcementCover, SpecTypeId.HvacRoughness, SpecTypeId.PipingRoughness);
+            Add(null, "", SpecTypeId.Number, SpecTypeId.Factor);
             Add(UnitTypeId.SquareMeters, "_m2", SpecTypeId.Area);
             Add(UnitTypeId.CubicMeters, "_m3", SpecTypeId.Volume);
             Add(UnitTypeId.Degrees, "_deg", SpecTypeId.Angle, SpecTypeId.RotationAngle);
+            Add(UnitTypeId.SlopeDegrees, "_deg", SpecTypeId.Slope, SpecTypeId.HvacSlope, SpecTypeId.PipingSlope);
             Add(UnitTypeId.LitersPerSecond, "_L_per_s", SpecTypeId.AirFlow, SpecTypeId.Flow);
             Add(UnitTypeId.MetersPerSecond, "_m_per_s", SpecTypeId.HvacVelocity, SpecTypeId.PipingVelocity);
             Add(UnitTypeId.Pascals, "_Pa", SpecTypeId.HvacPressure, SpecTypeId.PipingPressure);
+            Add(UnitTypeId.PascalsPerMeter, "_Pa_per_m", SpecTypeId.HvacFriction, SpecTypeId.PipingFriction);
+            Add(UnitTypeId.LitersPerSecondSquareMeter, "_L_per_s_m2", SpecTypeId.AirFlowDensity);
+            Add(UnitTypeId.WattsPerSquareMeter, "_W_per_m2", SpecTypeId.HvacPowerDensity);
             Add(UnitTypeId.Celsius, "_C", SpecTypeId.HvacTemperature, SpecTypeId.PipingTemperature);
             Add(UnitTypeId.Watts, "_W", SpecTypeId.HvacPower, SpecTypeId.ElectricalPower, SpecTypeId.Wattage, SpecTypeId.CoolingLoad, SpecTypeId.HeatingLoad);
             Add(UnitTypeId.VoltAmperes, "_VA", SpecTypeId.ApparentPower);

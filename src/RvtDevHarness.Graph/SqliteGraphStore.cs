@@ -628,12 +628,11 @@ drop table if exists edge; drop table if exists node;";
             {
                 ct.ThrowIfCancellationRequested();
                 var names = new List<string>();
-                using (var r = Bind("select distinct p.key from node n, json_each(n.props) p where $0 is null or n.kind = $0", kind).ExecuteReader())
+                using (var r = Bind("select p.key from node n, json_each(n.props) p where $0 is null or n.kind = $0 group by p.key order by count(*) desc, p.key", kind).ExecuteReader())
                 {
                     while (r.Read()) names.Add(r.GetString(0));
                 }
 
-                names.Sort(StringComparer.Ordinal);
                 return names;
             }
 

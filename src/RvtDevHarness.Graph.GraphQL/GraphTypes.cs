@@ -299,7 +299,7 @@ namespace RvtDevHarness.Graph
             d.Field("boundingBox").Type<BoundingBoxGql>().Resolve(ctx => ctx.Parent<GraphNode>().Bbox);
             d.Field("props")
                 .Type<NonNullType<ListType<NonNullType<PropGql>>>>()
-                .ListSize(assumedSize: GraphLimits.MaxProps, requireOneSlicingArgument: false)
+                .ListSize(assumedSize: 64, requireOneSlicingArgument: false)
                 .Resolve(ctx =>
                 {
                     if (IsTripped(ctx)) return Array.Empty<PropEntry>();

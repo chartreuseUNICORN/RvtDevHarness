@@ -124,6 +124,7 @@ namespace RvtDevHarness.Graph
         IReadOnlyDictionary<string, long> Categories(string kind);
 
         /// <summary>Every property name used by a kind (null: by any node), ordinal-sorted.</summary>
+        /// <summary>The names in use, those on the most nodes first.</summary>
         IReadOnlyList<string> PropertyNames(string? kind, CancellationToken ct);
     }
 

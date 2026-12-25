@@ -113,7 +113,8 @@ namespace RvtDevHarness.Graph
 
             public IReadOnlyList<string> PropertyNames(string? kind, CancellationToken ct)
             {
-                return Scan(new GraphScan(kind, null), ct).SelectMany(r => r.Props.Keys).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+                return Scan(new GraphScan(kind, null), ct).SelectMany(r => r.Props.Keys).GroupBy(n => n, StringComparer.Ordinal)
+                    .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Select(g => g.Key).ToList();
             }
         }
     }

@@ -226,17 +226,17 @@ namespace RvtDevHarness.Tests.Unit
         public void Props_Caps_Enforced()
         {
             var node = MakeNode("element");
-            for (var i = 99; i >= 0; i--)
+            for (var i = GraphLimits.MaxProps + 35; i >= 0; i--)
             {
                 node.Props["k" + i.ToString("D3")] = "v" + i;
             }
             var back = GraphBatchFormat.DecodeNode(GraphBatchFormat.EncodeNode(node));
-            Assert.That(back.Props.Count, Is.EqualTo(64));
-            for (var i = 0; i < 64; i++)
+            Assert.That(back.Props.Count, Is.EqualTo(GraphLimits.MaxProps));
+            for (var i = 0; i < GraphLimits.MaxProps; i++)
             {
                 Assert.That(back.Props.ContainsKey("k" + i.ToString("D3")), Is.True, "k" + i);
             }
-            Assert.That(back.Props.ContainsKey("k064"), Is.False);
+            Assert.That(back.Props.ContainsKey("k" + GraphLimits.MaxProps.ToString("D3")), Is.False);
 
             var node2 = MakeNode("element");
             node2.Props["long"] = new string('x', 1000);
@@ -275,7 +275,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeNode(NodeJson(",\"props\":[1]")));
 
             var sb = new System.Text.StringBuilder(",\"props\":{");
-            for (var i = 0; i < 65; i++)
+            for (var i = 0; i < GraphLimits.MaxProps + 1; i++)
             {
                 if (i > 0) sb.Append(',');
                 sb.Append("\"k").Append(i).Append("\":1");
@@ -284,13 +284,13 @@ namespace RvtDevHarness.Tests.Unit
             Assert.Throws<GraphFormatException>(() => GraphBatchFormat.DecodeNode(NodeJson(sb.ToString())));
 
             var ok = new System.Text.StringBuilder(",\"props\":{");
-            for (var i = 0; i < 64; i++)
+            for (var i = 0; i < GraphLimits.MaxProps; i++)
             {
                 if (i > 0) ok.Append(',');
                 ok.Append("\"k").Append(i).Append("\":1");
             }
             ok.Append('}');
-            Assert.That(GraphBatchFormat.DecodeNode(NodeJson(ok.ToString())).Props.Count, Is.EqualTo(64));
+            Assert.That(GraphBatchFormat.DecodeNode(NodeJson(ok.ToString())).Props.Count, Is.EqualTo(GraphLimits.MaxProps));
 
             Assert.Throws<GraphFormatException>(
                 () => GraphBatchFormat.DecodeNode(NodeJson(",\"props\":{\"x\":\"" + new string('z', 257) + "\"}")));
