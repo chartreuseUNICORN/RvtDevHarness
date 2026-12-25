@@ -22,10 +22,10 @@ namespace RvtDevHarness.Core.Graph
     // caches (link frames, the id cache, the listed-document keys) that hold plain data (no Revit object survives a
     // call except in a local).
     //
-    // Frames and units (v1): node and prop numbers are metres. Host elements are in the host model frame; link
+    // Frames and units (v1): boxes and lengths are metres. Host elements are in the host model frame; link
     // elements are carried into the host frame with the link instance's total transform. Shared coordinates
-    // (ProjectLocation) are NOT applied. Only Length parameters are converted; other doubles keep their raw
-    // internal value under "<name>@internal".
+    // (ProjectLocation) are NOT applied. Lengths keep their name; the other quantities in Units carry the unit
+    // as a suffix ("Area_m2"); any other double keeps its raw internal value under "<name>@internal".
 
     internal sealed class GraphExtractor : IGraphSource
     {
@@ -684,12 +684,7 @@ namespace RvtDevHarness.Core.Graph
 
             Put(nb.Node.Props, "typeName", nb.Node.Name);
 
-            try
-            {
-                var category = element.Category;
-                if (category != null) Put(nb.Node.Props, "categoryName", category.Name);
-            }
-            catch (Exception) { }
+            FillCategory(nb, element);
         }
 
         private void FillLinkInstance(NodeBuild nb, Element element, ResolvedDoc rd)
@@ -743,19 +738,21 @@ namespace RvtDevHarness.Core.Graph
             catch (Exception) { }
         }
 
-        private void FillElement(NodeBuild nb, Element element, ResolvedDoc rd, TargetCache targets)
+        // The name people and agents use ("Ducts"), in Revit's language. The categories that an import made are left out.
+        private static void FillCategory(NodeBuild nb, Element element)
         {
             try
             {
                 var category = element.Category;
-                if (category != null)
-                {
-                    var bic = category.BuiltInCategory.ToString();
-                    nb.Node.Category = bic.StartsWith("OST_", StringComparison.Ordinal) ? bic : null;
-                }
+                if (category != null && category.BuiltInCategory.ToString().StartsWith("OST_", StringComparison.Ordinal))
+                    nb.Node.Category = category.Name;
             }
             catch (Exception) { }
+        }
 
+        private void FillElement(NodeBuild nb, Element element, ResolvedDoc rd, TargetCache targets)
+        {
+            FillCategory(nb, element);
             nb.Node.IfcClass = ReadIfcClass(element);
             // A link element whose frame could not be read would be written in the LINK's own coordinates: no box then.
             nb.Node.Bbox = (!rd.IsHost && rd.Frame == null) ? null : ReadBox(element, rd.Frame);
@@ -965,16 +962,10 @@ namespace RvtDevHarness.Core.Graph
                             {
                                 var v = p.AsDouble();
                                 if (double.IsNaN(v) || double.IsInfinity(v)) break;
-                                if (IsLength(definition))
-                                {
-                                    var metres = UnitUtils.ConvertFromInternalUnits(v, UnitTypeId.Meters);
-                                    if (double.IsNaN(metres) || double.IsInfinity(metres)) break;
-                                    props[name] = metres;
-                                }
-                                else
-                                {
-                                    props[name + "@internal"] = v;
-                                }
+                                var unit = UnitOf(definition);
+                                var converted = unit == null ? v : UnitUtils.ConvertFromInternalUnits(v, unit.Id);
+                                if (double.IsNaN(converted) || double.IsInfinity(converted)) break;
+                                props[name + (unit == null ? "@internal" : unit.Suffix)] = converted;
                                 collected++;
                                 break;
                             }
@@ -992,16 +983,59 @@ namespace RvtDevHarness.Core.Graph
             }
         }
 
-        private static bool IsLength(Definition definition)
+        private sealed class PropertyUnit
+        {
+            public PropertyUnit(ForgeTypeId id, string suffix)
+            {
+                Id = id;
+                Suffix = suffix;
+            }
+
+            public ForgeTypeId Id { get; }
+
+            public string Suffix { get; }
+        }
+
+        // The unit a quantity is written in, by the TypeId of its spec. Built on first use, because constructing this class
+        // must not touch the Revit API.
+        private static readonly Lazy<Dictionary<string, PropertyUnit>> Units = new Lazy<Dictionary<string, PropertyUnit>>(() =>
+        {
+            var units = new Dictionary<string, PropertyUnit>(StringComparer.Ordinal);
+            void Add(ForgeTypeId unit, string suffix, params ForgeTypeId[] specs)
+            {
+                foreach (var spec in specs) units[spec.TypeId] = new PropertyUnit(unit, suffix);
+            }
+
+            // Lengths have no suffix: they are metres like every box.
+            Add(UnitTypeId.Meters, "", SpecTypeId.Length, SpecTypeId.Distance, SpecTypeId.DuctSize, SpecTypeId.DuctInsulationThickness,
+                SpecTypeId.DuctLiningThickness, SpecTypeId.PipeSize, SpecTypeId.PipeDimension, SpecTypeId.PipeInsulationThickness,
+                SpecTypeId.ConduitSize, SpecTypeId.CableTraySize, SpecTypeId.SectionDimension, SpecTypeId.BarDiameter,
+                SpecTypeId.ReinforcementLength, SpecTypeId.ReinforcementCover);
+            Add(UnitTypeId.SquareMeters, "_m2", SpecTypeId.Area);
+            Add(UnitTypeId.CubicMeters, "_m3", SpecTypeId.Volume);
+            Add(UnitTypeId.Degrees, "_deg", SpecTypeId.Angle, SpecTypeId.RotationAngle);
+            Add(UnitTypeId.LitersPerSecond, "_L_per_s", SpecTypeId.AirFlow, SpecTypeId.Flow);
+            Add(UnitTypeId.MetersPerSecond, "_m_per_s", SpecTypeId.HvacVelocity, SpecTypeId.PipingVelocity);
+            Add(UnitTypeId.Pascals, "_Pa", SpecTypeId.HvacPressure, SpecTypeId.PipingPressure);
+            Add(UnitTypeId.Celsius, "_C", SpecTypeId.HvacTemperature, SpecTypeId.PipingTemperature);
+            Add(UnitTypeId.Watts, "_W", SpecTypeId.HvacPower, SpecTypeId.ElectricalPower, SpecTypeId.Wattage, SpecTypeId.CoolingLoad, SpecTypeId.HeatingLoad);
+            Add(UnitTypeId.VoltAmperes, "_VA", SpecTypeId.ApparentPower);
+            Add(UnitTypeId.Amperes, "_A", SpecTypeId.Current);
+            Add(UnitTypeId.Volts, "_V", SpecTypeId.ElectricalPotential);
+            return units;
+        });
+
+        /// <summary>Null for a quantity that is not in the table; it is written in Revit's internal units.</summary>
+        private static PropertyUnit? UnitOf(Definition definition)
         {
             try
             {
                 var dataType = definition.GetDataType();
-                return dataType != null && dataType.Equals(SpecTypeId.Length);
+                return dataType != null && Units.Value.TryGetValue(dataType.TypeId, out var unit) ? unit : null;
             }
             catch (Exception)
             {
-                return false;
+                return null;
             }
         }
 

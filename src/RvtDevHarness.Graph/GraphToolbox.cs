@@ -21,7 +21,7 @@ namespace RvtDevHarness.Graph
         public const int MaxResultBytes = 16 * 1024;
 
         /// <summary>What an agent needs to know before its first call. <see cref="SqlGuide"/> is the part about the sql tool.</summary>
-        public const string Guide = @"The Revit model as a graph: nodes (kinds: element, element-type, level, space, system, connector, document, link-instance) joined by directed edges (on-level, in-space, in-system, hosted-on, instance-of, in-model, has-connector, connects-to, links-to). Lengths are metres.
+        public const string Guide = @"The Revit model as a graph: nodes (kinds: element, element-type, level, space, system, connector, document, link-instance) joined by directed edges (on-level, in-space, in-system, hosted-on, instance-of, in-model, has-connector, connects-to, links-to). Lengths are metres; other quantities have the unit in the property name (Area_m2, Flow_L_per_s), or end in @internal when they are in Revit's own units (feet-based).
 Tools:
 - overview {}: documents (the scanned model and its links), levels, element counts per category, systems, property names. Start here.
 - find {filter..., order_by?, desc?, fields?: [extra columns], limit?, offset?, group_by?: [fields], measures?: [""sum:Area_m2""]}: elements that match, or one row per group with its count and measures (sum, avg, min, max). Set kind to look at spaces, levels, systems or types.

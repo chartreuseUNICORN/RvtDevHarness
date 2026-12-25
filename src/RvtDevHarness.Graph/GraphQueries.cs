@@ -48,6 +48,7 @@ namespace RvtDevHarness.Graph
         private long _visits;
 
         private Dictionary<string, string>? _titles;
+        private readonly Dictionary<string, List<string>> _categories = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
         public GraphQueries(IGraphView view, CancellationToken ct = default)
             : this(view, MaxVisits, ct)
@@ -106,6 +107,12 @@ namespace RvtDevHarness.Graph
 
         /// <summary>The title of a document, which is what agents and people know it by; its key when two documents share the title.</summary>
         public string DocumentTitle(string key) => Titles.TryGetValue(key, out var title) ? title : key;
+
+        private IEnumerable<string> Categories(string kind)
+        {
+            if (!_categories.TryGetValue(kind, out var names)) _categories[kind] = names = _view.Categories(kind).Keys.ToList();
+            return names;
+        }
 
         private Dictionary<string, string> Titles
         {
@@ -294,6 +301,13 @@ namespace RvtDevHarness.Graph
                     _documents = new HashSet<string>(q.Titles.Where(t => t.Key == f.Document || Like(t.Value, f.Document)).Select(t => t.Key), StringComparer.Ordinal);
                     if (_documents.Count == 0)
                         throw new GraphStoreException("unknown-name", "no document is named '" + f.Document + "'; the graph holds " + string.Join(", ", q.Titles.Values.Select(t => "'" + t + "'")));
+                }
+
+                if (f.Category != null)
+                {
+                    var kinds = f.Kind is null ? GraphNodeKinds.All : new[] { f.Kind };
+                    if (!kinds.Any(k => q.Categories(k).Any(c => Like(c, f.Category))))
+                        throw new GraphStoreException("unknown-name", "the model has no " + (f.Kind ?? "node") + " of category '" + f.Category + "'; overview lists the categories it has");
                 }
 
                 _levels = Named(GraphNodeKinds.Level, f.Level);

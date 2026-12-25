@@ -297,8 +297,17 @@ namespace RvtDevHarness.Tests.Unit
             var a = Ok("find", "{\"kind\":\"space\",\"group_by\":[\"level\"],\"measures\":[\"sum:Area_m2\",\"avg:Area_m2\",\"min:Area_m2\",\"max:Area_m2\"],\"order_by\":\"sum:Area_m2\"}");
             Assert.That(Json(a["rows"]), Is.EqualTo("[[\"Level 2\",\"L2\",1,10,10,10,10],[\"Level 1\",\"L1\",2,50.5,25.25,20.5,30]]"));
             Assert.That(Json(Ok("find", "{\"category\":\"Ducts\",\"measures\":[\"count\"]}")["rows"]), Is.EqualTo("[[3]]"));
-            var none = Ok("find", "{\"category\":\"Roofs\",\"measures\":[\"sum:Flow\"]}");
+            var none = Ok("find", "{\"category\":\"Ducts\",\"name\":\"no such duct\",\"measures\":[\"sum:Flow\"]}");
             Assert.That(Json(none["rows"]), Is.EqualTo("[[0,null]]"));
+        }
+
+        [TestCase("{\"category\":\"Roofs\"}")]
+        [TestCase("{\"category\":\"OST_DuctCurves\"}")]
+        [TestCase("{\"kind\":\"space\",\"category\":\"Ducts\"}")]
+        [TestCase("{\"kind\":\"space\",\"related\":[{\"edge\":\"in-space\",\"direction\":\"in\",\"to\":{\"category\":\"Roofs\"}}]}")]
+        public void Find_RefusesACategoryTheModelDoesNotHave(string args)
+        {
+            Assert.That(Refused("find", args), Is.EqualTo("unknown-name"));
         }
 
         // ---- connectivity ------------------------------------------------------------------------------
