@@ -720,7 +720,9 @@ namespace RvtDevHarness.Core.Graph
                     writerError = _writerError;
                 }
 
+                var pendingIds = (long)Journal.PendingIdCount;
                 var pump = _pump;
+                if (pump != null) pendingIds += pump.InFlightIds; // after the journal's count, see InFlightIds
                 var pumpError = pump == null ? null : pump.LastError;
                 var droppedForeignEdges = pump == null ? 0L : pump.DroppedForeignEdges;
                 var droppedPrunedTargetEdges = pump == null ? 0L : pump.DroppedPrunedTargetEdges;
@@ -752,7 +754,7 @@ namespace RvtDevHarness.Core.Graph
                     },
                     ["lastDeltaSeq"] = writer == null ? 0L : writer.LastDeltaSeq,
                     ["lastError"] = buildError ?? pumpError ?? writerError,
-                    ["pendingDeltaIds"] = (long)Journal.PendingIdCount,
+                    ["pendingDeltaIds"] = pendingIds,
                     ["needsRebuild"] = needsRebuild,
                     ["stale"] = new Dictionary<string, object?>(StringComparer.Ordinal)
                     {

@@ -23,7 +23,7 @@ namespace RvtDevHarness.Graph
         /// <summary>What an agent needs to know before its first call. <see cref="SqlGuide"/> is the part about the sql tool.</summary>
         public const string Guide = @"The Revit model as a graph: nodes (kinds: element, element-type, level, space, system, connector, document, link-instance) joined by directed edges (on-level, in-space, in-system, hosted-on, instance-of, in-model, has-connector, connects-to, links-to). Lengths are metres.
 Tools:
-- overview {}: levels, element counts per category, systems, property names. Start here.
+- overview {}: documents (the scanned model and its links), levels, element counts per category, systems, property names. Start here.
 - find {filter..., order_by?, desc?, fields?: [extra columns], limit?, offset?, group_by?: [fields], measures?: [""sum:Area_m2""]}: elements that match, or one row per group with its count and measures (sum, avg, min, max). Set kind to look at spaces, levels, systems or types.
 - get {ids}: everything about each node: properties, box, level, space, systems, type, host, hosted elements, connected elements.
 - trace {start, within?: filter, stop_at?: filter, without?: [ids], max_hops?, match?: filter, group_by?, farthest_first?, fields?, limit?}: every element reachable through connections, with its number of hops. within keeps the walk inside matching elements, match only selects what is listed.
@@ -31,15 +31,15 @@ Tools:
 - path {from, to, within?, without?}: the shortest connected route, with the elements strictly between.
 - relate {a, b, via?: [edge kinds], max_hops?}: how two nodes are related: what they share, their connected route, and the shortest chain over any relationships.
 - near {a: filter, b: filter, max_distance, nearest_only?, limit?}: pairs whose boxes are within a distance (0 = touching or overlapping), nearest first.
-Filter: {kind?, category?, name?, level?, space?, system?, connected?, ids?, where?: {field: value or {gt|ge|lt|le|ne|contains|exists: value}}, related?: [{edge, direction?: ""out""|""in"", none?: true, to?: filter}]}. Text matches the whole value ignoring case; * stands for anything, as in ""*Supply Air*"". Example, spaces without lighting: {""kind"":""space"",""related"":[{""edge"":""in-space"",""direction"":""in"",""none"":true,""to"":{""category"":""Lighting Fixtures""}}]}.
+Filter: {kind?, document?, category?, name?, level?, space?, system?, connected?, ids?, where?: {field: value or {gt|ge|lt|le|ne|contains|exists: value}}, related?: [{edge, direction?: ""out""|""in"", none?: true, to?: filter}]}. Text matches the whole value ignoring case; * stands for anything, as in ""*Supply Air*"". Example, spaces without lighting: {""kind"":""space"",""related"":[{""edge"":""in-space"",""direction"":""in"",""none"":true,""to"":{""category"":""Lighting Fixtures""}}]}.
 Fields: name, category, kind, uid, ifc_class, document, min_x..max_z, connections (number of directly connected elements), level, space, system, host, type, or any property name.
 An id is an element's uid.";
 
         public const string SqlGuide = @"- sql {query, limit?}: one read-only SQLite SELECT, for anything the other tools do not cover. Tables:
   node(node_id, uid, key, document, kind, name, category, ifc_class, min_x..max_z, props JSON, transform). props ->> 'Area_m2' reads a property.
   edge(kind, from_node, to_node): on-level, in-space, in-system, instance-of, in-model go from the element to the level, space, system, type, document; hosted-on from the hosted element to its host; has-connector from the element to its connector; connects-to between connectors.
-  view element(node_id, uid, name, category, ifc_class, document, level, space, space_uid, host_uid, min_x..max_z, props): one row per element.
-  view connection(from_node, to_node): elements joined to each other, listed both ways. For reachability use a recursive CTE with UNION (not UNION ALL) over it.
+  view element(node_id, uid, name, category, ifc_class, document (its title; node.document is a key), level, space, space_uid, host_uid, min_x..max_z, props): one row per element.
+  view connection(from_node, to_node): elements joined to each other, every joint once in either direction. For reachability use a recursive CTE with UNION (not UNION ALL) over it.
   box(node_id, min_x, max_x, min_y, max_y, min_z, max_z): R*Tree over all boxes, for spatial joins.";
 
         private const int MaxSharedRows = 100;
@@ -191,7 +191,7 @@ An id is an element's uid.";
                 var systems = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.System }, "name").Select(r => r.Name).Distinct().ToList();
                 return new Dictionary<string, object?>
                 {
-                    ["documents"] = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Document }).Select(r => r.Name).ToArray(),
+                    ["documents"] = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Document }).Select(r => _q.DocumentTitle(r.Document)).ToArray(),
                     ["levels"] = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Level }, "name").Select(r => r.Name).ToArray(),
                     ["nodes"] = counts.NodesByKind.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => (object?)p.Value),
                     ["edges"] = counts.EdgesByKind.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => (object?)p.Value),

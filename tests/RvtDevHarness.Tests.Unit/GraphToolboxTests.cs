@@ -216,6 +216,14 @@ namespace RvtDevHarness.Tests.Unit
 
         private string Found(string args) => Column(Ok("find", args), "id");
 
+        [Test]
+        public void Document_IsKnownByItsTitle_AndAnUnknownOneIsRefused()
+        {
+            Assert.That(Json(Ok("overview", "{}")["documents"]), Is.EqualTo("[\"Model\"]"));
+            Assert.That(Column(Ok("find", "{\"name\":\"Wall\",\"fields\":[\"document\"]}"), "document"), Is.EqualTo("Model"));
+            Assert.That(Refused("find", "{\"document\":\"Other\"}"), Is.EqualTo("unknown-name"));
+        }
+
         // ---- find --------------------------------------------------------------------------------------
 
         [TestCase("{\"category\":\"air terminals\"}", "A1,A2,A3")]
@@ -223,6 +231,9 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("{\"name\":\"Pump:*\"}", "P1,P2")]
         [TestCase("{\"name\":\"pump:b\"}", "P2")]
         [TestCase("{\"name\":\"*i*e\",\"level\":\"Level 1\",\"category\":\"Pipe*\"}", "W1,TW")]
+        [TestCase("{\"document\":\"mod*\",\"category\":\"Mechanical Equipment\"}", "P1,P2")]
+        [TestCase("{\"document\":\"m\",\"name\":\"Wall\"}", "WL")]
+        [TestCase("{\"where\":{\"document\":\"Model\"},\"name\":\"Wall\"}", "WL")]
         [TestCase("{\"space\":\"Hall\"}", "P1,D1,A1,A2")]
         [TestCase("{\"space\":\"R2\"}", "A2")]
         [TestCase("{\"system\":\"Water\",\"level\":\"L2\"}", "P2,W2")]
@@ -699,6 +710,25 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(First(@"with recursive r(id) as (select node_id from node where uid = 'A1' union select to_node from r join connection on from_node = r.id)
                 select count(*) from r"), Is.EqualTo("11"));
             Assert.That(First("select count(*) from box b join node n using(node_id) where n.kind = 'element' and b.min_x < 5"), Is.EqualTo("3"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Sql_AConnectionIsListedOnceEachWay_HoweverItIsStored(bool bothWays)
+        {
+            GraphNode Node(string uid, string kind) => new GraphNode { Key = "m|" + uid, Kind = kind, Document = "m", Uid = uid, Name = uid, Props = new Dictionary<string, object?>() };
+            var edges = new List<GraphEdge>
+            {
+                new GraphEdge(GraphEdgeKinds.HasConnector, "m|A", "m|A#1"), new GraphEdge(GraphEdgeKinds.HasConnector, "m|B", "m|B#1"),
+                new GraphEdge(GraphEdgeKinds.ConnectsTo, "m|A#1", "m|B#1"),
+            };
+            if (bothWays) edges.Add(new GraphEdge(GraphEdgeKinds.ConnectsTo, "m|B#1", "m|A#1"));
+            using (var store = new SqliteGraphStore(Path.Combine(_dir, "ways" + bothWays + ".db")))
+            {
+                store.BulkLoad(new[] { Node("A", GraphNodeKinds.Element), Node("B", GraphNodeKinds.Element), Node("A#1", GraphNodeKinds.Connector), Node("B#1", GraphNodeKinds.Connector) }, edges);
+                var rows = GraphSql.Query(store, "select f.uid || t.uid from connection join node f on f.node_id = from_node join node t on t.node_id = to_node order by 1").Rows;
+                Assert.That(rows.Select(r => r[0]), Is.EqualTo(new[] { "AB", "BA" }));
+            }
         }
 
         [TestCase("delete from node")]

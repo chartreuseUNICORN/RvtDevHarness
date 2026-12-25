@@ -38,6 +38,7 @@ namespace RvtDevHarness.Core.Graph
         private readonly Func<long> _clockMs;
         private volatile string? _lastError;
         private int _failures; // UI thread only
+        private volatile int _inFlight;
         private long _droppedForeignEdges; // Interlocked
         private long _droppedPrunedTargetEdges; // Interlocked
 
@@ -64,6 +65,15 @@ namespace RvtDevHarness.Core.Graph
         public string? LastError
         {
             get { return _lastError; }
+        }
+
+        /// <summary>
+        /// Pending ids the running pump has taken from the journal and not yet written to a file; 0 when no pump runs. Read it AFTER
+        /// <see cref="DeltaJournal.PendingIdCount"/>: an id is then never missed, only sometimes counted in both. Safe from any thread.
+        /// </summary>
+        public int InFlightIds
+        {
+            get { return _inFlight; }
         }
 
         /// <summary>
@@ -110,6 +120,7 @@ namespace RvtDevHarness.Core.Graph
                 var startMs = _clockMs();
                 var readAny = false; // the first sub-batch of a pump is exempt from the budget check (progress guarantee)
                 var dropped = 0;     // foreign-From edges seen in this pump; counted only once the pump succeeds
+                _inFlight = _journal.PendingIdCount; // before the drain, so a status request never sees neither
                 batch = _journal.Drain(MaxIdsPerPump);
 
                 // The file order is fixed: replace-document, deletes, upserts, prune-children, replace-out-edges.
@@ -189,6 +200,10 @@ namespace RvtDevHarness.Core.Graph
             {
                 RecordFailure(ex, batch, currentDoc);
                 return 0;
+            }
+            finally
+            {
+                _inFlight = 0;
             }
         }
 

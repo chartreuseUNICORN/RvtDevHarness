@@ -45,7 +45,7 @@ namespace RvtDevHarness.Graph
     public sealed class SqliteGraphStore : IGraphWriter, IGraphViewSource, IDisposable
     {
         /// <summary>Goes up when the tables change. A file with another version is refused; the graph is rebuilt from Revit, not migrated.</summary>
-        public const int SchemaVersion = 1;
+        public const int SchemaVersion = 2;
 
         private const string Schema = @"
 create table node(
@@ -60,13 +60,16 @@ create table edge(kind text not null, from_node integer not null, to_node intege
 create index edge_in on edge(to_node, kind, from_node);
 create virtual table box using rtree(node_id, min_x, max_x, min_y, max_y, min_z, max_z);
 create table stale_document(document text primary key) without rowid;
-create view element as select n.node_id, n.uid, n.name, n.category, n.ifc_class, n.document,
+create view element as select n.node_id, n.uid, n.name, n.category, n.ifc_class,
+  (select d.name from node d where d.kind = 'document' and d.document = n.document) as document,
   (select l.name from edge e join node l on l.node_id = e.to_node where e.from_node = n.node_id and e.kind = 'on-level') as level,
   (select s.name from edge e join node s on s.node_id = e.to_node where e.from_node = n.node_id and e.kind = 'in-space') as space,
   (select s.uid from edge e join node s on s.node_id = e.to_node where e.from_node = n.node_id and e.kind = 'in-space') as space_uid,
   (select h.uid from edge e join node h on h.node_id = e.to_node where e.from_node = n.node_id and e.kind = 'hosted-on') as host_uid,
   n.min_x, n.min_y, n.min_z, n.max_x, n.max_y, n.max_z, n.props
   from node n where n.kind = 'element';
+-- A joint is stored in one direction or in both; the second half adds only the direction that is missing. Not a UNION, which
+-- SQLite would build in full before every join with it.
 create view connection as
   select a.from_node as from_node, b.from_node as to_node from edge a cross join edge c cross join edge b
     where a.kind = 'has-connector' and c.kind = 'connects-to' and c.from_node = a.to_node
@@ -74,7 +77,8 @@ create view connection as
   union all
   select a.from_node, b.from_node from edge a cross join edge c cross join edge b
     where a.kind = 'has-connector' and c.kind = 'connects-to' and c.to_node = a.to_node
-      and b.kind = 'has-connector' and b.to_node = c.from_node and b.from_node <> a.from_node;";
+      and b.kind = 'has-connector' and b.to_node = c.from_node and b.from_node <> a.from_node
+      and not exists (select 1 from edge s where s.from_node = a.to_node and s.kind = 'connects-to' and s.to_node = c.from_node);";
 
         private const string DropSchema = @"
 drop view if exists connection; drop view if exists element; drop table if exists stale_document; drop table if exists box;

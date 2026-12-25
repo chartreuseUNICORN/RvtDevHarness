@@ -275,6 +275,26 @@ namespace RvtDevHarness.Tests.Unit
         // ---- DeltaPump: records ---------------------------------------------------------------------
 
         [Test]
+        public void InFlightIds_CountsWhatThePumpHoldsUntilItIsWritten()
+        {
+            PublishGeneration();
+            _journal.RecordModified("host", new long[] { 11, 12 });
+            var during = -1;
+            var pending = -1;
+            _source.OnRead = (_, __, ___) =>
+            {
+                pending = _journal.PendingIdCount;
+                during = _pump.InFlightIds;
+            };
+
+            _pump.Pump(1000);
+
+            Assert.That(pending, Is.Zero, "the journal alone would say that nothing is waiting");
+            Assert.That(during, Is.EqualTo(2));
+            Assert.That(_pump.InFlightIds, Is.Zero);
+        }
+
+        [Test]
         public void Pump_UpsertsAndEdges_OneFile()
         {
             PublishGeneration();

@@ -47,6 +47,8 @@ namespace RvtDevHarness.Graph
         private readonly long _maxVisits;
         private long _visits;
 
+        private Dictionary<string, string>? _titles;
+
         public GraphQueries(IGraphView view, CancellationToken ct = default)
             : this(view, MaxVisits, ct)
         {
@@ -102,6 +104,23 @@ namespace RvtDevHarness.Graph
             return GraphFields.BuiltIn.Contains(field) || GraphFields.Relations.Contains(field) ? null : field;
         }
 
+        /// <summary>The title of a document, which is what agents and people know it by; its key when two documents share the title.</summary>
+        public string DocumentTitle(string key) => Titles.TryGetValue(key, out var title) ? title : key;
+
+        private Dictionary<string, string> Titles
+        {
+            get
+            {
+                if (_titles is null)
+                {
+                    var documents = _view.Scan(new GraphScan(GraphNodeKinds.Document, null), _ct).ToList();
+                    _titles = documents.ToDictionary(d => d.Document, d => documents.Count(o => o.Name == d.Name) == 1 ? d.Name : d.Document, StringComparer.Ordinal);
+                }
+
+                return _titles;
+            }
+        }
+
         /// <summary>The value of a field that is not a relation; null when the node does not have it.</summary>
         public object? Value(GraphRow row, string field)
         {
@@ -115,7 +134,7 @@ namespace RvtDevHarness.Graph
                 case "kind": return row.Kind;
                 case "uid": return row.Uid;
                 case "ifc_class": return row.IfcClass;
-                case "document": return row.Document;
+                case "document": return DocumentTitle(row.Document);
                 case GraphFields.Connections: return Joined(row.Id).Count;
             }
 
@@ -234,6 +253,7 @@ namespace RvtDevHarness.Graph
             private readonly GraphQueries _q;
             private readonly GraphFilter _f;
             private readonly HashSet<long>? _ids;
+            private readonly HashSet<string>? _documents;
             private readonly HashSet<long>? _levels;
             private readonly HashSet<long>? _spaces;
             private readonly HashSet<long>? _systems;
@@ -269,6 +289,13 @@ namespace RvtDevHarness.Graph
                 }
 
                 if (f.Ids != null) _ids = new HashSet<long>(q.ResolveAll(f.Ids, "ids").Select(r => r.Id));
+                if (f.Document != null)
+                {
+                    _documents = new HashSet<string>(q.Titles.Where(t => t.Key == f.Document || Like(t.Value, f.Document)).Select(t => t.Key), StringComparer.Ordinal);
+                    if (_documents.Count == 0)
+                        throw new GraphStoreException("unknown-name", "no document is named '" + f.Document + "'; the graph holds " + string.Join(", ", q.Titles.Values.Select(t => "'" + t + "'")));
+                }
+
                 _levels = Named(GraphNodeKinds.Level, f.Level);
                 _spaces = Named(GraphNodeKinds.Space, f.Space);
                 _systems = Named(GraphNodeKinds.System, f.System);
@@ -319,7 +346,7 @@ namespace RvtDevHarness.Graph
                 _q.Visit();
                 if (_ids != null && !_ids.Contains(n.Id)) return false;
                 if (_f.Kind != null && !string.Equals(n.Kind, _f.Kind, StringComparison.Ordinal)) return false;
-                if (_f.Document != null && !string.Equals(n.Document, _f.Document, StringComparison.Ordinal)) return false;
+                if (_documents != null && !_documents.Contains(n.Document)) return false;
                 if (_f.Category != null && !Like(n.Category, _f.Category)) return false;
                 if (_f.Name != null && !Like(n.Name, _f.Name)) return false;
                 if (_levels != null || _spaces != null || _systems != null || _related.Count > 0)
