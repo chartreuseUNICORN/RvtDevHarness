@@ -50,7 +50,7 @@ namespace RvtDevHarness.Mcp
         [McpServerTool(Name = "revit_graph_scan", Destructive = false, Idempotent = true, OpenWorld = false)]
         [Description("Reads the active Revit document and its links into the graph that revit_graph answers from. Changes nothing in the " +
                      "model and works while the transaction gate is closed. action \"start\" returns at once and the scan goes on in short " +
-                     "steps while Revit stays usable; call again with \"status\" until state is \"idle\" (\"building\" means still running). " +
+                     "steps, slower while the user is working in Revit; call again with \"status\" until state is \"idle\" (\"building\" means still running). " +
                      "Scan once per session, and again only when revit_graph says so or the user switched to another document.")]
         public static CallToolResult RevitGraphScan(
             CliToolRunner runner,

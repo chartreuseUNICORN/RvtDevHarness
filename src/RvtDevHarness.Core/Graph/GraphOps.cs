@@ -51,6 +51,18 @@ namespace RvtDevHarness.Core.Graph
         /// <summary>Time budget handed to one <see cref="IGraphSource.ExtractChunk"/> call.</summary>
         public int ChunkBudgetMs = 150;
 
+        /// <summary>
+        /// Says whether somebody is working in Revit right now; null means never. Asked before every chunk, on the build thread.
+        /// While it is true the scan takes shorter steps and leaves Revit alone between them.
+        /// </summary>
+        public Func<bool>? UserActive;
+
+        /// <summary>The time budget of one chunk while the user is active.</summary>
+        public int GentleChunkBudgetMs = 40;
+
+        /// <summary>Pause (on the cancel event) before each chunk while the user is active.</summary>
+        public int GentlePauseMs = 120;
+
         /// <summary>How long one dispatched work item may take before the kernel answers "timeout".</summary>
         public int ChunkTimeoutMs = 30000;
 
@@ -143,7 +155,8 @@ namespace RvtDevHarness.Core.Graph
         public static GraphOps ForKernel(IHarnessKernel kernel)
         {
             var dispatcher = new KernelGraphDispatcher(kernel);
-            return new GraphOps(dispatcher, () => BatchWriter.ForProcess(kernel.ProcessId), new DeltaJournal(), GraphBuildOptions.Default);
+            return new GraphOps(dispatcher, () => BatchWriter.ForProcess(kernel.ProcessId), new DeltaJournal(),
+                new GraphBuildOptions { UserActive = UserActivity.InThisProcess });
         }
 
         /// <summary>The extraction source; null until KG.6 wires it. Set to null by <see cref="Shutdown"/>.</summary>
@@ -454,6 +467,10 @@ namespace RvtDevHarness.Core.Graph
                 if (CancelRequested()) return Outcome.Cancelled;
                 if (cursor.Done) return Outcome.Done;
 
+                var gentle = UserActive();
+                if (gentle && _cancel.Wait(_options.GentlePauseMs)) return Outcome.Cancelled;
+                var budget = gentle ? _options.GentleChunkBudgetMs : _options.ChunkBudgetMs;
+
                 chunk++;
                 var documentIndex = cursor.DocumentIndex;
                 var phase = cursor.Phase;
@@ -472,7 +489,7 @@ namespace RvtDevHarness.Core.Graph
                             {
                                 if (ticket.Abandoned || _stopped) return NoOpReply();
                                 source.Attach(app);
-                                var n = source.ExtractChunk(cursor, sink, _options.ChunkBudgetMs);
+                                var n = source.ExtractChunk(cursor, sink, budget);
                                 return OkReply(n.ToString(CultureInfo.InvariantCulture));
                             }
                             catch (Exception ex)
@@ -564,6 +581,12 @@ namespace RvtDevHarness.Core.Graph
                 message = string.IsNullOrEmpty(error.Message) ? error.Code : error.Message;
                 return Outcome.Failed;
             }
+        }
+
+        private bool UserActive()
+        {
+            try { return _options.UserActive?.Invoke() ?? false; }
+            catch (Exception) { return false; }
         }
 
         private bool CancelRequested()

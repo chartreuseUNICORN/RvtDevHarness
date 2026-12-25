@@ -251,6 +251,60 @@ namespace RvtDevHarness.Tests.Unit
         // ---- Build --------------------------------------------------------------------------------------
 
         [Test]
+        public void Build_TakesShorterStepsWithPauses_OnlyWhileTheUserIsActive()
+        {
+            var asked = 0;
+            var rig = NewRig(o =>
+            {
+                o.UserActive = () => ++asked <= 3;
+                o.GentlePauseMs = 60;
+            });
+            var budgets = new List<int>();
+            rig.Source.OnExtractChunk = (cursor, sink, budget) =>
+            {
+                budgets.Add(budget);
+                return WritingChunk(cursor, sink, budget);
+            };
+
+            var watch = Stopwatch.StartNew();
+            rig.Ops.Build("core.graph.build");
+            WaitForState(rig.Ops, "idle");
+
+            Assert.That(budgets.Take(4), Is.EqualTo(new[] { 40, 40, 40, 150 }));
+            Assert.That(budgets.Skip(4), Is.All.EqualTo(150));
+            Assert.That(watch.ElapsedMilliseconds, Is.GreaterThanOrEqualTo(150), "three pauses");
+        }
+
+        [Test]
+        public void Build_CancelEndsAPause()
+        {
+            var rig = NewRig(o =>
+            {
+                o.UserActive = () => true;
+                o.GentlePauseMs = 60000;
+            });
+            rig.Ops.Build("core.graph.build");
+            rig.Ops.Cancel("core.graph.cancel");
+            WaitForState(rig.Ops, "cancelled");
+        }
+
+        [Test]
+        public void Build_AFailingActivityCheck_MeansNotActive()
+        {
+            var rig = NewRig(o => o.UserActive = () => throw new DllNotFoundException());
+            rig.Ops.Build("core.graph.build");
+            WaitForState(rig.Ops, "idle");
+        }
+
+        [TestCase(10_000u, 9_000u, true)]
+        [TestCase(10_000u, 7_000u, false)]
+        [TestCase(500u, uint.MaxValue - 500u, true)]
+        public void UserActivity_IsRecent_AlsoWhenTheClockWraps(uint now, uint last, bool recent)
+        {
+            Assert.That(UserActivity.IsRecent(now, last), Is.EqualTo(recent));
+        }
+
+        [Test]
         public void Build_NoSource_ErrorAndNoIo()
         {
             var rig = NewRig(withSource: false);
