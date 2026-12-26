@@ -91,8 +91,8 @@ def tee_reach(p, c):
     return across(p["branch_size"], p["branch_width_dir"], p["from_dir"]) / 2 + c["edge_m"], across(p["size"], p["width_dir"], p["dir"]) / 2 + c["collar_m"]
 
 
-def boxes(p, cat, parts):
-    """Oriented boxes that cover a part."""
+def boxes(p, cat, parts, fine=False):
+    """Oriented boxes that cover a part. A radius elbow gets eight that follow it closely (fine), or four that reach a little past it."""
     size, w = p["size"], v(p["width_dir"])
     if p["type"] == "straight":
         return [box_along(v(p["start"]), v(p["end"]), size, w)]
@@ -119,12 +119,16 @@ def boxes(p, cat, parts):
     side = side / np.linalg.norm(side)
     tan = r * math.tan(ang / 2)
     centre = at - d * tan + side * r
-    pts = [centre + r * (math.sin(q) * d - math.cos(q) * side) for q in np.linspace(0, ang, 5)]
+    n = 8 if fine else 4
+    pts = [centre + r * (math.sin(q) * d - math.cos(q) * side) for q in np.linspace(0, ang, n + 1)]
+    bulge = 0 if fine else r * (1 - math.cos(ang / n / 2))       # by which the arc leaves its chord
     out = []
     for i, (p0, p1) in enumerate(zip(pts, pts[1:])):
-        q = ang * (i + 0.5) / 4
+        q = ang * (i + 0.5) / n
         t0 = math.cos(q) * d + math.sin(q) * side
-        out.append(box_along(p0, p1, size, turn_width(w, d, t0) if abs(w @ side) > 0.5 else w))
+        flat = abs(w @ side) > 0.5
+        c, ax, half = box_along(p0, p1, size, turn_width(w, d, t0) if flat else w)
+        out.append((c + (math.sin(q) * d - math.cos(q) * side) * bulge / 2, ax, half + np.array([0, bulge / 2, 0] if flat else [0, 0, bulge / 2])))
     if entry["neck_m"] > 0:
         out += [box_along(a, pts[0], size, w), box_along(pts[-1], b, size, w2)]
     return out

@@ -13,7 +13,8 @@ The engine reads the case, never the brief. What the brief says reaches it as op
     lock        {service id: parts} routes that stay as they are
     services    ids to route now (default all that are not locked)
     pressure_weight   metres of duct surface cost one Pa is worth (default 0.02)
-    max_velocity      m/s for rectangular duct (default 10)
+    seconds           time for one attempt to find a route without clashes (default 60, or 300 above 20 terminals); improving it comes on top
+    max_velocity      m/s for rectangular duct (default: the limit in the case, or 10)
 """
 import argparse
 import copy
@@ -47,8 +48,8 @@ def axis(w):
 class Fittings:
     """Every fitting in every position it can take, for one list of sizes."""
 
-    def __init__(self, cat, shape, sizes, flows, weight, metre_factor, bend_factor=1.0):
-        self.parts = []
+    def __init__(self, cat, shape, sizes, flows, weight, metre_factor, bend_factor=1.0, rises=()):
+        self.parts, self.rises = [], rises
         self.sizes = np.array(sizes, float)
         self.metre = np.array([perimeter(s, shape) * k + weight * self.friction(q, s, shape) for s, q, k in zip(sizes, flows, metre_factor)])
         ptr, new, cost, vec, align, bptr, bxs = [0], [], [], [], [], [0], []
@@ -113,7 +114,7 @@ class Fittings:
         diag = (d + side) / np.sqrt(2)
         straight_ok = {tuple(sorted((cat["ends"]["straight"][0], e["ends"][0])))} <= {("flange", "flange"), ("female", "male")}
         direct = e["ends"] == ["flange", "flange"]
-        gaps = ([0.0] if direct else []) + [x for x in ((q * np.sqrt(2) - 2 * t) for q in (0.1, 0.2, 0.3, 0.5, 0.8)) if x >= cat["min_straight_m"] and straight_ok]
+        gaps = ([0.0] if direct else []) + [x for x in ((q * np.sqrt(2) - 2 * t) for q in (0.1, 0.2, 0.3, 0.5, 0.8, *(self.rises if side[2] else ()))) if x >= cat["min_straight_m"] and straight_ok]
         for n in gaps:
             a = d * t
             b = a + diag * (2 * t + n)
@@ -256,7 +257,7 @@ class Port:
 def branch_ports(tree, size, q, weight):
     """Every stretch of the tree where a branch of this size can join it."""
     cat, shape, prob = tree.cat, tree.svc["shape"], tree.prob
-    vmax = prob.opt.get("max_velocity", 10.0)
+    vmax = prob.opt.get("max_velocity", prob.case["rules"].get("max_air_speed_ms", 10.0))
     out = []
     for i, h in tree.parts.items():
         if h["type"] != "straight" or not tree.room(i, q, vmax):
@@ -434,8 +435,11 @@ def route_service(prob, svc, others, rate, history, var, front=(), push=1.0, lea
                 tree.missing.append(t["id"])
             continue
         bends = prob.opt.get("bend_price", {}).get(svc["id"], 1.0)
-        name = (shape, str(sizes), str(flows), str(factor), bends)
-        fit = prob.fittings.get(name) or prob.fittings.setdefault(name, Fittings(cat, shape, sizes, flows, weight, factor, bends))
+        # Offsets that bring the first run exactly to the height of the source, in one step or by way of a second one.
+        rise = round(abs(t["at"][2] - src["at"][2]), 4) if first else 0
+        rises = (rise, round(rise + 0.3, 4)) if rise > 1e-3 else ()
+        name = (shape, str(sizes), str(flows), str(factor), bends, rises)
+        fit = prob.fittings.get(name) or prob.fittings.setdefault(name, Fittings(cat, shape, sizes, flows, weight, factor, bends, rises))
         td = direction(m.v(t["dir"]))
         lines, nl = prob.lines([m.v(t["at"])] + ([ports[0].lo] if first else []), fit.takeouts[0], [x for p in ports for x in (p.lo, p.hi)])
         step = np.array([prob.pitch, prob.pitch, 0.1])
@@ -661,7 +665,7 @@ def negotiate(job):
     trees, boxes, around, history, best = {}, {}, {}, [], None
     shy = {i: [] for i in ids}
     front = {i: [] for i in ids}        # terminals that were left out before go first next time
-    limit = var.get("seconds", 60)
+    limit = var.get("seconds") or opt.get("seconds") or (60 if sum(len(s["terminals"]) for s in case["services"]) <= 20 else 300)
 
     def lay(i, rate, history):
         others = [b for j in ids if j != i and j in around for b in around[j]]

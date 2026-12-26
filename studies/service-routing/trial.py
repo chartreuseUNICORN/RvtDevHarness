@@ -49,7 +49,8 @@ EXTRA["C"] = EXTRA["B"] + """
 ## Tool: engine
 
 `/tmp/v/e/bin/python engine.py case.json [--options options.json] --out route.json --jobs 2` routes all services together and writes clean
-routes, cheapest first (`route.json`, `route-2.json`, ...). It takes several minutes, so run it in the background or with a long timeout.
+routes, cheapest first (`route.json`, `route-2.json`, ...). A crowded floor can take 25 minutes, so run it in the background. Option `seconds`
+shortens each of its eight attempts.
 It does not read the brief. Pass on what the brief says through the options, which are listed at the top of `engine.py`. You can lock
 routes you like, reroute the rest, or change its result by hand.
 """
@@ -60,7 +61,7 @@ def setup(root, cases):
     fmt = (HERE / "FORMAT.md").read_text().split("## Key")[0]
     index = {}
     names = [f"run-{k:02d}" for k in range(1, 3 * len(cases) + 1)]
-    random.Random(len(cases)).shuffle(names)
+    random.Random("".join(cases)).shuffle(names)
     for c in cases:
         for s in "ABC":
             run = names.pop()

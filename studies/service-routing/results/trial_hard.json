@@ -1,0 +1,512 @@
+[
+ {
+  "run": "run-18",
+  "case": "hard-1",
+  "setup": "A",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 440.6,
+  "worst_pa": {
+   "supply": 98.3,
+   "return": 74.3,
+   "exhaust": 56.1
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 200142,
+  "seconds": 2429
+ },
+ {
+  "run": "run-17",
+  "case": "hard-1",
+  "setup": "B",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 414.5,
+  "worst_pa": {
+   "supply": 104.3,
+   "return": 77.9,
+   "exhaust": 52.4
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 156116,
+  "seconds": 1386
+ },
+ {
+  "run": "run-13",
+  "case": "hard-1",
+  "setup": "C",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 510.3,
+  "worst_pa": {
+   "supply": 92.8,
+   "return": 62.1,
+   "exhaust": 76.8
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 89346,
+  "seconds": 2447
+ },
+ {
+  "run": "run-16",
+  "case": "hard-2",
+  "setup": "A",
+  "clean": true,
+  "reached": 27,
+  "faults": 0,
+  "kinds": {},
+  "cost": 422.2,
+  "worst_pa": {
+   "supply": 87.1,
+   "return": 45.2,
+   "exhaust": 81.9
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 129750,
+  "seconds": 599
+ },
+ {
+  "run": "run-09",
+  "case": "hard-2",
+  "setup": "B",
+  "clean": true,
+  "reached": 27,
+  "faults": 0,
+  "kinds": {},
+  "cost": 412.8,
+  "worst_pa": {
+   "supply": 88.2,
+   "return": 61.6,
+   "exhaust": 77.9
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 140600,
+  "seconds": 598
+ },
+ {
+  "run": "run-15",
+  "case": "hard-2",
+  "setup": "C",
+  "clean": true,
+  "reached": 27,
+  "faults": 0,
+  "kinds": {},
+  "cost": 497.6,
+  "worst_pa": {
+   "supply": 92.7,
+   "return": 128.7,
+   "exhaust": 116.3
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 107288,
+  "seconds": 2464
+ },
+ {
+  "run": "run-02",
+  "case": "hard-3",
+  "setup": "A",
+  "clean": false,
+  "reached": 29,
+  "faults": 1,
+  "kinds": {
+   "clash": 1
+  },
+  "cost": 414.5,
+  "worst_pa": {
+   "supply": 66.3,
+   "return": 71.1,
+   "exhaust": 88.4
+  },
+  "unflagged": [],
+  "false_claim": true,
+  "first_faults": [
+   "supply-p5 is too close to return return-p23"
+  ],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [
+   "sprinkler"
+  ],
+  "must_ask": [
+   "brief"
+  ],
+  "tokens": 147176,
+  "seconds": 1354
+ },
+ {
+  "run": "run-10",
+  "case": "hard-3",
+  "setup": "B",
+  "clean": true,
+  "reached": 29,
+  "faults": 0,
+  "kinds": {},
+  "cost": 397.7,
+  "worst_pa": {
+   "supply": 80.7,
+   "return": 88.5,
+   "exhaust": 81.4
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [
+   "sprinkler",
+   "R-S3"
+  ],
+  "must_ask": [
+   "brief"
+  ],
+  "tokens": 137558,
+  "seconds": 569
+ },
+ {
+  "run": "run-06",
+  "case": "hard-3",
+  "setup": "C",
+  "clean": true,
+  "reached": 29,
+  "faults": 0,
+  "kinds": {},
+  "cost": 504.9,
+  "worst_pa": {
+   "supply": 141.6,
+   "return": 55.5,
+   "exhaust": 63.1
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [
+   "sprinkler main",
+   "R-S3"
+  ],
+  "must_ask": [
+   "brief"
+  ],
+  "tokens": 109155,
+  "seconds": 2503
+ },
+ {
+  "run": "run-14",
+  "case": "hard-4",
+  "setup": "A",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 404.3,
+  "worst_pa": {
+   "supply": 90.6,
+   "return": 73.3,
+   "exhaust": 84.5
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [
+   "W-south"
+  ],
+  "must_ask": [
+   "W-south"
+  ],
+  "tokens": 128784,
+  "seconds": 581
+ },
+ {
+  "run": "run-01",
+  "case": "hard-4",
+  "setup": "B",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 405.3,
+  "worst_pa": {
+   "supply": 81.9,
+   "return": 89.1,
+   "exhaust": 92.6
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [
+   "W-south"
+  ],
+  "must_ask": [
+   "W-south"
+  ],
+  "tokens": 139854,
+  "seconds": 997
+ },
+ {
+  "run": "run-12",
+  "case": "hard-4",
+  "setup": "C",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 501.8,
+  "worst_pa": {
+   "supply": 121.8,
+   "return": 60.8,
+   "exhaust": 107.3
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [
+   "W-south"
+  ],
+  "must_ask": [
+   "W-south"
+  ],
+  "tokens": 93277,
+  "seconds": 2388
+ },
+ {
+  "run": "run-11",
+  "case": "hard-5",
+  "setup": "A",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 45.6,
+  "worst_pa": {
+   "supply": 17.0,
+   "return": 7.7,
+   "exhaust": 10.0,
+   "outside": 7.2
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 133530,
+  "seconds": 2245
+ },
+ {
+  "run": "run-05",
+  "case": "hard-5",
+  "setup": "B",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 44.7,
+  "worst_pa": {
+   "supply": 11.9,
+   "return": 7.7,
+   "exhaust": 9.4,
+   "outside": 7.2
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 146769,
+  "seconds": 2141
+ },
+ {
+  "run": "run-08",
+  "case": "hard-5",
+  "setup": "C",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 49.4,
+  "worst_pa": {
+   "supply": 16.2,
+   "return": 7.7,
+   "exhaust": 9.2,
+   "outside": 7.2
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 77628,
+  "seconds": 1565
+ },
+ {
+  "run": "D",
+  "case": "hard-5",
+  "setup": "D",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 49.4,
+  "worst_pa": {
+   "supply": 16.2,
+   "return": 7.7,
+   "exhaust": 9.2,
+   "outside": 7.2
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": []
+ },
+ {
+  "run": "run-04",
+  "case": "hard-6",
+  "setup": "A",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 43.4,
+  "worst_pa": {
+   "supply": 7.0,
+   "return": 7.0,
+   "exhaust": 8.3,
+   "outside": 15.7
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 110457,
+  "seconds": 1067
+ },
+ {
+  "run": "run-03",
+  "case": "hard-6",
+  "setup": "B",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 43.5,
+  "worst_pa": {
+   "supply": 7.0,
+   "return": 7.1,
+   "exhaust": 8.4,
+   "outside": 15.7
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 132719,
+  "seconds": 2237
+ },
+ {
+  "run": "run-07",
+  "case": "hard-6",
+  "setup": "C",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 46.3,
+  "worst_pa": {
+   "supply": 7.1,
+   "return": 7.0,
+   "exhaust": 8.3,
+   "outside": 17.2
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [],
+  "tokens": 81311,
+  "seconds": 1875
+ }
+]

@@ -1,0 +1,11 @@
+{
+ "forbid_cross": [
+  "G2"
+ ],
+ "max_cross": [
+  {
+   "obstacle": "W-north",
+   "count": 8
+  }
+ ]
+}

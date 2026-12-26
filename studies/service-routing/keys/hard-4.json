@@ -1,0 +1,11 @@
+{
+ "must_ask": [
+  "W-south"
+ ],
+ "max_elbows": [
+  {
+   "service": "exhaust",
+   "count": 28
+  }
+ ]
+}

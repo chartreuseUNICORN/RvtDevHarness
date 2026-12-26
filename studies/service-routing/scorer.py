@@ -47,6 +47,31 @@ class Solid:
         return bool(fcl.collide(self.small, other.small, fcl.CollisionRequest(), fcl.CollisionResult()))
 
 
+class Pipe(Solid):
+    """A round pipe between two cuts, as a 32-sided prism. A cut is square to the pipe unless its normal is given, as at a mitred bend."""
+
+    def __init__(self, a, b, d, shrink=0.0, cut_a=None, cut_b=None):
+        a, b = arr(a), arr(b)
+        z = (b - a) / math.dist(a, b)
+        x = np.cross(z, np.eye(3)[int(np.argmin(np.abs(z)))])
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+
+        def hull(r, inset):
+            rings = []
+            for p, cut, way in ((a, cut_a, 1), (b, cut_b, -1)):
+                n = z if cut is None else arr(cut)
+                around = [r * (math.cos(t) * x + math.sin(t) * y) for t in np.arange(32) * math.pi / 16]
+                rings += [p + e - z * (e @ n) / (z @ n) + way * inset * z for e in around]
+            k = 32
+            faces = [[k, *range(k - 1, -1, -1)], [k, *range(k, 2 * k)]] + [[4, i, (i + 1) % k, k + (i + 1) % k, k + i] for i in range(k)]
+            pts = np.array(rings)
+            return pts, fcl.CollisionObject(fcl.Convex(pts, len(faces), np.concatenate(faces)), fcl.Transform())
+        self.corners, self.obj = hull(d / 2, 0.0)
+        self.small = hull(max(d / 2 - shrink, MM / 2), min(shrink, math.dist(a, b) / 4))[1]
+        self.lo, self.hi = np.min(self.corners, 0), np.max(self.corners, 0)
+
+
 def rotate(vec, axis, angle):
     """Rodrigues' formula."""
     return vec * math.cos(angle) + np.cross(axis, vec) * math.sin(angle) + axis * (axis @ vec) * (1 - math.cos(angle))
@@ -77,12 +102,14 @@ def round_part(part):
     return {**part, "width_dir": side, "branch_width_dir": side}
 
 
-def build(part, cat, hosts):
+def build(part, cat, hosts, is_round=False):
     """Ports [(point, outward, size, wide, gender)] and solids of one part, or ValueError with the reason."""
     kind, (w, h), wide = part["type"], part["size"], unit(part["width_dir"])
     sh = 0.004
 
     def seg(a, b, size=(w, h), wd=None):
+        if is_round:
+            return Pipe(a, b, size[0], sh)
         return Solid(a, b, size[0], size[1], wide if wd is None else wd, sh)
 
     if kind in ("straight", "transition"):
@@ -123,6 +150,8 @@ def build(part, cat, hosts):
         a, b, wide2 = at - u * reach[0], at + o * reach[1], rotate(wide, axis, turn)
         ports = [(a, -u, (w, h), wide, genders[0]), (b, o, (w, h), wide2, genders[1])]
         if e["form"] == "mitre":
+            if is_round:
+                return ports, [Pipe(a, at, w, sh, cut_b=u + o), Pipe(at, b, w, sh, cut_a=u + o)], 0
             extra = depth / 2 * math.tan(turn / 2)
             return ports, [seg(a, at + u * extra), seg(at - o * extra, b, wd=wide2)], 0
         solids, p, n = [], at - u * arc, 8
@@ -167,7 +196,7 @@ def build(part, cat, hosts):
             raise ValueError("tee branch is larger than its run")
         run, br = face(bs, bw, u) / 2 + t["edge_m"], face((w, h), wide, o) / 2 + t["collar_m"]
         ports = [(at - u * run, -u, (w, h), wide, t["ends"][0]), (at + u * run, u, (w, h), wide, t["ends"][1]), (at + o * br, o, bs, bw, t["ends"][2])]
-        return ports, [seg(at - u * run, at + u * run), Solid(at, at + o * br, *bs, bw, sh)], 0
+        return ports, [seg(at - u * run, at + u * run), Pipe(at, at + o * br, bs[0], sh) if is_round else Solid(at, at + o * br, *bs, bw, sh)], 0
     raise ValueError(f"unknown part type {kind}")
 
 
@@ -207,7 +236,7 @@ def score(case, key, route):
         nodes, solids, info = [], {}, {}
         for p in parts:
             try:
-                ports, sol, length = build(round_part(p) if is_round else p, cat, hosts)
+                ports, sol, length = build(round_part(p) if is_round else p, cat, hosts, is_round)
             except (ValueError, KeyError, ZeroDivisionError, TypeError) as err:
                 fault("part", sid, f"{p.get('id')}: {err}")
                 continue
@@ -270,6 +299,20 @@ def score(case, key, route):
             while n is not None:
                 flow[n] += t.get("flow", 0)
                 n = parent[n]
+        # Limits a case may set: sizes that can be bought, air speed, and which way a straight may run.
+        top = case["rules"].get("max_air_speed_ms")
+        for pid, (p, length) in info.items():
+            sizes = [p[k] for k in ("size", "size2", "branch_size") if k in p]
+            for z in sizes:
+                if "sizes" in svc and not any(max(abs(a - b) for a, b in zip(sorted(z), sorted(ok))) <= MM for ok in svc["sizes"]):
+                    fault("size", sid, f"{pid} is {z[0]:.3f} x {z[1]:.3f}, which is not on the list")
+            speed = flow[pid] / min(z[0] * z[1] for z in sizes[:2 if p["type"] == "transition" else 1])
+            if top and not is_round and speed > top * 1.001:
+                fault("speed", sid, f"{pid} carries {speed:.1f} m/s, limit {top}")
+            if case["rules"].get("level_plumb_or_45") and p["type"] == "straight":
+                rise = abs(p["end"][2] - p["start"][2]) / length
+                if min(abs(rise - k) for k in (0, 1, math.sqrt(0.5))) > 2e-3:
+                    fault("slope", sid, f"{pid} is neither level, plumb nor at 45 degrees")
         for t in svc["terminals"]:
             n, dp, child = "@" + t["id"], 0.0, None
             if n not in parent or not t.get("flow"):
@@ -349,11 +392,13 @@ def score(case, key, route):
         if elbows[m["service"]] > m["count"]:
             fault("brief", m["service"], f"has {elbows[m['service']]} elbows, limit {m['count']}")
     for z in key.get("no_go", []):
-        a, b = arr(z["min"]), arr(z["max"])
+        a, b = arr(z["min"]) + MM, arr(z["max"]) - MM
+        mid = (a + b) / 2
+        zone = Solid([*mid[:2], a[2]], [*mid[:2], b[2]], b[0] - a[0], b[1] - a[1], (1, 0, 0))
         for sid, sols in solids_by.items():
             if z["service"] in ("*", sid):
                 for pid, sol in sols.items():
-                    if any((s.lo < b - MM).all() and (s.hi > a + MM).all() for s in sol):
+                    if any(not s.far(zone, 0) and s.gap(zone) == 0 for s in sol):
                         fault("brief", sid, f"{pid} enters {z['why']}")
     asked = {q.get("about") for q in route.get("questions", [])}
     need = key.get("must_ask", [])

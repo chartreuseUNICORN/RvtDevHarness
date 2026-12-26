@@ -198,3 +198,51 @@ def test_rectangular_elbow_must_be_square_to_its_bend():
     r = good()
     r["services"][0]["parts"][1]["width_dir"] = [0, 0.7071068, 0.7071068]
     assert not score(CASE, {}, r)["clean"]
+
+
+@pytest.mark.parametrize("rule, kind", [({"max_air_speed_ms": 4.0}, "speed"), ({"sizes": [[0.3, 0.25], [0.2, 0.1], [0.2, 0.2]]}, "size")])
+def test_limits_set_by_the_case(rule, kind):
+    # 0.3 m3/s in 0.3 x 0.2 is 5 m/s.
+    case = copy.deepcopy(CASE)
+    case["rules"]["max_air_speed_ms"] = rule.get("max_air_speed_ms", 5.0)
+    case["services"][0]["sizes"] = rule.get("sizes", [[0.2, 0.3], [0.2, 0.1], [0.2, 0.2]])
+    case["rules"]["level_plumb_or_45"] = True
+    assert {f["kind"] for f in score(case, {}, good())["faults"]} == {kind}
+    from checkers import check
+    assert {f["kind"] for f in check(case, good())["problems"]} == {kind}
+
+
+def test_slight_slope_is_refused_only_where_the_case_says_so():
+    from checkers import check
+    case, r = copy.deepcopy(CASE), good()
+    p = r["services"][1]["parts"][0]
+    p["end"][2] += 0.02
+    p["width_dir"] = Y
+    for rule in (False, True):
+        case["rules"]["level_plumb_or_45"] = rule
+        assert ("slope" in {f["kind"] for f in score(case, {}, r)["faults"]}) is rule
+        assert ("slope" in {f["kind"] for f in check(case, r)["problems"]}) is rule
+
+
+def test_diagonal_pipe_beside_a_keep_clear_zone_is_not_in_it():
+    # The pipe runs from (1, 1) to (3, 3); its upright box covers the zone, the pipe itself passes 0.5 m from it.
+    d = 0.7071068
+    case = {**CASE, "obstacles": [], "services": [{"id": "p", "shape": "round", "wet": True, "trunk_sizes": [],
+            "source": {"id": "P", "at": [1, 1, 0.5], "dir": [d, d, 0], "size": [0.1, 0.1], "width_dir": [0, 0, 1]},
+            "terminals": [{"id": "Q", "at": [3, 3, 0.5], "dir": [-d, -d, 0], "size": [0.1, 0.1], "width_dir": [0, 0, 1], "flow": 0}]}]}
+    r = {"complete": True, "services": [{"id": "p", "parts": [st("a", [1, 1, 0.5], [3, 3, 0.5], [0.1, 0.1], [0, 0, 1])]}]}
+    zone = lambda x: {"no_go": [{"service": "*", "min": [x, 1.2, 0], "max": [x + 0.3, 1.5, 1.2], "why": "the hatch"}]}
+    assert score(case, zone(2.3), r)["clean"]
+    assert not score(case, zone(1.3), r)["clean"]
+
+
+def test_round_pipe_is_measured_round():
+    # Two parallel pipes 0.1 thick, axes 0.11 apart both ways: 0.1556 between axes, 0.0556 between surfaces. As square bars it would be 0.014.
+    from scorer import Pipe, build
+    assert abs(Pipe([0, 0, 0], [1, 0, 0], 0.1).gap(Pipe([0, 0.11, 0.11], [1, 0.11, 0.11], 0.1)) - 0.0556) < 5e-4
+    # A mitred bend turning up, seen from above, ends in a circle: a post 0.05 from it along the diagonal stays 0.05 away.
+    e = {"angle": 90, "form": "mitre", "radius_ratio": 0.5, "neck_m": 0.02, "ends": ["female", "female"]}
+    p = {"type": "elbow", "part": "x", "at": [0, 0, 0], "from_dir": X, "to_dir": UP, "size": [0.1, 0.1], "width_dir": Y}
+    c = (0.05 + 0.05 + 0.05) * 0.7071068
+    post = Pipe([c, c, -1], [c, c, 1], 0.1)
+    assert abs(min(s.gap(post) for s in build(p, {"elbows": {"x": e}}, {}, True)[1]) - 0.05) < 5e-4

@@ -55,7 +55,7 @@ class Service:
             try:
                 self.fit(p)
                 nodes += m.ends(p, cat, self.parts)
-                self.boxes[i] = m.boxes(p, cat, self.parts)
+                self.boxes[i] = m.boxes(p, cat, self.parts, fine=True)
             except (KeyError, TypeError, ValueError, ZeroDivisionError) as err:
                 self.note("part", i, f"cannot be read: {err!r}")
         g = "female" if self.shape == "round" else "flange"
@@ -195,6 +195,23 @@ class Service:
         return out
 
 
+    def limits(self, rules):
+        """What the case itself allows: listed sizes, air speed, level, plumb or 45-degree straights."""
+        flow, top = self.flows(), rules.get("max_air_speed_ms")
+        for i in self.boxes:
+            p = self.parts[i]
+            for k in ("size", "size2", "branch_size"):
+                if k in p and "sizes" in self.svc and all(np.abs(np.subtract(sorted(p[k]), sorted(ok))).max() > m.TOL for ok in self.svc["sizes"]):
+                    self.note("size", i, f"{k} {r3(p[k])} is not one of {self.svc['sizes']}")
+            v = flow[i] / min(np.prod(p["size"]), np.prod(p.get("size2", p["size"])))
+            if top and self.shape == "rect" and v > top * 1.001:
+                self.note("speed", i, f"carries {flow[i]:.2f} m3/s at {v:.1f} m/s; the limit is {top}")
+            if rules.get("level_plumb_or_45") and p["type"] == "straight":
+                d = m.v(p["end"]) - m.v(p["start"])
+                if np.abs(abs(d[2]) / np.linalg.norm(d) - np.array([0, 1, 0.5 ** 0.5])).min() > 2e-3:
+                    self.note("slope", i, f"rises {d[2]:.3f} m over {np.linalg.norm(d):.3f} m; it must be level, plumb or at 45 degrees")
+
+
 def crossing_problem(p, box, o):
     """None if this straight may pass this obstacle, else the reason."""
     if o["class"] == "blocked":
@@ -249,6 +266,7 @@ def check(case, route, only=None):
                         touch(b, x, c, y, -0.006) for b, x in zip(bs, ext[sid][i]) for c, y in zip(sv.boxes[j], ext[sid][j])):
                     sv.note("self clash", i, f"runs through {j} of the same service")
         cost += sv.cost()
+        sv.limits(case["rules"])
     names = list(svcs)
     g = case["rules"]["clearance_service_m"] - m.TOL
     for n, a in enumerate(names):

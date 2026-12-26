@@ -14,7 +14,8 @@ Metres throughout. x and y are plan, z is height above the ceiling. Directions a
 - `services`: `id`, `shape` (`rect` or `round`), `wet`, `source`, `terminals`, `trunk_sizes`. A connection has `id`, `at`, `dir`
   (pointing out of the equipment, so the duct travels along it at the source and against it at a terminal), `size` (width, height),
   `width_dir`, and a terminal has `flow` in m3/s (0 when unknown).
-- `rules`: `clearance_service_m`, `clearance_obstacle_m`.
+- `rules`: `clearance_service_m`, `clearance_obstacle_m`, and in newer cases `max_air_speed_ms` and `level_plumb_or_45`. In those cases each
+  service also has `sizes`, the sections it may use.
 - `catalogue`: file name.
 
 ## Route: what a setup returns
@@ -39,6 +40,23 @@ Every part has `id`, `type`, `size` and `width_dir` (the direction its width poi
 4. Only a straight may pass through a wall or beam: squarely, with both ends clear of it.
 5. A tap sits on a face at least as wide as the tap plus `edge_m` each side, and that far from the ends of its host.
 6. A service must not run through itself. Services keep the clearances in `rules`.
+7. Where the case gives `sizes`, every `size`, `size2` and `branch_size` is one of them; width and height may be swapped. `trunk_sizes` is a
+   suggestion only.
+8. Where the case gives `max_air_speed_ms`, no duct part carries its air faster: flow to all terminals behind it, divided by width times height.
+   Pipes have no speed limit.
+9. Where the case sets `level_plumb_or_45`, a straight is level, plumb, or rises at 45 degrees. It may point any way in plan.
+
+## Lengths of fittings
+
+`D` is the side of the section that lies in the plane of the bend (width when `width_dir` lies in that plane, else height).
+
+- Elbow: each end is `radius_ratio` x `D` x tan(`angle` / 2) + `neck_m` from `at`; a male end is `male_extra_m` further.
+- Transition: `length_m`, both ends on one centreline.
+- Tap: its end is half the host's side in direction `dir`, plus `collar_m`, from `at`.
+- Tee: its run ends are half the branch's side along the run, plus `edge_m`, from `at`. Its branch end is half the run's side in direction `dir`,
+  plus `collar_m`, from `at`.
+- Joints are listed under `ends`, first end first (for a tee: in, out, branch). Equipment connections are flanged for duct and female for pipe.
+- A round section has no width, but `width_dir` must still be square to the part.
 
 ## Key (`keys/<id>.json`): read by the scorer only
 
