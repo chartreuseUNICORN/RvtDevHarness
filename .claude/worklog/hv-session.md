@@ -38,6 +38,7 @@ $w2   = 'Wall.Create(doc, Line.CreateBound(new XYZ(5, 0, 0), new XYZ(15, 0, 0)),
 | 8a | R23 only: `rvtharness preview "$lvl $w1 $w2" --transaction "hv overlap" --json` (two overlapping walls; the SnippetWrapper R23 branch runs only when the commit posts a warning or error) | exit 0, `message` reads `ok (warnings: Warning: ... overlap ... [<id>,<id>])` with decimal ids; a plain `ok` means the branch did not run, so record NOT EXERCISED, not PASS | PENDING | n.a. |
 | 9 | R23 only: `rvtharness query --file $env:TEMP\hv-r23.cs --revit-version 2023` | prints "r23" | PENDING | n.a. |
 | 10 | 2023: options bar attach (AdWindows 2023) | shim log line "Preview options bar attached", else note the ribbon fallback | PENDING | n.a. |
+| 11 | 2026 only (also run it on 2025): `rvtharness query "System.Environment.Version.ToString()"`, and note the Revit update from Help > About | `8.x` before 2026.5 / 2025.5, `10.x` from those updates on. If it reads `10.x`, B6 applies to this session too | n.a. | PENDING |
 
 ## Table B: Revit 2027 (deferred until Revit 2027 is installed)
 

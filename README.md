@@ -208,6 +208,12 @@ portable `.mcp.json` entry if it's ever missing or out of date.
 
 Run `pwsh -File scripts\build-matrix.ps1` to build every supported year.
 
+Revit 2025.5 and 2026.5 run on .NET 10 instead of .NET 8
+([Autodesk](https://blog.autodesk.io/autodesk-desktop-products-2025-2026-net-10-updates/)). The harness keeps
+its net8.0-windows builds for both years, because those also load on the earlier updates. Run
+`scripts\run-unit-tests.ps1 -Net10` to test that build on the .NET 10 runtime. It has not been checked in a live
+2025.5 or 2026.5 session.
+
 `ExternalCommandData` reflection-construct is **verified on 2024 and 2025**; a duck-typed
 `Execute(UIApplication)` fallback exists for versions where the probe reports false (design §9).
 

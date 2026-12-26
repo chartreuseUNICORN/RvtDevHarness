@@ -106,6 +106,8 @@ cycle, a core change needs `reload-core`.**
   shim's `LoaderNet48`/`RailSnapshot`), so a Core-only change can still break the unit suite.
 - Supported Revit years: 2023, 2024 (net48), 2025, 2026 (net8.0-windows), 2027 (net10.0-windows). 2027 is
   build + unit tests only until Revit 2027 is installed (live checks: `.claude\worklog\hv-session.md`);
+  Revit 2025.5 and 2026.5 run on .NET 10 but keep our net8.0-windows builds (RS-18); check that runtime with
+  `scripts\run-unit-tests.ps1 -Net10`.
   2019-2022 are not supported. The plain `Debug`/`Release` configuration means Revit 2024.
 - Revit 2023 has a 32-bit ElementId: for any `ElementId.Value` or `long` constructor use an `#if R23`
   branch (`IntegerValue` / `int` ctor) and leave the other years' lines unchanged.
