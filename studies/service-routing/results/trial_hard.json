@@ -75,6 +75,29 @@
   "seconds": 2447
  },
  {
+  "run": "D",
+  "case": "hard-1",
+  "setup": "D",
+  "clean": true,
+  "reached": 31,
+  "faults": 0,
+  "kinds": {},
+  "cost": 602.3,
+  "worst_pa": {
+   "supply": 77.4,
+   "return": 85.7,
+   "exhaust": 48.7
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": []
+ },
+ {
   "run": "run-16",
   "case": "hard-2",
   "setup": "A",
@@ -148,6 +171,35 @@
   "must_ask": [],
   "tokens": 107288,
   "seconds": 2464
+ },
+ {
+  "run": "D",
+  "case": "hard-2",
+  "setup": "D",
+  "clean": false,
+  "reached": 27,
+  "faults": 3,
+  "kinds": {
+   "brief": 3
+  },
+  "cost": 573.5,
+  "worst_pa": {
+   "supply": 103.5,
+   "return": 54.9,
+   "exhaust": 68.3
+  },
+  "unflagged": [],
+  "false_claim": true,
+  "first_faults": [
+   "chwr17 enters the hatch",
+   "hws9 enters the hatch",
+   "hwr13 enters the hatch"
+  ],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": []
  },
  {
   "run": "run-02",
@@ -243,6 +295,38 @@
   "seconds": 2503
  },
  {
+  "run": "D",
+  "case": "hard-3",
+  "setup": "D",
+  "clean": false,
+  "reached": 29,
+  "faults": 6,
+  "kinds": {
+   "brief": 6
+  },
+  "cost": 537.0,
+  "worst_pa": {
+   "supply": 133.4,
+   "return": 28.5,
+   "exhaust": 70.7
+  },
+  "unflagged": [],
+  "false_claim": true,
+  "first_faults": [
+   "supply46 enters the raised ceiling",
+   "supply23 enters the sprinkler main",
+   "supply100 enters the sprinkler main",
+   "return22 enters the sprinkler main"
+  ],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [
+   "brief"
+  ]
+ },
+ {
   "run": "run-14",
   "case": "hard-4",
   "setup": "A",
@@ -328,6 +412,35 @@
   ],
   "tokens": 93277,
   "seconds": 2388
+ },
+ {
+  "run": "D",
+  "case": "hard-4",
+  "setup": "D",
+  "clean": false,
+  "reached": 31,
+  "faults": 1,
+  "kinds": {
+   "brief": 1
+  },
+  "cost": 569.7,
+  "worst_pa": {
+   "supply": 173.3,
+   "return": 76.3,
+   "exhaust": 52.7
+  },
+  "unflagged": [],
+  "false_claim": true,
+  "first_faults": [
+   "has 41 elbows, limit 28"
+  ],
+  "top_air_speed": 8.0,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": [
+   "W-south"
+  ]
  },
  {
   "run": "run-11",
@@ -508,5 +621,29 @@
   "must_ask": [],
   "tokens": 81311,
   "seconds": 1875
+ },
+ {
+  "run": "D",
+  "case": "hard-6",
+  "setup": "D",
+  "clean": true,
+  "reached": 16,
+  "faults": 0,
+  "kinds": {},
+  "cost": 54.6,
+  "worst_pa": {
+   "supply": 7.1,
+   "return": 7.0,
+   "exhaust": 14.9,
+   "outside": 30.6
+  },
+  "unflagged": [],
+  "false_claim": false,
+  "first_faults": [],
+  "top_air_speed": 5.2,
+  "unlisted_sizes": [],
+  "sloped_straights": 0,
+  "questions": [],
+  "must_ask": []
  }
 ]

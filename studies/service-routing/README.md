@@ -71,7 +71,7 @@ What the trial showed about the test itself:
 - **Too easy.** Every agent run was clean, so the main measure cannot tell A, B and C apart. No conclusion about them is drawn from six runs.
 - **Rules left open.** Nothing limited duct size or air speed. Runs used up to 10 m/s and, in three routes, sizes on no list. Costs are therefore
   not like for like. `FORMAT.md` also leaves fitting lengths to be worked out from the catalogue, which only setup A has to guess.
-- **Judge fault, fixed during the trial.** It failed round-pipe elbows whose `width_dir` was not square to the bend. A round pipe has no width.
+- **Judge fault, fixed during the trial (two more were found later, see the harder trial; no verdict here changed).** It failed round-pipe elbows whose `width_dir` was not square to the bend. A round pipe has no width.
   One route (open-1, setup B) changed from failed to clean; all routes were rescored with the fixed judge.
 - **Checker gap, fixed after the trial.** It did not name a rectangular elbow bent at a slant. No trial route had one.
 - **Isolation.** The run folders were separate, but the study folder was readable. Access times were watched for every case but tight-1.
@@ -79,3 +79,26 @@ What the trial showed about the test itself:
   ran, by a process that could not be identified. Keys, saved routes and witnesses were not opened, and the judge was not opened before the last
   run ended. The code written by setup A shares no more with these files in those batches than in the batch where nothing was opened.
   A full run needs the study folder out of reach.
+
+## Harder trial
+
+Six new cases (`hard_cases.py`, `cases/hard-*.json`), one run per setup, on 2026-12-26: four floors with seven services and 27 to 31 terminals in a
+0.9 m void, and two plant rooms with eight services among 80 pieces of equipment. The cases set listed duct sizes, 8 m/s at most and no slight slopes,
+and `FORMAT.md` now states fitting lengths. Rows are in `results/trial_hard.json`. The study folder was encrypted and removed while agents ran.
+
+| Setup | Clean | Cost above the cheapest clean route found, mean | Tokens per run, mean | Minutes per run, mean |
+|---|---|---|---|---|
+| A: agent alone | 5/6 | 2.5% | 142,000 | 23 |
+| B: agent + checkers | 6/6 | 0.1% | 142,000 | 22 |
+| C: agent + engine | 6/6 | 18.7% | 93,000 | 37 |
+| D: engine alone, brief not read | 3/6 | 32.7% | none | not timed alike |
+
+- The one failure of setup A (hard-3) left 44 mm between two ducts where 50 mm is required, and its own check had passed it. The checkers name it.
+- All three failures of setup D come from the brief, which it does not read.
+- The rule fixed in advance for "C less than 20 points ahead of B, and does not halve time or tokens" applies: stop engine work, keep the checkers.
+  It was written for the full comparison; this is one run per case.
+- Three judge faults turned up during the two trials, each found by looking into a verdict that disagreed with another check: round elbows held to a rule for
+  ducts, keep-clear zones tested with upright boxes, and round pipes measured as square bars. All routes of both trials were rescored after the last fix.
+  The checkers still measure round pipes as square, so they can refuse a sound route by up to 1 cm. They never pass a bad one for that reason.
+- That floors 1 to 4 can be solved was shown with the engine, which could favour it. It did not.
+- One setup B run printed log lines from another run, on a different case, by accident, and reported it.
