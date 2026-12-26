@@ -1,0 +1,10 @@
+{
+  "source": "placeholder, not measured from Revit",
+  "elbows": [
+    {"name": "radius elbow", "takeout_depths": 1.5, "takeout_extra_m": 0.0, "price": 2.0},
+    {"name": "mitred elbow with vanes", "takeout_depths": 0.5, "takeout_extra_m": 0.1, "price": 3.0}
+  ],
+  "offsets": true,
+  "straight_between_fittings_m": 0.0,
+  "tap": {"price": 1.5}
+}

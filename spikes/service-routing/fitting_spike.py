@@ -80,8 +80,9 @@ def moves(size, cat):
 
 
 @njit(cache=True)
-def search(blocked, enter, start, goal, mv, cells, price, xy, z):
-    """Cheapest chain of moves from start to goal. A fitting is placed only if every cell of it is clear."""
+def search(blocked, enter, cong, starts, start_cost, goal, mv, cells, price, xy, z):
+    """Cheapest chain of moves from any start (cell and direction) to goal. A fitting is placed only if every cell of it
+    is clear. cong is an extra price per cell for space other services want."""
     nx, ny, nz = blocked.shape
     ns = nx * ny * nz * 6
     dist = np.full(ns, np.inf, np.float32)
@@ -93,13 +94,14 @@ def search(blocked, enter, start, goal, mv, cells, price, xy, z):
     n = 0
     gx, gy, gz = goal
     out = [(np.int64(0), np.int64(0)) for _ in range(0)]
-    x, y, w = start
-    if blocked[x, y, w]:
-        return out, np.inf
-    for d in range(6):
+    for i in range(starts.shape[0]):
+        x, y, w, d = starts[i]
+        if blocked[x, y, w]:
+            continue
         s = ((x * ny + y) * nz + w) * 6 + d
-        dist[s] = 0
-        n = _push(hk, hv, n, 0.0, s)
+        if start_cost[i] < dist[s]:
+            dist[s] = start_cost[i]
+            n = _push(hk, hv, n, start_cost[i], s)
     while n > 0:
         s, n = _pop(hk, hv, n)
         if done[s]:
@@ -128,6 +130,7 @@ def search(blocked, enter, start, goal, mv, cells, price, xy, z):
                 if enter[X, Y, W] > here:
                     cost += enter[X, Y, W] - here
                 here = enter[X, Y, W]
+                cost += cong[X, Y, W]
             if not ok:
                 continue
             t = ((X * ny + Y) * nz + W) * 6 + mv[m, 1]
@@ -158,7 +161,8 @@ def hits_itself(path, mv, start, size):
 def solve(blocked, enter, start, goal, size, cat):
     """Returns 'ok', 'hits itself' or 'none', and the cost."""
     mv = moves(size, cat)
-    path, cost = search(blocked, enter, start, goal, *mv, XY, Z)
+    starts = np.array([(*start, d) for d in range(6)], np.int64)
+    path, cost = search(blocked, enter, np.zeros(blocked.shape, np.float32), starts, np.zeros(6), goal, *mv, XY, Z)
     if not len(path):
         return "none", None
     return ("hits itself" if hits_itself(path, mv, start, size) else "ok"), round(float(cost), 2)
