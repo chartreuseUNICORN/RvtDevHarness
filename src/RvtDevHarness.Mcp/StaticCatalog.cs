@@ -83,11 +83,14 @@ namespace RvtDevHarness.Mcp
             services.AddSingleton(new CliToolRunner(CliToolRunner.CreateProductionEnvironment, null, auditLog: null));
             services.AddSingleton(ResourcePaths.CreateDefault(null));
             services.AddSingleton(new SessionListing(SessionDirectory.CreateDefault()));
+            services.AddSingleton(RevitApiLookup.CreateDefault(null, null));
 
             services
                 .AddMcpServer()
                 .WithTools<HarnessTools>()
                 .WithTools<DocumentTools>()
+                .WithTools<RevitApiTool>()
+                .WithTools<ResultTool>()
                 .WithResources<HarnessResources>();
 
             using var provider = services.BuildServiceProvider();

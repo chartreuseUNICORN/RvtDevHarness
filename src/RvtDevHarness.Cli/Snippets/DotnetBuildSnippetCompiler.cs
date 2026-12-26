@@ -15,6 +15,12 @@ namespace RvtDevHarness.Cli.Snippets
         public string? SidecarStamp { get; set; }
 
         public string ScratchDir { get; set; } = string.Empty;
+
+        /// <summary>Why the snippet did not compile; empty on success, or when the build itself could not run.</summary>
+        public List<SnippetDiagnostic> Diagnostics { get; set; } = new List<SnippetDiagnostic>();
+
+        /// <summary>What the build printed, for a person to read; the caller decides where it goes.</summary>
+        public string Log { get; set; } = string.Empty;
     }
 
     /// <summary>
@@ -26,7 +32,7 @@ namespace RvtDevHarness.Cli.Snippets
         /// <summary>
         /// Compiles <paramref name="wrapperSource"/> for <paramref name="revitVersion"/>. Returns the build
         /// outputs; <paramref name="exitCode"/> is <see cref="ExitCodes.Ok"/> on success and is passed
-        /// straight through by the caller on failure (compiler diagnostics already streamed to env.Out).
+        /// straight through by the caller on failure, with <see cref="SnippetBuild.Diagnostics"/> saying why.
         /// </summary>
         SnippetBuild Compile(string wrapperSource, string revitVersion, CliEnvironment env, out int exitCode);
     }
@@ -46,6 +52,9 @@ namespace RvtDevHarness.Cli.Snippets
         public const string SourceFileName = "Snippet.cs";
         public const string TargetsFileName = "HotReload.targets";
 
+        /// <summary>Written by a successful build: the compile symbols, then every reference path.</summary>
+        public const string ReferencesFileName = "snippet-refs.txt";
+
         public SnippetBuild Compile(string wrapperSource, string revitVersion, CliEnvironment env, out int exitCode)
         {
             var scratchDir = ScratchDirFor(env, revitVersion);
@@ -57,8 +66,7 @@ namespace RvtDevHarness.Cli.Snippets
             File.WriteAllText(projectPath, SnippetProject);
 
             var configuration = RevitVersionMap.ExpandTokens("Debug R{rv}", revitVersion);
-            var assemblyPath = Path.Combine(
-                scratchDir, "bin", configuration, RevitVersionMap.TfmFor(revitVersion), "RvtSnippet.dll");
+            var assemblyPath = AssemblyPathFor(scratchDir, revitVersion);
 
             var resolved = new ResolvedEntry
             {
@@ -77,14 +85,25 @@ namespace RvtDevHarness.Cli.Snippets
                 ResolvedProjectPath = projectPath,
             };
 
-            exitCode = BuildCommand.Build(resolved, env, out var stamp, out _);
+            var log = new StringWriter();
+            exitCode = BuildCommand.Build(resolved, env, out var stamp, out _, log);
 
             return new SnippetBuild
             {
                 AssemblyPath = assemblyPath,
                 SidecarStamp = stamp,
                 ScratchDir = scratchDir,
+                Log = log.ToString(),
+                Diagnostics = exitCode == ExitCodes.Ok ? new List<SnippetDiagnostic>() : SnippetFeedback.ParseBuildLog(log.ToString()),
             };
+        }
+
+        /// <summary>Where the scratch project's build puts the snippet assembly.</summary>
+        public static string AssemblyPathFor(string scratchDir, string revitVersion)
+        {
+            return Path.Combine(
+                scratchDir, "bin", RevitVersionMap.ExpandTokens("Debug R{rv}", revitVersion),
+                RevitVersionMap.TfmFor(revitVersion), "RvtSnippet.dll");
         }
 
         /// <summary>One scratch project per Revit version, reused across runs so NuGet restore happens once.</summary>
@@ -97,7 +116,7 @@ namespace RvtDevHarness.Cli.Snippets
         /// Embedded copy of <c>templates\Snippet.csproj.template</c>. KEEP THE TWO IDENTICAL — the repo
         /// file is the documented/reviewable form, this constant is what actually gets written.
         /// </summary>
-        internal const string SnippetProject = @"<Project Sdk=""Microsoft.NET.Sdk"">
+        public const string SnippetProject = @"<Project Sdk=""Microsoft.NET.Sdk"">
 
   <!--
     Scratch project for `rvtharness query` / `rvtharness eval` (design doc: revit-hot-reload-design.md §1).
@@ -215,6 +234,13 @@ namespace RvtDevHarness.Cli.Snippets
   <!-- Freshness canary: the same AssemblyMetadata + sidecar stamp.json every hot-loaded impl carries, so
        a snippet run is canary-checked exactly like `reload-run`. Written beside this file by the CLI. -->
   <Import Project=""HotReload.targets"" />
+
+  <!-- What the compiler was given, one per line, so a long-lived host (the MCP server) can compile the next
+       snippet itself against exactly the same references and symbols instead of starting a build. -->
+  <Target Name=""RvtHarnessWriteReferences"" AfterTargets=""Build"">
+    <WriteLinesToFile File=""$(MSBuildProjectDirectory)\snippet-refs.txt"" Overwrite=""true""
+                      Lines=""symbols:$(DefineConstants.Replace(';', ','));@(ReferencePathWithRefAssemblies)"" />
+  </Target>
 
 </Project>
 ";

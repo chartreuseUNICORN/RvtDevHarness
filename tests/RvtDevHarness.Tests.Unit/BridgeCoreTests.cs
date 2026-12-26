@@ -32,12 +32,14 @@ namespace RvtDevHarness.Tests.Unit
             public IReadOnlyDictionary<string, object?>? LastArgs { get; private set; }
             public Exception? ThrowOnCall { get; set; }
             public Task? DisposeBlocker { get; set; }
+            public CallToolResult? Answer { get; set; }
+            public string[] Declared { get; set; } = Array.Empty<string>();
             public List<string> ToolNames { get; } = new List<string> { "harness_status", "revit_query" };
 
             public Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
             {
                 IList<Tool> tools = ToolNames
-                    .Select(n => new Tool { Name = n, Description = "fake", InputSchema = EmptySchema })
+                    .Select(n => new Tool { Name = n, Description = "fake", InputSchema = Schema(Declared) })
                     .ToList();
                 return Task.FromResult(tools);
             }
@@ -54,7 +56,7 @@ namespace RvtDevHarness.Tests.Unit
                     throw ThrowOnCall;
                 }
 
-                return Task.FromResult(new CallToolResult
+                return Task.FromResult(Answer ?? new CallToolResult
                 {
                     Content = new List<ContentBlock> { new TextContentBlock { Text = "fake ok" } },
                     IsError = false,
@@ -88,8 +90,8 @@ namespace RvtDevHarness.Tests.Unit
             }
         }
 
-        private static readonly JsonElement EmptySchema = JsonSerializer.SerializeToElement(
-            new Dictionary<string, object?> { ["type"] = "object" });
+        private static JsonElement Schema(string[] properties) => JsonSerializer.SerializeToElement(
+            new Dictionary<string, object?> { ["type"] = "object", ["properties"] = properties.ToDictionary(p => p, _ => new object()) });
 
         private sealed class Harness
         {
@@ -174,7 +176,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(result.IsError, Is.True);
             Assert.That(TextOf(result), Does.Contain("not active"));
             Assert.That(TextOf(result), Does.Contain("MCP Server"));
-            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("mcp-off"));
+            Assert.That(Structured(result, "error").GetProperty("name").GetString(), Is.EqualTo("mcp-off"));
             Assert.That(harness.ConnectPorts, Is.Empty);
         }
 
@@ -507,7 +509,7 @@ namespace RvtDevHarness.Tests.Unit
 
             Assert.That(result.IsError, Is.True);
             Assert.That(Structured(result, "exitCode").GetInt32(), Is.EqualTo(7));
-            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("ambiguous-session"));
+            Assert.That(Structured(result, "error").GetProperty("name").GetString(), Is.EqualTo("ambiguous-session"));
             Assert.That(Structured(result, "sessions").GetArrayLength(), Is.EqualTo(2));
             Assert.That(TextOf(result), Does.Contain(A.Id).And.Contain(B.Id));
             Assert.That(harness.ConnectPorts, Is.Empty);
@@ -522,8 +524,8 @@ namespace RvtDevHarness.Tests.Unit
 
             await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
             await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
-            await bridge.CallToolAsync("revit_query", Args("pid", 100));
-            await bridge.CallToolAsync("revit_query", Args("revitVersion", "2025"));
+            await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
+            await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
 
             Assert.That(harness.ConnectPorts, Is.EqualTo(new[] { 7500, 7600 }));
             Assert.That(harness.Connected.Select(u => u.CallToolInvocations), Is.EqualTo(new[] { 2, 2 }));
@@ -543,7 +545,7 @@ namespace RvtDevHarness.Tests.Unit
             var failed = await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
             var other = await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
 
-            Assert.That(Structured(failed, "errorCode").GetString(), Is.EqualTo("mcp-unreachable"));
+            Assert.That(Structured(failed, "error").GetProperty("name").GetString(), Is.EqualTo("mcp-unreachable"));
             Assert.That(other.IsError, Is.False);
             Assert.That(harness.Connected.Select(u => u.Disposed), Is.EqualTo(new[] { true, false }));
         }
@@ -582,8 +584,8 @@ namespace RvtDevHarness.Tests.Unit
             var read = await bridge.CallToolAsync("revit_query", Args("snippet", "x"));
             var named = await bridge.CallToolAsync("revit_eval", Args("session", B.Id!));
 
-            Assert.That(Structured(write, "errorCode").GetString(), Is.EqualTo("session-changed"));
-            Assert.That(Structured(again, "errorCode").GetString(), Is.EqualTo("session-changed"), "one refusal must not clear it");
+            Assert.That(Structured(write, "error").GetProperty("name").GetString(), Is.EqualTo("session-changed"));
+            Assert.That(Structured(again, "error").GetProperty("name").GetString(), Is.EqualTo("session-changed"), "one refusal must not clear it");
             Assert.That(read.IsError, Is.False);
             Assert.That(named.IsError, Is.False);
         }
@@ -615,11 +617,10 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(harness.ConnectPorts, Is.EqualTo(new[] { 7500 }));
         }
 
-        [TestCase("pid", "100")]
-        [TestCase("pid", 1.5)]
         [TestCase("session", 5)]
-        [TestCase("revitVersion", 2024)]
-        public async Task CallToolAsync_ASelectorOfTheWrongType_IsRefusedNotIgnored(string key, object value)
+        [TestCase("pid", 100)]
+        [TestCase("revitVersion", "2024")]
+        public async Task CallToolAsync_ASelectorOfTheWrongTypeOrFromBeforeSessionIds_IsRefusedNotIgnored(string key, object value)
         {
             var harness = new Harness();
             harness.Sessions.Set(A);
@@ -627,8 +628,59 @@ namespace RvtDevHarness.Tests.Unit
 
             var result = await bridge.CallToolAsync("revit_query", Args(key, value));
 
-            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("bad-arguments"));
+            Assert.That(Structured(result, "error").GetProperty("name").GetString(), Is.EqualTo("bad-arguments"));
             Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_ALongAnswerTheBridgeGave_IsReadWithoutAServer()
+        {
+            var harness = new Harness();
+            await using var bridge = harness.Build();
+            var id = ResultStore.Shared.Add("0123456789");
+
+            var result = await bridge.CallToolAsync("harness_result", new Dictionary<string, JsonElement>
+            {
+                ["result_id"] = JsonSerializer.SerializeToElement(id),
+                ["offset"] = JsonSerializer.SerializeToElement(4),
+            });
+
+            Assert.That(Structured(result, "output").GetString(), Is.EqualTo("456789"));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_TheRestOfALongResult_IsReadFromTheServerThatHoldsIt()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A, B);
+            await using var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
+            harness.Connected.Single().Answer = new CallToolResult { StructuredContent = JsonSerializer.SerializeToElement(new { result_id = "held-by-b" }) };
+            await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
+
+            await bridge.CallToolAsync("harness_result", Args("result_id", "held-by-b"));
+
+            Assert.That(harness.ConnectPorts, Has.Count.EqualTo(1));
+            Assert.That(harness.Connected.Single().LastToolName, Is.EqualTo("harness_result"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task CallToolAsync_OnWarning_IsRefusedByAServerThatWouldIgnoreIt(bool known)
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_query", Args("snippet", "1"));
+            var server = harness.Connected.Single();
+            server.ToolNames.Add("revit_eval");
+            server.Declared = known ? new[] { "on_warning" } : new[] { "snippet" };
+
+            var result = await bridge.CallToolAsync("revit_eval", Args("on_warning", "rollback"));
+
+            Assert.That(result.IsError, Is.EqualTo(!known));
+            Assert.That(server.LastToolName, Is.EqualTo(known ? "revit_eval" : "revit_query"));
         }
 
         [Test]
@@ -661,7 +713,7 @@ namespace RvtDevHarness.Tests.Unit
 
             var result = await bridge.CallToolAsync("revit_eval", Args(key, "2024-1-dead"));
 
-            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("bad-arguments"));
+            Assert.That(Structured(result, "error").GetProperty("name").GetString(), Is.EqualTo("bad-arguments"));
             Assert.That(harness.ConnectPorts, Is.Empty);
         }
 

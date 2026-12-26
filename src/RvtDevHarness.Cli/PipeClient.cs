@@ -21,6 +21,9 @@ namespace RvtDevHarness.Cli
 
         public ErrorResponse? Error { get; set; }
         public string? TransportProblem { get; set; }
+
+        /// <summary>The connection was lost after the request may have reached the shim, so the code may have run.</summary>
+        public bool MayHaveRun { get; set; }
     }
 
     /// <summary>

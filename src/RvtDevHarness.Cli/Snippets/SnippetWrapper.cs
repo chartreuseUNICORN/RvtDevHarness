@@ -8,21 +8,21 @@ namespace RvtDevHarness.Cli.Snippets
     /// Turns a snippet body into the one compilable source file the scratch project builds (design §1).
     ///
     /// The generated type exposes the duck-typed <c>public object Execute(UIApplication app)</c> the shim's
-    /// <c>CommandInvoker</c> already supports, with <c>app</c>/<c>uidoc</c>/<c>doc</c>/<c>result</c> in scope.
+    /// <c>CommandInvoker</c> already supports. The agent's code becomes the body of <c>__Body</c>, with
+    /// <c>app</c>/<c>uidoc</c>/<c>doc</c>/<c>result</c> in scope, so a <c>return</c> in it leaves the body and never
+    /// skips the commit. A <c>#line</c> directive makes compiler errors and stack traces name the agent's own line
+    /// in <see cref="SourceFile"/>, and the code is inserted unindented so columns match too.
+    ///
     /// For <see cref="SnippetKind.Query"/> the wrapper ALSO declares
     /// <c>RvtDevHarness.HarnessQueryAttribute</c> inside the generated assembly and applies it: the shim
     /// matches that attribute by full name, so the snippet assembly still references only Revit API + BCL
     /// (the type-identity boundary, design §12 — no shared harness assembly is ever referenced).
+    /// <see cref="SnippetKind.Preview"/> does the same with <c>RvtDevHarness.HarnessPreviewAttribute</c>, and is
+    /// otherwise an <see cref="SnippetKind.Eval"/> with a required <c>--transaction</c>.
     ///
-    /// <see cref="SnippetKind.Preview"/> follows the same pattern with
-    /// <c>RvtDevHarness.HarnessPreviewAttribute</c>, and is otherwise an <see cref="SnippetKind.Eval"/>
-    /// with a required <c>--transaction</c>: the same snippet text must produce the same assembly on
-    /// either verb apart from the marker, which is what lets an accepted preview be replayed without
-    /// recompiling (change-preview design §3). What the marker buys the wrapper is a dialog-free failure
-    /// policy: the snippet's own transaction carries an <c>IFailuresPreprocessor</c> that records every
-    /// posted failure, deletes warnings, and rolls back silently on an error, reporting
-    /// <see cref="RefusedPrefix"/> plus the messages instead of blocking the UI thread on a modal
-    /// (design §5). Nothing here is a control — the shim's rolled-back group is.
+    /// Eval and preview run through <see cref="SnippetRuntime"/>, which records Revit's warnings and errors, rolls an
+    /// error back without a dialog (a modal would block the UI thread and every request) and reports whether the
+    /// change was kept. Nothing here is a control — the shim's gate and rolled-back group are.
     /// </summary>
     public static class SnippetWrapper
     {
@@ -45,19 +45,24 @@ namespace RvtDevHarness.Cli.Snippets
         /// </summary>
         public const string RefusedPrefix = "rvtharness-preview-refused:";
 
+        /// <summary>The file name the agent's code carries in compiler errors and stack traces.</summary>
+        public const string SourceFile = "agent-snippet.cs";
+
         /// <summary>
         /// Generates the wrapper source. <paramref name="transactionName"/> is only meaningful for
         /// <see cref="SnippetKind.Eval"/> and <see cref="SnippetKind.Preview"/>; when non-null the body is
         /// wrapped in a started/committed <c>Transaction</c>. It is REQUIRED for a preview (a dry run with
         /// nothing to roll back captures nothing), and its absence throws <see cref="ArgumentException"/>.
         /// No <c>#nullable</c> directive is emitted — the scratch project sets
-        /// <c>&lt;Nullable&gt;disable&lt;/Nullable&gt;</c>.
+        /// <c>&lt;Nullable&gt;disable&lt;/Nullable&gt;</c>. <paramref name="rollBackOnWarning"/> makes a Revit warning
+        /// undo the change like an error does.
         /// </summary>
         /// <exception cref="ArgumentException">
         /// <paramref name="kind"/> is <see cref="SnippetKind.Preview"/> and no transaction name was given.
         /// </exception>
         public static string Generate(
-            string source, SnippetKind kind, IReadOnlyList<string>? extraUsings, string? transactionName)
+            string source, SnippetKind kind, IReadOnlyList<string>? extraUsings, string? transactionName,
+            bool rollBackOnWarning = false)
         {
             if (kind == SnippetKind.Preview && string.IsNullOrWhiteSpace(transactionName))
             {
@@ -120,156 +125,58 @@ namespace RvtDevHarness.Cli.Snippets
             }
             sb.AppendLine("    public sealed class Snippet");
             sb.AppendLine("    {");
-            if (kind == SnippetKind.Preview)
-            {
-                AppendFailuresPreprocessor(sb);
-            }
             sb.AppendLine("        public object Execute(UIApplication app)");
             sb.AppendLine("        {");
-            sb.AppendLine("            var uidoc = app.ActiveUIDocument;");
-            sb.AppendLine("            var doc = uidoc == null ? null : uidoc.Document;");
-            sb.AppendLine("            object result = null;");
-            if (kind == SnippetKind.Preview)
+            if (kind == SnippetKind.Query)
             {
-                sb.AppendLine("            var failures = new List<string>();");
+                // Nothing a query does can be committed, so there is nothing to watch; an exception goes straight out.
+                sb.AppendLine("            var uidoc = app.ActiveUIDocument;");
+                sb.AppendLine("            var doc = uidoc == null ? null : uidoc.Document;");
+                sb.AppendLine("            return __SnippetRunner.Materialize(__Body(app, uidoc, doc), 0);");
             }
-            AppendBody(sb, source ?? string.Empty, kind, transactionName);
+            else
+            {
+                sb.Append("            return new __SnippetRunner(app, ")
+                    .Append(kind == SnippetKind.Preview ? "true" : "false").Append(", ")
+                    .Append(transactionName == null ? "null" : Literal(transactionName)).Append(", ")
+                    .Append(rollBackOnWarning ? "true" : "false").AppendLine(").Run(__Body);");
+            }
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        private object __Body(UIApplication app, UIDocument uidoc, Document doc)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            object result = null;");
+            AppendBody(sb, source ?? string.Empty, kind);
             sb.AppendLine("            return result;");
             sb.AppendLine("        }");
             sb.AppendLine("    }");
+            sb.Append(SnippetRuntime.Source.Replace("\r\n", "\n").Replace("\n", Environment.NewLine));
             sb.AppendLine("}");
 
             return sb.ToString();
         }
 
-        private static void AppendBody(StringBuilder sb, string source, SnippetKind kind, string? transactionName)
+        private static void AppendBody(StringBuilder sb, string source, SnippetKind kind)
         {
             var trimmed = source.Trim();
 
-            if (kind == SnippetKind.Query)
+            // A query that is an expression (no statement separator, not an explicit return) is assigned to `result`;
+            // anything else is inserted verbatim, and may itself `return X;` or set `result`.
+            var isExpression = kind == SnippetKind.Query
+                && trimmed.Length > 0
+                && !trimmed.Contains(";")
+                && !trimmed.StartsWith("return", StringComparison.Ordinal);
+
+            if (isExpression)
             {
-                // An expression (no statement separator, not an explicit return) is assigned to `result`;
-                // anything else is inserted verbatim. Because the method returns object, a statement-form
-                // query may also just `return X;` itself.
-                var isExpression = trimmed.Length > 0
-                    && !trimmed.Contains(";")
-                    && !trimmed.StartsWith("return", StringComparison.Ordinal);
-
-                if (isExpression)
-                {
-                    sb.Append("            result = (").Append(trimmed).AppendLine(");");
-                    return;
-                }
-
-                AppendVerbatim(sb, source, "            ");
-                return;
+                sb.AppendLine("            result = (");
             }
-
-            if (kind == SnippetKind.Preview)
+            sb.Append("#line 1 \"").Append(SourceFile).AppendLine("\"");
+            sb.AppendLine(source);
+            sb.AppendLine("#line default");
+            if (isExpression)
             {
-                // transactionName is non-null here: Generate refuses a preview without one.
-                AppendPreviewBody(sb, source, transactionName!);
-                return;
-            }
-
-            if (transactionName == null)
-            {
-                AppendVerbatim(sb, source, "            ");
-                return;
-            }
-
-            sb.AppendLine("            if (doc == null) throw new InvalidOperationException(\"No active document for --transaction.\");");
-            sb.Append("            using (var t = new Transaction(doc, ").Append(Literal(transactionName)).AppendLine("))");
-            sb.AppendLine("            {");
-            sb.AppendLine("                t.Start();");
-            AppendVerbatim(sb, source, "                ");
-            sb.AppendLine("                t.Commit();");
-            sb.AppendLine("            }");
-            sb.AppendLine("            if (result == null) result = \"ok\";");
-        }
-
-        /// <summary>
-        /// Emits the preview body: the eval transaction wrapper plus the dialog-free failure policy of
-        /// change-preview design §5. The snippet's own transaction is what commits inside the shim's
-        /// always-rolled-back group, so a Revit refusal has to be reported, never displayed — a modal on
-        /// the UI thread would hang every request in flight.
-        /// </summary>
-        private static void AppendPreviewBody(StringBuilder sb, string source, string transactionName)
-        {
-            sb.AppendLine("            if (doc == null) throw new InvalidOperationException(\"No active document for --transaction.\");");
-            sb.Append("            using (var t = new Transaction(doc, ").Append(Literal(transactionName)).AppendLine("))");
-            sb.AppendLine("            {");
-            sb.AppendLine("                var opts = t.GetFailureHandlingOptions();");
-            sb.AppendLine("                opts.SetClearAfterRollback(true);");
-            sb.AppendLine("                opts.SetDelayedMiniWarnings(false);");
-            sb.AppendLine("                opts.SetFailuresPreprocessor(new __Failures(failures));");
-            sb.AppendLine("                t.SetFailureHandlingOptions(opts);");
-            sb.AppendLine("                t.Start();");
-            AppendVerbatim(sb, source, "                ");
-            sb.AppendLine("                var status = t.Commit();");
-            sb.AppendLine("                if (status != TransactionStatus.Committed)");
-            sb.AppendLine("                {");
-            sb.Append("                    result = ").Append(Literal(RefusedPrefix + " "))
-                .AppendLine(" + string.Join(\" | \", failures);");
-            sb.AppendLine("                    return result;");
-            sb.AppendLine("                }");
-            sb.AppendLine("            }");
-            sb.AppendLine("            if (result == null) result = failures.Count == 0 ? \"ok\" : \"ok (warnings: \" + string.Join(\" | \", failures) + \")\";");
-        }
-
-        /// <summary>
-        /// Emits the nested <c>IFailuresPreprocessor</c> the preview transaction installs: it records
-        /// every posted failure into the wrapper's sink, deletes warnings so they cannot reach a dialog,
-        /// and asks for a silent rollback on an error or a corruption. Per the Revit API's own note on
-        /// <c>ProceedWithRollBack</c>, the handler clears failures after rollback before returning it;
-        /// otherwise default processing continues and the failures may still be shown to the user.
-        /// </summary>
-        private static void AppendFailuresPreprocessor(StringBuilder sb)
-        {
-            sb.AppendLine("        private sealed class __Failures : IFailuresPreprocessor");
-            sb.AppendLine("        {");
-            sb.AppendLine("            private readonly List<string> _sink;");
-            sb.AppendLine();
-            sb.AppendLine("            public __Failures(List<string> sink) { _sink = sink; }");
-            sb.AppendLine();
-            sb.AppendLine("            public FailureProcessingResult PreprocessFailures(FailuresAccessor a)");
-            sb.AppendLine("            {");
-            sb.AppendLine("                var rollBack = false;");
-            sb.AppendLine("                foreach (var m in a.GetFailureMessages())");
-            sb.AppendLine("                {");
-            sb.AppendLine("                    var severity = m.GetSeverity();");
-            sb.AppendLine("                    var ids = new List<string>();");
-            // Revit 2023's ElementId is 32-bit only (IntegerValue, no Value); the scratch project defines R23 for it.
-            sb.AppendLine("#if R23");
-            sb.AppendLine("                    foreach (var id in m.GetFailingElementIds()) { ids.Add(id.IntegerValue.ToString()); }");
-            sb.AppendLine("#else");
-            sb.AppendLine("                    foreach (var id in m.GetFailingElementIds()) { ids.Add(id.Value.ToString()); }");
-            sb.AppendLine("#endif");
-            sb.AppendLine("                    _sink.Add(severity.ToString() + \": \" + m.GetDescriptionText() + \" [\" + string.Join(\",\", ids) + \"]\");");
-            sb.AppendLine("                    if (severity == FailureSeverity.Error || severity == FailureSeverity.DocumentCorruption)");
-            sb.AppendLine("                    {");
-            sb.AppendLine("                        rollBack = true;");
-            sb.AppendLine("                    }");
-            sb.AppendLine("                    else if (severity == FailureSeverity.Warning)");
-            sb.AppendLine("                    {");
-            sb.AppendLine("                        a.DeleteWarning(m);");
-            sb.AppendLine("                    }");
-            sb.AppendLine("                }");
-            sb.AppendLine("                if (!rollBack) { return FailureProcessingResult.Continue; }");
-            sb.AppendLine("                var o = a.GetFailureHandlingOptions();");
-            sb.AppendLine("                o.SetClearAfterRollback(true);");
-            sb.AppendLine("                a.SetFailureHandlingOptions(o);");
-            sb.AppendLine("                return FailureProcessingResult.ProceedWithRollBack;");
-            sb.AppendLine("            }");
-            sb.AppendLine("        }");
-            sb.AppendLine();
-        }
-
-        private static void AppendVerbatim(StringBuilder sb, string source, string indent)
-        {
-            foreach (var line in source.Replace("\r\n", "\n").Split('\n'))
-            {
-                sb.Append(indent).AppendLine(line);
+                sb.AppendLine("            );");
             }
         }
 

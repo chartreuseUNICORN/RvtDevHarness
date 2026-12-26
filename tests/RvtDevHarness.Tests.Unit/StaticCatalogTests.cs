@@ -11,7 +11,7 @@ namespace RvtDevHarness.Tests.Unit
     /// <summary>
     /// The catalog the stdio bridge advertises while Revit's MCP server is not running. It is generated
     /// from the same attributed types serve mode registers, so these assertions are really a guard against
-    /// the two surfaces drifting apart: <see cref="ServeHostIntegrationTests"/> asserts the same sixteen names
+    /// the two surfaces drifting apart: <see cref="ServeHostIntegrationTests"/> asserts the same names
     /// over a real Streamable-HTTP connection.
     /// </summary>
     [TestFixture]
@@ -23,9 +23,11 @@ namespace RvtDevHarness.Tests.Unit
             "harness_config",
             "harness_logs",
             "harness_reload_core",
+            "harness_result",
             "harness_sessions",
             "harness_status",
             "harness_test",
+            "revit_api",
             "revit_doc_close",
             "revit_doc_list",
             "revit_doc_open",
@@ -39,7 +41,7 @@ namespace RvtDevHarness.Tests.Unit
         };
 
         [Test]
-        public void Tools_FromTheAttributedToolType_AreTheSeventeenHarnessTools()
+        public void Tools_FromTheAttributedToolType_AreTheNineteenHarnessTools()
         {
             var catalog = new StaticCatalog();
 
@@ -74,6 +76,41 @@ namespace RvtDevHarness.Tests.Unit
             foreach (var tool in catalog.Tools())
             {
                 Assert.That(tool.Description, Is.Not.Null.And.Not.Empty, tool.Name);
+            }
+        }
+
+        /// <summary>Claude Code cuts a description, and the server instructions, at 2,048 characters without saying so.</summary>
+        [Test]
+        public void EverythingAClientCutsAtTwoKilobytes_FitsWithRoomToSpare()
+        {
+            foreach (var tool in new StaticCatalog().Tools())
+            {
+                Assert.That(tool.Description!.Length, Is.LessThan(2000), tool.Name);
+            }
+            Assert.That((ServeHost.ServerInstructions + StdioHost.BridgeInstructionsTail).Length, Is.LessThan(2000));
+        }
+
+        [Test]
+        public void Tools_EveryTool_SaysExitCodesOnlyInTheInstructions_AndTakesOnlySessionToChooseARevit()
+        {
+            foreach (var tool in new StaticCatalog().Tools())
+            {
+                Assert.That(tool.Description, Does.Not.Contain("10 unauthorized"), tool.Name);
+                var properties = tool.InputSchema.GetProperty("properties");
+                Assert.That(properties.TryGetProperty("pid", out _) || properties.TryGetProperty("revitVersion", out _), Is.False, tool.Name);
+            }
+        }
+
+        [Test]
+        public void Tools_EveryTool_PublishesTheEnvelopeAsItsOutputSchema()
+        {
+            foreach (var tool in new StaticCatalog().Tools())
+            {
+                Assert.That(tool.OutputSchema, Is.Not.Null, tool.Name);
+                var schema = tool.OutputSchema!.Value;
+                Assert.That(schema.GetProperty("properties").TryGetProperty("output", out _), Is.True, tool.Name);
+                Assert.That(schema.GetProperty("required").EnumerateArray().Select(r => r.GetString()), Is.EquivalentTo(new[] { "ok", "exitCode" }));
+                Assert.That(schema.TryGetProperty("additionalProperties", out _), Is.False, "tools add fields of their own");
             }
         }
 
@@ -137,6 +174,8 @@ namespace RvtDevHarness.Tests.Unit
                 ["harness_test"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["harness_logs"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["harness_sessions"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["revit_api"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false },
+                ["harness_result"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false },
                 ["harness_config"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_list"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_recent"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
@@ -146,7 +185,9 @@ namespace RvtDevHarness.Tests.Unit
             };
 
             var methods = typeof(HarnessTools).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Concat(typeof(DocumentTools).GetMethods(BindingFlags.Public | BindingFlags.Static));
+                .Concat(typeof(DocumentTools).GetMethods(BindingFlags.Public | BindingFlags.Static))
+                .Concat(typeof(RevitApiTool).GetMethods(BindingFlags.Public | BindingFlags.Static))
+                .Concat(typeof(ResultTool).GetMethods(BindingFlags.Public | BindingFlags.Static));
             var seen = new List<string>();
 
             foreach (var method in methods)
@@ -167,7 +208,7 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(attr.OpenWorld, Is.EqualTo(row.OpenWorld), $"{attr.Name}.OpenWorld");
             }
 
-            Assert.That(seen.Count, Is.EqualTo(17), "expected exactly 17 methods to carry [McpServerTool]");
+            Assert.That(seen.Count, Is.EqualTo(19), "expected exactly 19 methods to carry [McpServerTool]");
         }
 
         /// <summary>What a client actually sees in tools/list: ProtocolTool.Annotations.*Hint, not the
@@ -197,6 +238,8 @@ namespace RvtDevHarness.Tests.Unit
                 ["harness_test"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["harness_logs"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["harness_sessions"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["revit_api"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = true, OpenWorldHint = false },
+                ["harness_result"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = true, OpenWorldHint = false },
                 ["harness_config"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_list"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_recent"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
