@@ -161,9 +161,9 @@ pyRevit's `if (ExecEngineConfigs.full_frame)` block in
 - pyRevit loaders: `net48` for Revit 2021-2024, `net8.0-windows` for 2025 and newer, each in both
   IronPython flavours.
 - pyRevit's architecture doc reports that Revit 2025/2026 move from .NET 8 to .NET 10 with their
-  2025.5/2026.5 updates and that Revit 2027 runs on .NET 10. UNVERIFIED: pyRevit-reported, not
-  checked against Autodesk. For C# add-ins the `revit-csharp-addin` skill's net8 statement for
-  2025+ stands.
+  2025.5/2026.5 updates and that Revit 2027 runs on .NET 10. Autodesk confirms both
+  (https://blog.autodesk.io/autodesk-desktop-products-2025-2026-net-10-updates/). C# add-ins for
+  2025/2026 still build as net8; see the `revit-csharp-addin` skill, `references\versions.md`.
 - Branch version-specific code on `NETCORE` (from `pyrevit.compat`) or `HOST_APP.is_newer_than(2024)`.
 - .NET-Framework-only APIs fail on 2025+; the pyRevit compat lint reports them as `DOTNET`.
 

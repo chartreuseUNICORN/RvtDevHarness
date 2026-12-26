@@ -7,7 +7,10 @@ only; 2023, 2026 and 2027 have been build targets, never a live run.
   A clean compile for R23-R27 is not evidence that it works there; never report it as such.
 - Runtime: 2023 and 2024 are .NET Framework 4.8; 2025 and 2026 are .NET 8; 2027 is .NET 10 (the
   Nice3point package targets `net10.0-windows7.0`; Autodesk's own TFM statement for 2027 was not
-  found). API types are largely unchanged, but assembly
+  found). Updates 2025.5 and 2026.5 move those two years to the .NET 10 runtime with no API changes.
+  Autodesk says existing add-ins should keep working unless a .NET 10 breaking change affects them,
+  so keep building net8 for both years: a net10 build cannot load on an older 2025 or 2026 update.
+  (https://blog.autodesk.io/autodesk-desktop-products-2025-2026-net-10-updates/) API types are largely unchanged, but assembly
   loading and runtime behaviour differ ([loading-and-dependencies.md](loading-and-dependencies.md)).
   `System.Windows.Forms.TaskDialog` exists on net8.0-windows but not net48 (and dialogs are banned
   on agent-run paths anyway).
