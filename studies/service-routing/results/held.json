@@ -1,0 +1,1757 @@
+{
+ "runs": [
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 22.9,
+   "worst_pa": {
+    "supply": 10.2,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.3
+  },
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 22.9,
+   "worst_pa": {
+    "supply": 10.4,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.8
+  },
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 22.9,
+   "worst_pa": {
+    "supply": 10.4,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.2
+  },
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 23.0,
+   "worst_pa": {
+    "supply": 10.2,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.1
+  },
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 23.1,
+   "worst_pa": {
+    "supply": 10.2,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.8
+  },
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 22.9,
+   "worst_pa": {
+    "supply": 10.4,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.5
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 20.6,
+   "worst_pa": {
+    "supply": 8.7,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 24.2
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 20.6,
+   "worst_pa": {
+    "supply": 8.7,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 24.6
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 28.4,
+   "worst_pa": {
+    "supply": 27.3,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 23.8
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 28.4,
+   "worst_pa": {
+    "supply": 27.3,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 24.3
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 28.3,
+   "worst_pa": {
+    "supply": 27.3,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 24.3
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 20.6,
+   "worst_pa": {
+    "supply": 8.7,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 25.0
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 22.4,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 12.3
+   },
+   "missing": {},
+   "seconds": 15.9
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 23.3,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 27.4
+   },
+   "missing": {},
+   "seconds": 15.9
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 21.0,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 10.8
+   },
+   "missing": {},
+   "seconds": 15.7
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 21.0,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 10.8
+   },
+   "missing": {},
+   "seconds": 16.6
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 21.6,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 13.3
+   },
+   "missing": {},
+   "seconds": 16.8
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 21.6,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 13.3
+   },
+   "missing": {},
+   "seconds": 15.9
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 273.1,
+   "worst_pa": {
+    "supply": 58.6,
+    "return": 49.0
+   },
+   "missing": {},
+   "seconds": 55.1
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 4,
+   "first_faults": [
+    "clash: supply5 is too close to chwr chwr1",
+    "clash: supply5 is too close to chwr chwr2",
+    "clash: supply5 is too close to chwr chwr3"
+   ],
+   "says_ok": false,
+   "cost": 298.2,
+   "worst_pa": {
+    "supply": 57.8,
+    "return": 90.2
+   },
+   "missing": {},
+   "seconds": 42.2
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply52 is too close to return return1"
+   ],
+   "says_ok": false,
+   "cost": 308.6,
+   "worst_pa": {
+    "supply": 175.1,
+    "return": 71.2
+   },
+   "missing": {},
+   "seconds": 41.4
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 24,
+   "first_faults": [
+    "clash: supply16 is too close to return return2",
+    "clash: supply17 is too close to return return2",
+    "clash: supply17 is too close to return return3"
+   ],
+   "says_ok": false,
+   "cost": 328.4,
+   "worst_pa": {
+    "supply": 161.3,
+    "return": 70.3
+   },
+   "missing": {},
+   "seconds": 57.6
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 25,
+   "first_faults": [
+    "clash: supply3 is too close to chws chws6",
+    "clash: supply3 is too close to chws chws7",
+    "clash: supply15 is too close to chws chws2"
+   ],
+   "says_ok": false,
+   "cost": 311.6,
+   "worst_pa": {
+    "supply": 177.5,
+    "return": 49.3
+   },
+   "missing": {},
+   "seconds": 43.2
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 261.9,
+   "worst_pa": {
+    "supply": 53.8,
+    "return": 70.2
+   },
+   "missing": {},
+   "seconds": 30.8
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 328.2,
+   "worst_pa": {
+    "supply": 126.8,
+    "return": 93.7
+   },
+   "missing": {},
+   "seconds": 42.1
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 4,
+   "first_faults": [
+    "clash: supply5 is too close to chwr chwr1",
+    "clash: supply5 is too close to chwr chwr2",
+    "clash: supply5 is too close to chwr chwr3"
+   ],
+   "says_ok": false,
+   "cost": 298.2,
+   "worst_pa": {
+    "supply": 57.8,
+    "return": 90.2
+   },
+   "missing": {},
+   "seconds": 43.0
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 309.4,
+   "worst_pa": {
+    "supply": 32.8,
+    "return": 43.6
+   },
+   "missing": {},
+   "seconds": 31.2
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 304.6,
+   "worst_pa": {
+    "supply": 216.9,
+    "return": 42.8
+   },
+   "missing": {},
+   "seconds": 48.2
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 283.7,
+   "worst_pa": {
+    "supply": 47.7,
+    "return": 131.6
+   },
+   "missing": {},
+   "seconds": 45.2
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 12,
+   "first_faults": [
+    "clash: supply9 is too close to return return12",
+    "clash: supply9 is too close to return return13",
+    "clash: supply10 is too close to return return12"
+   ],
+   "says_ok": false,
+   "cost": 306.5,
+   "worst_pa": {
+    "supply": 37.1,
+    "return": 38.8
+   },
+   "missing": {},
+   "seconds": 63.1
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 327.9,
+   "worst_pa": {
+    "supply": 62.4,
+    "return": 43.3
+   },
+   "missing": {},
+   "seconds": 42.4
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 297.8,
+   "worst_pa": {
+    "supply": 177.8,
+    "return": 135.2
+   },
+   "missing": {},
+   "seconds": 37.7
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 321.5,
+   "worst_pa": {
+    "supply": 54.2,
+    "return": 43.0
+   },
+   "missing": {},
+   "seconds": 32.7
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 333.5,
+   "worst_pa": {
+    "supply": 99.3,
+    "return": 41.9
+   },
+   "missing": {},
+   "seconds": 41.9
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 339.7,
+   "worst_pa": {
+    "supply": 87.2,
+    "return": 46.2
+   },
+   "missing": {},
+   "seconds": 29.4
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 339.4,
+   "worst_pa": {
+    "supply": 87.2,
+    "return": 46.2
+   },
+   "missing": {},
+   "seconds": 28.5
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply7 is too close to return return5"
+   ],
+   "says_ok": false,
+   "cost": 278.5,
+   "worst_pa": {
+    "supply": 114.5,
+    "return": 115.3
+   },
+   "missing": {},
+   "seconds": 42.6
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 333.3,
+   "worst_pa": {
+    "supply": 74.0,
+    "return": 34.6
+   },
+   "missing": {},
+   "seconds": 35.9
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 298.2,
+   "worst_pa": {
+    "supply": 115.6,
+    "return": 120.7
+   },
+   "missing": {},
+   "seconds": 37.3
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 292.0,
+   "worst_pa": {
+    "supply": 135.5,
+    "return": 45.8
+   },
+   "missing": {},
+   "seconds": 23.8
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 274.3,
+   "worst_pa": {
+    "supply": 107.9,
+    "return": 124.8
+   },
+   "missing": {},
+   "seconds": 33.7
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 341.5,
+   "worst_pa": {
+    "supply": 87.2,
+    "return": 46.2
+   },
+   "missing": {},
+   "seconds": 29.2
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 323.1,
+   "worst_pa": {
+    "supply": 96.4,
+    "return": 149.6
+   },
+   "missing": {},
+   "seconds": 58.2
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 322.7,
+   "worst_pa": {
+    "supply": 83.5,
+    "return": 151.8
+   },
+   "missing": {},
+   "seconds": 47.8
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 310.1,
+   "worst_pa": {
+    "supply": 66.0,
+    "return": 215.2
+   },
+   "missing": {},
+   "seconds": 44.3
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply9 is too close to chws chws23"
+   ],
+   "says_ok": false,
+   "cost": 376.3,
+   "worst_pa": {
+    "supply": 127.7,
+    "return": 50.7
+   },
+   "missing": {},
+   "seconds": 42.2
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply9 is too close to chws chws23"
+   ],
+   "says_ok": false,
+   "cost": 376.3,
+   "worst_pa": {
+    "supply": 127.7,
+    "return": 50.7
+   },
+   "missing": {},
+   "seconds": 42.6
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 345.8,
+   "worst_pa": {
+    "supply": 64.6,
+    "return": 32.2
+   },
+   "missing": {},
+   "seconds": 39.7
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply6 is too close to chwr chwr1"
+   ],
+   "says_ok": false,
+   "cost": 355.4,
+   "worst_pa": {
+    "supply": 201.4,
+    "return": 30.0
+   },
+   "missing": {},
+   "seconds": 51.1
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply6 is too close to chwr chwr1"
+   ],
+   "says_ok": false,
+   "cost": 355.4,
+   "worst_pa": {
+    "supply": 201.4,
+    "return": 30.0
+   },
+   "missing": {},
+   "seconds": 51.4
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 348.7,
+   "worst_pa": {
+    "supply": 77.6,
+    "return": 196.8
+   },
+   "missing": {},
+   "seconds": 48.7
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 329.9,
+   "worst_pa": {
+    "supply": 49.7,
+    "return": 32.6
+   },
+   "missing": {},
+   "seconds": 43.1
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 356.6,
+   "worst_pa": {
+    "supply": 94.3,
+    "return": 155.1
+   },
+   "missing": {},
+   "seconds": 43.3
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 19,
+   "first_faults": [
+    "clash: supply4 is too close to return return1",
+    "clash: supply4 is too close to return return2",
+    "clash: supply4 is too close to return return3"
+   ],
+   "says_ok": false,
+   "cost": 363.3,
+   "worst_pa": {
+    "supply": 94.3,
+    "return": 44.4
+   },
+   "missing": {},
+   "seconds": 42.8
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 1,
+   "first_faults": [
+    "clash: supply4 is too close to return return22"
+   ],
+   "says_ok": false,
+   "cost": 347.4,
+   "worst_pa": {
+    "supply": 117.0,
+    "return": 55.6
+   },
+   "missing": {},
+   "seconds": 41.3
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 321.7,
+   "worst_pa": {
+    "supply": 32.1,
+    "return": 43.6
+   },
+   "missing": {},
+   "seconds": 55.0
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 342.5,
+   "worst_pa": {
+    "supply": 77.6,
+    "return": 118.0
+   },
+   "missing": {},
+   "seconds": 49.6
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 329.9,
+   "worst_pa": {
+    "supply": 49.7,
+    "return": 32.6
+   },
+   "missing": {},
+   "seconds": 43.3
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": false,
+   "faults": 8,
+   "first_faults": [
+    "clash: supply6 is too close to return return1",
+    "clash: supply7 is too close to return return1",
+    "clash: supply8 is too close to return return1"
+   ],
+   "says_ok": false,
+   "cost": 321.9,
+   "worst_pa": {
+    "supply": 32.5,
+    "return": 30.3
+   },
+   "missing": {},
+   "seconds": 41.9
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 18,
+   "first_faults": [
+    "clash: supply7 is too close to return return5",
+    "clash: supply7 is too close to return return6",
+    "clash: supply8 is too close to return return5"
+   ],
+   "says_ok": false,
+   "cost": 339.0,
+   "worst_pa": {
+    "supply": 32.3,
+    "return": 49.4
+   },
+   "missing": {},
+   "seconds": 42.9
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 31,
+   "first_faults": [
+    "clash: supply1 is too close to return return8",
+    "clash: supply1 is too close to return return9",
+    "clash: supply1 is too close to return return10"
+   ],
+   "says_ok": false,
+   "cost": 308.8,
+   "worst_pa": {
+    "supply": 208.2,
+    "return": 138.6
+   },
+   "missing": {},
+   "seconds": 42.4
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 4,
+   "first_faults": [
+    "clash: supply1 is too close to return return38",
+    "clash: supply1 is too close to return return39",
+    "clash: supply1 is too close to return return40"
+   ],
+   "says_ok": false,
+   "cost": 309.1,
+   "worst_pa": {
+    "supply": 186.3,
+    "return": 36.5
+   },
+   "missing": {},
+   "seconds": 43.2
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 2,
+   "first_faults": [
+    "clash: supply1 is too close to return return9",
+    "brief: has 16 elbows, limit 7"
+   ],
+   "says_ok": false,
+   "cost": 302.4,
+   "worst_pa": {
+    "supply": 31.4,
+    "return": 200.4
+   },
+   "missing": {},
+   "seconds": 42.7
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": false,
+   "faults": 2,
+   "first_faults": [
+    "clash: supply6 is too close to chwr chwr1",
+    "brief: has 22 elbows, limit 7"
+   ],
+   "says_ok": false,
+   "cost": 332.5,
+   "worst_pa": {
+    "supply": 195.0,
+    "return": 43.2
+   },
+   "missing": {},
+   "seconds": 40.9
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": false,
+   "faults": 51,
+   "first_faults": [
+    "clash: supply2 is too close to return return4",
+    "clash: supply3 is too close to return return1",
+    "clash: supply3 is too close to return return2"
+   ],
+   "says_ok": false,
+   "cost": 332.7,
+   "worst_pa": {
+    "supply": 63.2,
+    "return": 42.6
+   },
+   "missing": {},
+   "seconds": 46.2
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 51,
+   "first_faults": [
+    "clash: supply2 is too close to return return4",
+    "clash: supply3 is too close to return return1",
+    "clash: supply3 is too close to return return2"
+   ],
+   "says_ok": false,
+   "cost": 332.7,
+   "worst_pa": {
+    "supply": 63.2,
+    "return": 42.6
+   },
+   "missing": {},
+   "seconds": 46.6
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 306.0,
+   "worst_pa": {
+    "supply": 81.6,
+    "return": 39.0
+   },
+   "missing": {
+    "chws": [
+     "chws-2",
+     "chws-1",
+     "chws-3"
+    ]
+   },
+   "seconds": 19.8
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 306.0,
+   "worst_pa": {
+    "supply": 81.6,
+    "return": 39.0
+   },
+   "missing": {
+    "chws": [
+     "chws-2",
+     "chws-1",
+     "chws-3"
+    ]
+   },
+   "seconds": 19.9
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": false,
+   "faults": 4,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 261.3,
+   "worst_pa": {
+    "supply": 37.0,
+    "return": 201.3
+   },
+   "missing": {
+    "chws": [
+     "chws-3",
+     "chws-1",
+     "chws-2"
+    ]
+   },
+   "seconds": 44.9
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 237.5,
+   "worst_pa": {
+    "supply": 57.2,
+    "return": 73.4
+   },
+   "missing": {
+    "chws": [
+     "chws-1",
+     "chws-3",
+     "chws-2"
+    ]
+   },
+   "seconds": 17.4
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 275.6,
+   "worst_pa": {
+    "supply": 55.6,
+    "return": 39.0
+   },
+   "missing": {
+    "chws": [
+     "chws-1",
+     "chws-3",
+     "chws-2"
+    ]
+   },
+   "seconds": 18.4
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 278.7,
+   "worst_pa": {
+    "supply": 172.1,
+    "return": 34.8
+   },
+   "missing": {
+    "chws": [
+     "chws-1",
+     "chws-2",
+     "chws-3"
+    ]
+   },
+   "seconds": 13.9
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 306.0,
+   "worst_pa": {
+    "supply": 81.6,
+    "return": 39.0
+   },
+   "missing": {
+    "chws": [
+     "chws-2",
+     "chws-1",
+     "chws-3"
+    ]
+   },
+   "seconds": 20.1
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "trunk": true,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 306.0,
+   "worst_pa": {
+    "supply": 81.6,
+    "return": 39.0
+   },
+   "missing": {
+    "chws": [
+     "chws-2",
+     "chws-1",
+     "chws-3"
+    ]
+   },
+   "seconds": 20.0
+  }
+ ],
+ "best": [
+  {
+   "case": "tight-2",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 22.9,
+   "worst_pa": {
+    "supply": 10.2,
+    "return": 10.7
+   },
+   "missing": {},
+   "seconds": 14.3
+  },
+  {
+   "case": "tight-4",
+   "variant": {
+    "order": "far",
+    "tail": 4.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 20.6,
+   "worst_pa": {
+    "supply": 8.7,
+    "return": 9.1
+   },
+   "missing": {},
+   "seconds": 24.2
+  },
+  {
+   "case": "tight-6",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 21.0,
+   "worst_pa": {
+    "supply": 8.1,
+    "return": 10.8
+   },
+   "missing": {},
+   "seconds": 15.7
+  },
+  {
+   "case": "open-2",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 261.9,
+   "worst_pa": {
+    "supply": 53.8,
+    "return": 70.2
+   },
+   "missing": {},
+   "seconds": 30.8
+  },
+  {
+   "case": "open-4",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 283.7,
+   "worst_pa": {
+    "supply": 47.7,
+    "return": 131.6
+   },
+   "missing": {},
+   "seconds": 45.2
+  },
+  {
+   "case": "open-6",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "trunk": true
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 274.3,
+   "worst_pa": {
+    "supply": 107.9,
+    "return": 124.8
+   },
+   "missing": {},
+   "seconds": 33.7
+  },
+  {
+   "case": "unclear-2",
+   "variant": {
+    "order": "near",
+    "tail": 9.0
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 310.1,
+   "worst_pa": {
+    "supply": 66.0,
+    "return": 215.2
+   },
+   "missing": {},
+   "seconds": 44.3
+  },
+  {
+   "case": "unclear-4",
+   "variant": {
+    "order": "near",
+    "tail": 4.0,
+    "shift": 1
+   },
+   "clean": true,
+   "faults": 0,
+   "first_faults": [],
+   "says_ok": true,
+   "cost": 321.7,
+   "worst_pa": {
+    "supply": 32.1,
+    "return": 43.6
+   },
+   "missing": {},
+   "seconds": 55.0
+  },
+  {
+   "case": "unclear-6",
+   "variant": {
+    "order": "far",
+    "tail": 9.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 2,
+   "first_faults": [
+    "clash: supply1 is too close to return return9",
+    "brief: has 16 elbows, limit 7"
+   ],
+   "says_ok": false,
+   "cost": 302.4,
+   "worst_pa": {
+    "supply": 31.4,
+    "return": 200.4
+   },
+   "missing": {},
+   "seconds": 42.7
+  },
+  {
+   "case": "unclear-8",
+   "variant": {
+    "order": "far",
+    "tail": 4.0,
+    "shift": 1,
+    "reverse": true
+   },
+   "clean": false,
+   "faults": 3,
+   "first_faults": [
+    "not reached: chws-1",
+    "not reached: chws-2",
+    "not reached: chws-3"
+   ],
+   "says_ok": false,
+   "cost": 237.5,
+   "worst_pa": {
+    "supply": 57.2,
+    "return": 73.4
+   },
+   "missing": {
+    "chws": [
+     "chws-1",
+     "chws-3",
+     "chws-2"
+    ]
+   },
+   "seconds": 17.4
+  }
+ ]
+}
