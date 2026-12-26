@@ -443,13 +443,16 @@ def route_service(prob, svc, others, rate, history, var, front=(), push=1.0, lea
         p_i = np.array([(p.d, p.w, len(sizes) - 1, JOIN[p.join], p.collar is not None) for p in ports], np.int32)
         p_c = np.array([p.cost for p in ports], float)
         p_box = np.array([p.collar if p.collar is not None else np.zeros((2, 3)) for p in ports])
-        togo = field(world, p_at, p_i, p_c, np.full(3, float(min(map(min, sizes))) / 2), step, float(fit.metre.min()), 0.8 * fit.bend)
         w0 = (td // 2 + 1) % 3 if size[0] == size[1] else axis(m.v(t["width_dir"]))
-        # A careful search first; if it runs out of steps, a greedier one that will take a dearer way.
-        for greed, steps in var.get("greed", ((1.4, 10000), (2.5, 20000), (5.0, 60000))):
-            got = run(world, fit.sizes, fit.metre, joinS, cat["min_straight_m"], *fit.table, lines, nl, m.v(t["at"]), np.array([td, w0, 0, 0, join], np.int32),
-                      p_at, p_i, p_c, p_box, square, float(fit.metre.min()), greed, prob.bin, steps, togo, step, 1.33 * fit.bend if first else 0.0, cat["transition"]["cost_m"] * perimeter(size, shape), var["tail"] / push)
-            if got[0] >= 0 or got[1] < steps:
+        for loose in (False, True):
+            togo = field(world, p_at, p_i, p_c, np.full(3, float(min(map(min, sizes))) / 2), step, float(fit.metre.min()), 0.8 * fit.bend, loose)
+            # A careful search first; if it runs out of steps, a greedier one that will take a dearer way.
+            for greed, steps in var.get("greed", ((1.4, 10000), (2.5, 20000), (5.0, 60000))):
+                got = run(world, fit.sizes, fit.metre, joinS, cat["min_straight_m"], *fit.table, lines, nl, m.v(t["at"]), np.array([td, w0, 0, 0, join], np.int32),
+                          p_at, p_i, p_c, p_box, square, float(fit.metre.min()), greed, prob.bin, steps, togo, step, 1.33 * fit.bend if first else 0.0, cat["transition"]["cost_m"] * perimeter(size, shape), var["tail"] / push)
+                if got[0] >= 0 or got[1] < steps:
+                    break
+            if got[0] >= 0 or got[1] >= steps:
                 break
         tried += got[1]
         if got[0] < 0:

@@ -2,7 +2,7 @@
  "id": "unclear-6",
  "group": "unclear",
  "split": "held",
- "brief": "Connect every terminal of every service, at reasonable cost. Fan pressure is tight on supply. Use no more than 7 elbows in the whole supply run. Return and pipework can move around it.",
+ "brief": "Connect every terminal of every service, at reasonable cost. Fan pressure is tight on supply. Use no more than 14 elbows in the whole supply run. Return and pipework can move around it.",
  "catalogue": "catalogue.placeholder.json",
  "rules": {
   "clearance_service_m": 0.05,

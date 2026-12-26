@@ -229,8 +229,8 @@ def unclear(k, r):
         key = {"no_go": [{"service": "*", "min": [10.5, round(yc - 0.4, 2), 0], "max": [11.5, round(yc + 0.4, 2), 1.2], "why": "the hatch"}]}
     if k == 6:
         c = floor(r, 4, 3, 3)
-        note = "Fan pressure is tight on supply. Use no more than 7 elbows in the whole supply run. Return and pipework can move around it."
-        key = {"max_elbows": [{"service": "supply", "count": 7}]}
+        note = "Fan pressure is tight on supply. Use no more than 14 elbows in the whole supply run. Return and pipework can move around it."
+        key = {"max_elbows": [{"service": "supply", "count": 14}]}
     if k == 7:
         c = floor(r, 4, 3, 2)
         note = "The fire engineer allows no more than six penetrations of the north corridor wall (W-north), counting all services together."

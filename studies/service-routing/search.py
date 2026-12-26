@@ -172,7 +172,7 @@ def _joins(a, b):
 
 
 @njit(cache=True)
-def field(world, ports, port_i, port_c, half, step, metre, bend):
+def field(world, ports, port_i, port_c, half, step, metre, bend, loose=False):
     """Cost still to go from every place and direction to the nearest port, for a thin line on a coarse grid.
 
     It knows the walls, their prices and the places in dispute, but not the fittings, so it is close to a lower bound."""
@@ -181,7 +181,8 @@ def field(world, ports, port_i, port_c, half, step, metre, bend):
     for k in range(3):
         n[k] = max(1, int((space[1, k] - space[0, k]) / step[k] + 0.5))
     edge = np.zeros((3, n[0], n[1], n[2]), np.float32)      # extra cost from a cell to its next neighbour on each axis
-    slack = np.maximum(half - 0.5 * step, 0.0)
+    # A cell is judged by its middle. loose shuts it only when nothing anywhere in it could pass: slower to search, never wrongly shut.
+    slack = half - 0.5 * step if loose else np.maximum(half - 0.5 * step, 0.0)
     r0, r1 = np.empty(3, np.int64), np.empty(3, np.int64)
     for i in range(len(lo)):
         for ax in range(3):
