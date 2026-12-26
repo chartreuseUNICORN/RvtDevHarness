@@ -64,8 +64,16 @@ namespace RvtDevHarness.Mcp.Compile
 
             using var dll = new MemoryStream();
             using var pdb = new MemoryStream();
-            var emitted = compilation.Emit(
-                dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb, pdbFilePath: pdbPath));
+            var format = DebugFormatFor(revitVersion);
+            var emitted = compilation.Emit(dll, pdb, options: new EmitOptions(debugInformationFormat: format, pdbFilePath: pdbPath));
+            if (format == DebugInformationFormat.Pdb && emitted.Diagnostics.Any(d => d.Id == PdbWriterFailed))
+            {
+                // Without the native writer the snippet still has to run: it only loses the lines of its exceptions.
+                dll.SetLength(0);
+                pdb.SetLength(0);
+                emitted = compilation.Emit(
+                    dll, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb, pdbFilePath: pdbPath));
+            }
             if (!emitted.Success)
             {
                 exitCode = ExitCodes.Failure;
@@ -142,6 +150,18 @@ namespace RvtDevHarness.Mcp.Compile
             }
             return Path.Combine(own, Path.GetFileName(built));
         }
+
+        /// <summary>The compiler's error when it cannot write debug information.</summary>
+        private const string PdbWriterFailed = "CS0041";
+
+        /// <summary>
+        /// Revit's .NET Framework process (2023, 2024) ignores portable PDBs in stack traces, so an exception there has no
+        /// line. Those years get a Windows PDB, as the scratch project's build gives them; only Windows can write one.
+        /// </summary>
+        private static DebugInformationFormat DebugFormatFor(string revitVersion) =>
+            OperatingSystem.IsWindows() && RevitVersionMap.TfmFor(revitVersion).StartsWith("net4", StringComparison.Ordinal)
+                ? DebugInformationFormat.Pdb
+                : DebugInformationFormat.PortablePdb;
 
         private static bool IsRunning(int pid)
         {

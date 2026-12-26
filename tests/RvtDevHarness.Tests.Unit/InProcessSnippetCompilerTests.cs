@@ -82,8 +82,8 @@ namespace RvtDevHarness.Tests.Unit
             Directory.Delete(_dir, recursive: true);
         }
 
-        private SnippetBuild Compile(string source, out int exitCode) =>
-            _compiler.Compile(SnippetWrapper.Generate(source, SnippetKind.Eval, null, "T"), Year, _env, out exitCode);
+        private SnippetBuild Compile(string source, out int exitCode, string year = Year) =>
+            _compiler.Compile(SnippetWrapper.Generate(source, SnippetKind.Eval, null, "T"), year, _env, out exitCode);
 
         [Test]
         public void Compile_BuildsOnceForAYear_ThenWritesEverythingTheShimLoads()
@@ -98,6 +98,23 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(exitCode, Is.Zero);
             Assert.That(second.SidecarStamp, Is.Not.EqualTo(first.SidecarStamp));
             Assert.That(_firstBuild.Calls, Is.EqualTo(1));
+        }
+
+        /// <summary>
+        /// .NET Framework reads only Windows PDBs in stack traces by default; a portable one there means exceptions with no line.
+        /// </summary>
+        [TestCase("2023", true)]
+        [TestCase("2024", true)]
+        [TestCase("2025", false)]
+        [TestCase("2027", false)]
+        [Platform("Win")]
+        public void Compile_WritesThePdbTheRevitYearCanRead(string year, bool windowsPdb)
+        {
+            var build = Compile("result = 1;", out var exitCode, year);
+            Assert.That(exitCode, Is.Zero, build.Log);
+            var pdb = File.ReadAllBytes(Path.ChangeExtension(build.AssemblyPath, ".pdb"));
+            var expected = windowsPdb ? "Microsoft C/C++ MSF 7.00" : "BSJB";
+            Assert.That(System.Text.Encoding.ASCII.GetString(pdb, 0, expected.Length), Is.EqualTo(expected));
         }
 
         [Test]
