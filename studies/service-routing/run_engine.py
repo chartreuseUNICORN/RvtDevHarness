@@ -31,7 +31,7 @@ def one(job):
     r = negotiate((case, options(key) if given else {}, var))
     r["route"]["questions"] = [{"about": i, "text": "to be settled"} for i in key.get("must_ask", [])]
     s = score(case, key, r["route"])
-    return {"case": name, "variant": {k: v for k, v in var.items() if k != "seconds"}, "clean": s["clean"], "faults": len(s["faults"]),
+    return {"case": name, "variant": {k: v for k, v in var.items() if k not in ("seconds", "polish_seconds")}, "clean": s["clean"], "faults": len(s["faults"]),
             "first_faults": [f"{f['kind']}: {f['text']}" for f in s["faults"][:3]], "says_ok": r["ok"], "cost": s["cost"], "worst_pa": s["worst_pa"],
             "missing": r["missing"], "seconds": r["seconds"], "route": r["route"]}
 
@@ -41,12 +41,13 @@ def main():
     ap.add_argument("cases", nargs="+")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--seconds", type=float, default=40)
+    ap.add_argument("--polish", type=float, default=15)
     ap.add_argument("--variants", type=int, default=8)
     ap.add_argument("--out", default="results/engine.json")
     a = ap.parse_args()
     out = Path(a.out)
     out.parent.mkdir(exist_ok=True)
-    jobs = [(c, dict(v, seconds=a.seconds), True) for c in a.cases for v in variants(m.load_json(HERE / f"cases/{c}.json"))[:a.variants]]
+    jobs = [(c, dict(v, seconds=a.seconds, polish_seconds=a.polish), True) for c in a.cases for v in variants(m.load_json(HERE / f"cases/{c}.json"))[:a.variants]]
     rows = []
     with Pool(a.jobs) as pool:
         for r in pool.imap(one, jobs):

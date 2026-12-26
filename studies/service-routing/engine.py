@@ -9,12 +9,14 @@ The engine reads the case, never the brief. What the brief says reaches it as op
     forbid      obstacle ids that may not be crossed
     keep_out    [{"service": id or "*", "min", "max"}]
     price       {obstacle id: price}, to replace the case's own
+    bend_price  {service id: factor}, to make a service avoid elbows
     lock        {service id: parts} routes that stay as they are
     services    ids to route now (default all that are not locked)
     pressure_weight   metres of duct surface cost one Pa is worth (default 0.02)
     max_velocity      m/s for rectangular duct (default 10)
 """
 import argparse
+import copy
 import itertools
 import json
 import os
@@ -25,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 import model as m
-from checkers import check, perimeter, velocity_pressure
+from checkers import Service, check, perimeter, velocity_pressure
 from search import CELL, CROSS, HARD, JOIN, buckets, field, price_box, run
 
 HERE = Path(__file__).parent
@@ -45,7 +47,7 @@ def axis(w):
 class Fittings:
     """Every fitting in every position it can take, for one list of sizes."""
 
-    def __init__(self, cat, shape, sizes, flows, weight, metre_factor):
+    def __init__(self, cat, shape, sizes, flows, weight, metre_factor, bend_factor=1.0):
         self.parts = []
         self.sizes = np.array(sizes, float)
         self.metre = np.array([perimeter(s, shape) * k + weight * self.friction(q, s, shape) for s, q, k in zip(sizes, flows, metre_factor)])
@@ -72,7 +74,7 @@ class Fittings:
                         ptr.append(len(new))
                         continue
                     for name, e in cat["elbows"].items():
-                        price = e["cost_m"] * per + e["k"] * vp
+                        price = (e["cost_m"] * per + e["k"] * vp) * bend_factor
                         for ei, to in enumerate(DIRS):
                             if ei // 2 == di // 2:
                                 continue
@@ -96,7 +98,7 @@ class Fittings:
             if sizes[s][0] == sizes[s][1]:
                 self.table[1][i, 1] = (d // 2 + 1) % 3
         e90 = [e["cost_m"] for e in cat["elbows"].values() if e["angle"] == 90]
-        self.bend = min(e90) * min(perimeter(s, shape) for s in sizes)
+        self.bend = bend_factor * min(e90) * min(perimeter(s, shape) for s in sizes)
         self.takeouts = [sorted({m.takeout(e, depth, "male" in e["ends"]) for e in cat["elbows"].values() if e["angle"] == 90 for depth in size}) for size in sizes]
 
     @staticmethod
@@ -192,7 +194,7 @@ class Tree:
 
     def __init__(self, prob, svc):
         self.prob, self.svc, self.cat = prob, svc, prob.cats[svc["shape"]]
-        self.parts, self.up, self.flow, self.n, self.missing = {}, {}, {}, 0, []
+        self.parts, self.up, self.flow, self.n, self.missing, self.last = {}, {}, {}, 0, [], {}
 
     def add(self, p, up):
         self.n += 1
@@ -210,6 +212,16 @@ class Tree:
         for p in self.parts.values():
             bs = [m.bounds(b) for b in m.boxes(p, self.cat, self.parts)]
             out.append((np.min([b[0] for b in bs], 0), np.max([b[1] for b in bs], 0)))
+        return out
+
+    def price(self):
+        """What the service really costs, penalties left out, with pressure at the going rate."""
+        s = Service(self.svc, list(self.parts.values()), self.cat)
+        out = s.cost() + self.prob.opt.get("pressure_weight", 0.02) * max(s.pressure().values(), default=0)
+        for p in self.parts.values():
+            if p["type"] == "straight":
+                lo, hi = m.bounds(m.boxes(p, self.cat, self.parts)[0])
+                out += sum(r[4] for r in self.prob.rows if r[2] == CROSS and (lo < r[1] - 1e-6).all() and (hi > r[0] + 1e-6).all())
         return out
 
     def carry(self, i, q):
@@ -271,6 +283,8 @@ def branch_ports(tree, size, q, weight):
                 spans = [(margin, length - margin)]
                 if kind == "tee":           # its body may not sit in a wall, nor on a tap that is there already
                     width = along / 2 + c["edge_m"]
+                    if cat["ends"]["straight"][0] == "flange":      # or right against the part before or after it
+                        spans += [(width, width)] * (length >= width + margin) + [(length - width,) * 2] * (length >= width + margin)
                     lo, hi = m.bounds(m.box_along(a, b, h["size"], m.v(h["width_dir"])))
                     ax = axis(run_dir)
                     for r in prob.rows:
@@ -295,6 +309,40 @@ def branch_ports(tree, size, q, weight):
                                 "branch_size": size, "branch_width_dir": w}
                     ends = np.array([a + run_dir * s0 + e * reach, a + run_dir * s1 + e * reach])
                     out.append(Port(ends.min(0), ends.max(0), direction(-e), axis(w), size, c["ends"][-1], cost, i, make, collar))
+    return out + elbow_ports(tree, size, q, weight, vmax)
+
+
+def elbow_ports(tree, size, q, weight, vmax):
+    """A bend can become a tee: what is there leaves by the side, and the new run carries straight on."""
+    cat, shape, prob, out = tree.cat, tree.svc["shape"], tree.prob, []
+    c = cat["tee"]
+    for i, p in tree.parts.items():
+        if p["type"] != "elbow" or list(p["size"]) != list(size) or cat["elbows"][p["part"]]["angle"] != 90 or not tree.room(i, q, vmax):
+            continue
+        before, after = tree.up[i], next(iter(straight_kids(tree, i)), None)
+        if any(k is None or tree.parts[k]["type"] != "straight" for k in (before, after)):
+            continue
+        d, e = m.v(p["from_dir"]), m.v(p["to_dir"])
+        if max(np.abs(d).max(), np.abs(e).max()) < 0.999 or min(np.abs(d).max(), np.abs(e).max()) < 0.999:
+            continue
+        w = m.v(p["width_dir"])
+        tee = {"id": i, "type": "tee", "at": m.v(p["at"]), "from_dir": d, "dir": e, "size": size, "width_dir": w, "branch_size": size, "branch_width_dir": m.turn_width(w, d, e)}
+        run_end, _, side_end = m.ends(tee, cat, {})
+        a, b = tree.parts[before], tree.parts[after]
+        if min((run_end.at - m.v(a["start"])) @ d, (m.v(b["end"]) - side_end.at) @ e) < cat["min_straight_m"]:
+            continue
+        # The two straights must still hold their own taps when they get shorter, and the body must miss everything.
+        if any(tree.parts[k]["type"] == "tap" for h in (before, after) for k in straight_kids(tree, h)) or any(
+                (lo < r[1] - 1e-6).all() and (hi > r[0] + 1e-6).all() for lo, hi in map(m.bounds, m.boxes(tee, cat, {})) for r in prob.rows):
+            continue
+        at = m.v(p["at"]) + d * m.tee_reach(tee, c)[0]
+
+        def make(_, tee=tee, before=before, after=after, i=i, run_at=run_end.at, side_at=side_end.at):
+            tree.parts[i] = tee
+            tree.parts[before]["end"], tree.parts[after]["start"] = run_at, side_at
+            return i
+        cost = max(0.0, (c["cost_m"] - cat["elbows"][p["part"]]["cost_m"]) * perimeter(size, shape)) + weight * c["k"] * velocity_pressure(q, size, shape)
+        out.append(Port(at, at, direction(-d), axis(w), size, c["ends"][1], cost, i, make))
     return out
 
 
@@ -342,17 +390,18 @@ def write(tree, fit, sizes, up, pos, entry, st, fits):
     return up
 
 
-def route_service(prob, svc, others, rate, history, var, front=(), push=1.0):
+def route_service(prob, svc, others, rate, history, var, front=(), push=1.0, lean=(), tree=None, only=None):
     """One service from scratch, given where the others are now."""
     shape, cat, weight = svc["shape"], prob.cats[svc["shape"]], prob.opt.get("pressure_weight", 0.02)
     src = svc["source"]
-    tree = Tree(prob, svc)
+    tree = tree or Tree(prob, svc)
     dist = {t["id"]: float(np.abs(m.v(t["at"]) - m.v(src["at"])).sum()) for t in svc["terminals"]}
     todo = sorted(svc["terminals"], key=lambda t: dist[t["id"]] * (1 if var["order"] == "near" else -1))
     if var.get("shift"):
         k = var["shift"] % len(todo)
         todo = todo[k:] + todo[:k]
     todo.sort(key=lambda t: front.index(t["id"]) if t["id"] in front else len(front))
+    todo = [t for t in todo if only is None or t["id"] == only]
     total = sum(t.get("flow", 0) for t in svc["terminals"])
     join = JOIN["female" if shape == "round" else "flange"]
     joinS = JOIN[cat["ends"]["straight"][0]]
@@ -362,7 +411,7 @@ def route_service(prob, svc, others, rate, history, var, front=(), push=1.0):
         t = todo.pop(0)
         size, q = list(t["size"]), t.get("flow", 0)
         first = not tree.parts
-        world = prob.world(svc["id"], tree.boxes(), others, rate, history)
+        world = prob.world(svc["id"], tree.boxes(), others, rate, history + list(lean) if first else history)
         square = size[0] == size[1]
         if first:
             sizes, flows, factor = [size], [q], [1.0]
@@ -384,8 +433,9 @@ def route_service(prob, svc, others, rate, history, var, front=(), push=1.0):
             else:
                 tree.missing.append(t["id"])
             continue
-        name = (shape, str(sizes), str(flows), str(factor))
-        fit = prob.fittings.get(name) or prob.fittings.setdefault(name, Fittings(cat, shape, sizes, flows, weight, factor))
+        bends = prob.opt.get("bend_price", {}).get(svc["id"], 1.0)
+        name = (shape, str(sizes), str(flows), str(factor), bends)
+        fit = prob.fittings.get(name) or prob.fittings.setdefault(name, Fittings(cat, shape, sizes, flows, weight, factor, bends))
         td = direction(m.v(t["dir"]))
         lines, nl = prob.lines([m.v(t["at"])] + ([ports[0].lo] if first else []), fit.takeouts[0], [x for p in ports for x in (p.lo, p.hi)])
         step = np.array([prob.pitch, prob.pitch, 0.1])
@@ -416,9 +466,10 @@ def route_service(prob, svc, others, rate, history, var, front=(), push=1.0):
         port, up = ports[-2 - fits[-1]], None
         if port.make is not None:
             part = port.make(pos[-1])
-            up = tree.add(part, port.host) if part["type"] == "tap" else split(tree, port.host, part, cat)
+            up = part if isinstance(part, str) else tree.add(part, port.host) if part["type"] == "tap" else split(tree, port.host, part, cat)
         last = write(tree, fit, sizes, up, pos, entry, st, fits)
         tree.carry(last, q)
+        tree.last[t["id"]] = last
     tree.cost, tree.tried = cost, tried
     return tree
 
@@ -431,8 +482,13 @@ def split(tree, host, tee, cat):
     kids, flow, cut = straight_kids(tree, host), tree.flow[host], float(m.v(tee["at"]) @ d)
     far = {**h, "start": m.v(tee["at"]) + d * reach}
     h["end"] = m.v(tee["at"]) - d * reach
-    ti = tree.add(tee, host)
-    fi = tree.add(far, ti)
+    if np.linalg.norm(h["end"] - m.v(h["start"])) < 1e-4:       # the tee takes the place of the near half
+        ti = host
+        tree.parts[ti] = {**tee, "id": ti}
+    else:
+        ti = tree.add(tee, host)
+    fi = tree.add(far, ti) if np.linalg.norm(m.v(far["end"]) - far["start"]) > 1e-4 else ti
+    tree.last = {t: fi if i == host else i for t, i in tree.last.items()}
     down = 0.0
     for k in kids:
         p = tree.parts[k]
@@ -441,7 +497,7 @@ def split(tree, host, tee, cat):
             down += tree.flow[k]
             if p["type"] == "tap":
                 p["host"] = fi
-    near_taps = sum(tree.flow[k] for k in kids if tree.up[k] == host)
+    near_taps = sum(tree.flow[k] for k in kids if tree.up[k] == host and ti != host)
     tree.flow[fi] = tree.flow[ti] = flow - near_taps if not down else max(down, flow - near_taps)
     return ti
 
@@ -465,6 +521,123 @@ def as_route(case, trees, locked):
     used = {o["id"] for o in case["obstacles"] if o["class"] == "approval"}
     done = not any(t.missing for t in trees.values())
     return {"case": case["id"], "complete": done, "flags": sorted(used), "questions": [], "services": svcs}
+
+
+def lift(tree, tid):
+    """A copy of the tree without one terminal, tidied up where its run left; None if the rest cannot stand without it."""
+    new = Tree(tree.prob, tree.svc)
+    new.parts, new.up, new.flow, new.n, new.last = copy.deepcopy(tree.parts), dict(tree.up), dict(tree.flow), tree.n, dict(tree.last)
+    parts, up, cat = new.parts, new.up, tree.cat
+    q = next(t.get("flow", 0) for t in tree.svc["terminals"] if t["id"] == tid)
+    i, gone = new.last.pop(tid), None
+    new.carry(i, -q)
+    while i is not None and i not in up.values():
+        gone, i = parts.pop(i), up.pop(i)
+    if i is None or gone is None:                   # nothing left, or others hang on its own last straight
+        return None
+    here = parts[i]
+    if gone["type"] == "tap":
+        return new
+    if here["type"] != "tee":
+        return None                                 # the main itself ended here, and only taps are left on it
+    kid = next(k for k, u in up.items() if u == i)
+    a, b, c = m.ends(here, cat, parts)
+    near = m.ends(parts[kid], cat, parts)
+    before = up[i]
+    straight = lambda k: k is not None and parts[k]["type"] == "straight"
+    if min(np.linalg.norm(e.at - b.at) for e in near) < 1e-3:
+        parts[i] = {"id": i, "type": "straight", "start": a.at, "end": b.at, "size": here["size"], "width_dir": here["width_dir"]}
+        if straight(kid):
+            join_straights(new, i, kid)
+        if straight(before):
+            join_straights(new, before, i)
+        return new
+    if not straight(before) or not straight(kid):
+        return None
+    d, e, at = m.v(here["from_dir"]), m.v(here["dir"]), m.v(here["at"])
+    for name, x in sorted(cat["elbows"].items(), key=lambda x: x[1]["cost_m"]):
+        if x["angle"] != 90 or "male" in x["ends"] or list(here["size"]) != list(here["branch_size"]):
+            continue
+        t = m.takeout(x, m.bend_depth(here["size"], m.v(here["width_dir"]), d, e))
+        s0, s1 = at - d * t, at + e * t
+        # Taps on the shortened straights are measured again by the checkers before the result is used.
+        if min((s0 - m.v(parts[before]["start"])) @ d, (m.v(parts[kid]["end"]) - s1) @ e) < cat["min_straight_m"]:
+            continue
+        bend = {"id": i, "type": "elbow", "part": name, "at": at, "from_dir": d, "to_dir": e, "size": here["size"], "width_dir": here["width_dir"]}
+        if any((lo < r[1] - 1e-6).all() and (hi > r[0] + 1e-6).all() for lo, hi in map(m.bounds, m.boxes(bend, cat, {})) for r in tree.prob.rows):
+            continue
+        parts[i] = bend
+        parts[before]["end"], parts[kid]["start"] = s0, s1
+        return new
+    return None
+
+
+def join_straights(tree, a, b):
+    """b carries on from a; one straight instead of two."""
+    tree.parts[a]["end"] = tree.parts[b]["end"]
+    for k, u in tree.up.items():
+        if u == b:
+            tree.up[k] = a
+            if tree.parts[k]["type"] == "tap":
+                tree.parts[k]["host"] = a
+    tree.last = {t: a if i == b else i for t, i in tree.last.items()}
+    del tree.parts[b], tree.up[b], tree.flow[b]
+
+
+def improve(prob, svcs, ids, trees, boxes, var, t0):
+    """Makes a clean route cheaper: takes one terminal off and joins it again where that is cheapest, and now and then lays a whole
+    service again with its first run leaning another way."""
+    r = np.random.default_rng(sum(map(ord, str(sorted((k, v) for k, v in var.items() if k in ("order", "tail", "shift", "trunk"))))))
+    price = {i: trees[i].price() for i in ids}
+    start, limit, tries = time.perf_counter(), var.get("polish_seconds", 30), var.get("polish", 40)
+    around = {i: trees[i].outline() for i in ids}
+    many = [i for i in ids if len(svcs[i]["terminals"]) > 1]
+    vary = {**var, "greed": ((1.1, 15000), (2.0, 20000))}
+    late = lambda: time.perf_counter() - start > limit
+
+    def sound(i, t):
+        bs = t.boxes()
+        return not any(meets(bs, boxes[j], prob.gap) for j in ids if j != i) and not Service(svcs[i], list(t.parts.values()), t.cat).say
+
+    def settle(i, t, cost):
+        """Moves one terminal at a time until none is better off elsewhere."""
+        others = [b for j in ids if j != i for b in around[j]]
+        names, k, still = [x["id"] for x in svcs[i]["terminals"]], 0, 0
+        while still < len(names) and not late():
+            tid = names[k % len(names)]
+            k, still = k + 1, still + 1
+            less = lift(t, tid)
+            if less is None:
+                continue
+            new = route_service(prob, svcs[i], others, 60.0, [], vary, (), 1.0, (), less, tid)
+            if not new.missing and (p := new.price()) < cost - 0.01 and sound(i, new):
+                t, cost, still = new, p, 0
+        return t, cost
+
+    def keep(i, t, cost):
+        trees[i], boxes[i], around[i], price[i] = t, t.boxes(), t.outline(), cost
+
+    for i in many if tries else []:
+        keep(i, *settle(i, trees[i], price[i]))
+    low, high = prob.space
+    for k in range(tries * len(many)):
+        i = many[k % len(many)]
+        if late():
+            break
+        others = [b for j in ids if j != i for b in around[j]]
+        wide = {**vary, "tail": float(r.choice([3.0, 6.0, 12.0]))}
+        front = [t["id"] for t in svcs[i]["terminals"]]
+        r.shuffle(front)
+        lean = []
+        for _ in range(int(r.integers(1, 5)) if k >= len(many) else 0):
+            a, b = np.sort(r.uniform(low, high, (2, 3)), 0)
+            lean.append((a, b, float(r.uniform(0.2, 2.5) * perimeter(svcs[i]["source"]["size"], svcs[i]["shape"]))))
+        t = route_service(prob, svcs[i], others, 60.0, [], wide, front, 1.0, lean)
+        if t.missing or (p := t.price()) > 1.3 * price[i] or not sound(i, t):
+            continue
+        t, p = settle(i, t, p)
+        if p < price[i] - 0.01:
+            keep(i, t, p)
 
 
 def negotiate(job):
@@ -528,6 +701,9 @@ def negotiate(job):
                 shy[i] = shy[i] + [(lo - 0.05, hi + 0.05, 1.0) for lo, hi in boxes[i][k % 3::3]]
                 front[i] = trees[i].missing + [t for t in front[i] if t not in trees[i].missing]
         todo = [i for i in (ids if k % 2 else ids[::-1]) if any(i in p for p in clash) or trees[i].missing]
+    trees, boxes = best[1], {i: t.boxes() for i, t in best[1].items()}
+    if best[0][:2] == (0, 0):
+        improve(prob, svcs, ids, trees, boxes, var, t0)
     route = as_route(case, best[1], locked)
     got = check(case, route)
     route["flags"] = sorted({c["obstacle"] for c in got["crossings"] if c["class"] == "approval"})
