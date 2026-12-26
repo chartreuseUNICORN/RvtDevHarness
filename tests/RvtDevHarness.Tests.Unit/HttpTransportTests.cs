@@ -303,11 +303,36 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Execute_AConnectionLostAfterTheRequest_MayHaveRun()
+        {
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            var server = System.Threading.Tasks.Task.Run(() =>
+            {
+                using var client = listener.AcceptTcpClient();
+                client.GetStream().Read(new byte[4096], 0, 4096);
+            });
+            try
+            {
+                var result = new HttpTransport().Execute(port, "/eval", new RunRequest { Id = "x", Op = Ops.Eval }, TimeSpan.FromSeconds(10));
+                Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.NoShimPipe));
+                Assert.That(result.MayHaveRun, Is.True);
+                server.Wait();
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        [Test]
         public void Execute_ClosedPort_MapsToNoShimPipe()
         {
             var result = new HttpTransport().Execute(ClosedPort(), "/query", SampleRequest(), Timeout);
 
             Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.NoShimPipe));
+            Assert.That(result.MayHaveRun, Is.False);
             Assert.That(result.TransportProblem, Does.Contain("not reachable"));
         }
 

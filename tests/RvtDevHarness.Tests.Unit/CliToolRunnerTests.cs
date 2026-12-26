@@ -484,11 +484,13 @@ namespace RvtDevHarness.Tests.Unit
             while (fields.TryGetProperty("next_offset", out var next))
             {
                 Assert.That(next.GetInt32(), Is.EqualTo(read.Length));
+                Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.True, "there is more to read");
                 fields = ResultTool.HarnessResult(id, next.GetInt32()).StructuredContent!.Value;
                 Assert.That(Encoding.UTF8.GetByteCount(fields.GetProperty("output").GetString()!), Is.LessThanOrEqualTo(16384));
                 read.Append(fields.GetProperty("output").GetString());
             }
             Assert.That(read.ToString(), Is.EqualTo(whole));
+            Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.False);
 
             var tail = ResultTool.HarnessResult(id, -10).StructuredContent!.Value.GetProperty("output").GetString();
             Assert.That(whole, Does.EndWith(tail!));

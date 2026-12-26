@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using RvtDevHarness.Protocol;
@@ -139,7 +140,9 @@ namespace RvtDevHarness.Cli
             catch (Exception ex)
             {
                 var described = Describe(ex, port);
-                return Transport(described.ExitCode, PipeClient.Redact(described.Problem, lookup.Token));
+                var failed = Transport(described.ExitCode, PipeClient.Redact(described.Problem, lookup.Token));
+                failed.MayHaveRun = !IsRefused(ex);
+                return failed;
             }
 
             // Audit F4: a peer that reflects the request header must not put the token into any output text.
@@ -285,7 +288,22 @@ namespace RvtDevHarness.Cli
             }
 
             var inner = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
-            return (ExitCodes.NoShimPipe, $"HTTP listener not reachable on port {port}: {inner.Message}");
+            return (ExitCodes.NoShimPipe, IsRefused(ex)
+                ? $"HTTP listener not reachable on port {port}: {inner.Message}"
+                : $"The connection to the shim's HTTP listener on port {port} failed: {inner.Message}");
+        }
+
+        /// <summary>Nobody was listening, so nothing was sent.</summary>
+        private static bool IsRefused(Exception? ex)
+        {
+            for (; ex != null; ex = ex.InnerException)
+            {
+                if (ex is SocketException { SocketErrorCode: SocketError.ConnectionRefused })
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static PipeClientResult Transport(int exitCode, string problem)

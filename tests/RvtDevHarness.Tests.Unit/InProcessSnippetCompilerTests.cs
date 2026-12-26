@@ -101,6 +101,16 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Compile_WritesToAFolderOfThisProcess_AndRemovesThoseOfEndedOnes()
+        {
+            var dir = DotnetBuildSnippetCompiler.ScratchDirFor(_env, Year);
+            var ended = Directory.CreateDirectory(Path.Combine(dir, "mcp-" + int.MaxValue)).FullName;
+            var build = Compile("result = 1;", out _);
+            Assert.That(Path.GetDirectoryName(build.AssemblyPath), Is.EqualTo(Path.Combine(dir, "mcp-" + Environment.ProcessId)));
+            Assert.That(Directory.Exists(ended), Is.False);
+        }
+
+        [Test]
         public void Compile_AnError_HasTheAgentsLine_AndTheClosestRealMember()
         {
             const string source = "var a = 1;\ndoc.Psot(\"warning\", \"x\", 1);";

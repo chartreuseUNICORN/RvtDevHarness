@@ -59,7 +59,8 @@ namespace Autodesk.Revit.DB.Events
     }
     public class DocumentChangedEventArgs : EventArgs
     {
-        internal string Name; internal int Added;
+        internal string Name; internal int Added; internal Autodesk.Revit.DB.Document Document;
+        public Autodesk.Revit.DB.Document GetDocument() { return Document; }
         public UndoOperation Operation { get; internal set; }
         public IList<string> GetTransactionNames() { return new List<string> { Name }; }
         public ICollection<ElementId> GetAddedElementIds() { return Enumerable.Range(1, Added).Select(i => new ElementId(i)).ToList(); }
@@ -106,6 +107,9 @@ namespace Autodesk.Revit.DB
         internal List<FailureMessageAccessor> Pending = new List<FailureMessageAccessor>();
         internal int Uncommitted;
         internal bool InTransaction;
+        /// A second open document.
+        public Document Other { get { return _other ?? (_other = new Document(_app)); } }
+        private Document _other;
         public string Title { get { return ""Project1""; } }
         public int Elements { get; private set; }
         /// Failures nobody handled: in Revit each one is a modal dialog.
@@ -140,7 +144,7 @@ namespace Autodesk.Revit.DB
             InTransaction = false;
             if (!keep) return TransactionStatus.RolledBack;
             Elements += added;
-            _app.Raise(new Autodesk.Revit.DB.Events.DocumentChangedEventArgs { Name = name, Added = added, Operation = Autodesk.Revit.DB.Events.UndoOperation.TransactionCommitted });
+            _app.Raise(new Autodesk.Revit.DB.Events.DocumentChangedEventArgs { Document = this, Name = name, Added = added, Operation = Autodesk.Revit.DB.Events.UndoOperation.TransactionCommitted });
             return TransactionStatus.Committed;
         }
     }

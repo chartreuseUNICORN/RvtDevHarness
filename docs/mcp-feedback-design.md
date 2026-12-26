@@ -24,13 +24,16 @@ so every error names the agent's own line. `SnippetRuntime` is C# source compile
 - rolls an error back without Revit's dialog, which would block every request;
 - keeps a change that only has warnings, and reports them; `on_warning=rollback` undoes it instead;
 - records an exception before it rolls back, so a second exception cannot replace it;
-- watches `DocumentChanged` to say whether anything was kept.
+- watches `DocumentChanged` to say whether anything was kept;
+- runs a lazy result (`Select`, `Where`) before the commit and while it still listens, because it can edit the model.
 
 It is hot-loaded code and holds no rail. The gate, the query sandbox and the preview rollback are the shim's, unchanged.
 
 The CLI (`SnippetFeedback`) reports it with `--json` as `change` (`kept`, `rolled_back`, `none`, `unknown`),
 `diagnostics` (stage `compile`, `exception` or `revit`; severity, code, message, transaction, line, source, element ids,
-count), `total` and `next`. `unknown` is what a timeout gives: the code may still be running.
+count), `total` and `next`. `unknown` means the code may have run unseen: a timeout, a connection lost after
+the request was sent, or a preview the shim could not confirm it undid. A preview only undoes the active document, so a
+change it made in another open one is reported as `kept`.
 
 ## 3. Results
 
@@ -47,21 +50,24 @@ output once, in `output`.
 | `truncated`, `result_id`, `next_offset`, `total_length` | the rest is read with `harness_result` |
 
 `harness_result` pages through the last 20 long results, held in the memory of the process that made them. Every tool
-publishes this envelope as its output schema.
+publishes this envelope as its output schema. The bridge remembers which session holds a result, so reading on needs no
+`session`.
 
 What the exit codes mean is said once, in the server instructions. A test keeps the instructions and every description
 under 2,000 characters.
 
 `session` is the only way to choose a Revit: `pid` and `revitVersion` left the schemas. Bridge and server refuse an
 argument a tool does not have, because the SDK drops one silently. The bridge still sends `pid` for servers older than
-`session`; a server accepts it only when it is its own Revit's.
+`session`; a server accepts it only when it is its own Revit's. The bridge refuses `on_warning` for a server too old to know it,
+because that server would keep the change.
 
 ## 4. Compiling in the MCP process
 
 `InProcessSnippetCompiler` uses the references the scratch project's build resolved (`snippet-refs.txt`, written by the
 project), so it cannot disagree with `dotnet build`. The first snippet of a Revit year still runs that build. Measured on
-a 4-core Linux container with five years at once: 75 to 280 ms per snippet, against 2.1 to 3.5 s for the build. The CLI verbs still
-use `dotnet build`.
+a 4-core Linux container with five years at once: 75 to 320 ms per snippet, against 2.1 to 4.2 s for the build. The CLI verbs still
+use `dotnet build`. Each MCP process writes its snippets to its own folder (`mcp-<pid>`), so two Revits of one year cannot
+load each other's code.
 
 ## 5. `revit_api`
 
@@ -86,5 +92,8 @@ to 2027. These need a real Revit:
 | F8 | After F2, `doc.GetWarnings()` | Lists the warning for the kept change | |
 | F9 | F1 to F6 on Revit 2024 (net48) and 2025 (net8) | The same on both | |
 | F10 | Ten evals in a row | No stale load (exit 6), no growing `alcLeaks` | |
+| F11 | A snippet that commits inside a `TransactionGroup` and rolls the group back | `change` is not `kept` | |
+| F12 | Two transactions with one name; the second is refused | The call fails, `change: kept`, "Part of the change WAS kept" | |
+| F13 | A preview that edits a second open document | `change: kept`, and `next` names the other document | |
 
 Not covered: naming the dialog that blocks Revit after a timeout needs a shim change.

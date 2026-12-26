@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -15,8 +17,8 @@ namespace RvtDevHarness.Mcp.Compile
 {
     /// <summary>
     /// Compiles snippets inside the MCP process, so only the first snippet of a Revit year pays for a
-    /// <c>dotnet build</c>. It replaces the DLL, PDB and freshness sidecar that build left behind and keeps its
-    /// <c>.deps.json</c>, so the shim loads the same set of files either way and the canary works unchanged.
+    /// <c>dotnet build</c>. It writes the DLL, PDB, freshness sidecar and <c>.deps.json</c> that build would have written,
+    /// in a folder of this process, so the shim loads the same set of files either way and the canary works unchanged.
     /// </summary>
     public sealed class InProcessSnippetCompiler : ISnippetCompiler
     {
@@ -39,7 +41,7 @@ namespace RvtDevHarness.Mcp.Compile
             if (held == null)
             {
                 exitCode = ExitCodes.BusyOrTimeout;
-                return new SnippetBuild { ScratchDir = dir, Log = $"Another harness process has been building in '{dir}' for a minute." };
+                return Busy(dir);
             }
 
             var references = SnippetReferences.Load(revitVersion, env, _bootstrap, out var failed);
@@ -51,7 +53,7 @@ namespace RvtDevHarness.Mcp.Compile
 
             var stamp = DateTime.UtcNow.Ticks + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
             var sourcePath = Path.Combine(dir, DotnetBuildSnippetCompiler.SourceFileName);
-            var assemblyPath = DotnetBuildSnippetCompiler.AssemblyPathFor(dir, revitVersion);
+            var assemblyPath = OwnOutput(dir, DotnetBuildSnippetCompiler.AssemblyPathFor(dir, revitVersion));
             var pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
             File.WriteAllText(sourcePath, wrapperSource);
 
@@ -99,9 +101,62 @@ namespace RvtDevHarness.Mcp.Compile
         /// <summary>What a year's snippets compile against; null when it could not be prepared.</summary>
         internal SnippetReferences? References(string revitVersion, CliEnvironment env, out SnippetBuild? failed)
         {
-            using (SnippetReferences.TryLock(DotnetBuildSnippetCompiler.ScratchDirFor(env, revitVersion), LockWait))
+            var dir = DotnetBuildSnippetCompiler.ScratchDirFor(env, revitVersion);
+            using var held = SnippetReferences.TryLock(dir, LockWait);
+            if (held == null)
             {
-                return SnippetReferences.Load(revitVersion, env, _bootstrap, out failed);
+                failed = Busy(dir);
+                return null;
+            }
+            return SnippetReferences.Load(revitVersion, env, _bootstrap, out failed);
+        }
+
+        private static SnippetBuild Busy(string dir) =>
+            new SnippetBuild { ScratchDir = dir, Log = $"Another harness process has been building in '{dir}' for a minute." };
+
+        /// <summary>
+        /// This process's own output folder, with the build's <c>.deps.json</c>. Each Revit session has its own MCP server,
+        /// so two sessions of one year never load each other's snippet. Folders of processes that ended are removed.
+        /// </summary>
+        private static string OwnOutput(string dir, string built)
+        {
+            const string prefix = "mcp-";
+            var own = Path.Combine(dir, prefix + Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+            if (!Directory.Exists(own))
+            {
+                foreach (var old in Directory.GetDirectories(dir, prefix + "*"))
+                {
+                    if (int.TryParse(Path.GetFileName(old).Substring(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && !IsRunning(pid))
+                    {
+                        try { Directory.Delete(old, recursive: true); }
+                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+                    }
+                }
+                Directory.CreateDirectory(own);
+            }
+
+            var deps = Path.ChangeExtension(built, ".deps.json");
+            if (File.Exists(deps))
+            {
+                File.Copy(deps, Path.Combine(own, Path.GetFileName(deps)), overwrite: true);
+            }
+            return Path.Combine(own, Path.GetFileName(built));
+        }
+
+        private static bool IsRunning(int pid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception)
+            {
+                return true; // not known: leave its folder alone
             }
         }
 
@@ -123,7 +178,7 @@ namespace RvtDevHarness.Mcp.Compile
                     {
                         Stage = SnippetDiagnostic.Compile,
                         Code = d.Id,
-                        Message = d.GetMessage(System.Globalization.CultureInfo.InvariantCulture),
+                        Message = d.GetMessage(CultureInfo.InvariantCulture),
                         Line = own ? span.StartLinePosition.Line + 1 : (int?)null,
                         Column = own ? span.StartLinePosition.Character + 1 : (int?)null,
                     };

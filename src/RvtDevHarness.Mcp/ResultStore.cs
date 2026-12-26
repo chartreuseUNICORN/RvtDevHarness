@@ -91,6 +91,7 @@ namespace RvtDevHarness.Mcp
             };
             if (more)
             {
+                extra["truncated"] = true;
                 extra["next_offset"] = end;
                 extra["next"] = "Pass offset=" + end.ToString(CultureInfo.InvariantCulture) + " for more.";
             }

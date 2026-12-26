@@ -382,13 +382,21 @@ namespace RvtDevHarness.Cli.Snippets
 
         private static string ChangeOf(SnippetKind kind, PipeClientResult result, Dictionary<string, object?>? details)
         {
-            if (kind != SnippetKind.Eval)
+            if (kind == SnippetKind.Query)
             {
-                // A query is sandboxed and a preview is always rolled back, whatever happened inside.
+                // Preflight refuses a query that opens a transaction, and without one Revit refuses the change.
                 return None;
             }
 
             var reported = details == null ? null : Text(details, "change");
+            if (kind == SnippetKind.Preview)
+            {
+                // The shim undoes the previewed document, so the runner reports only what another document kept. An
+                // exception without its details comes from the shim itself: it could not confirm that it undid the preview.
+                return reported == Kept ? Kept
+                    : result.Error?.Code == ErrorCodes.Exception && details == null ? Unknown
+                    : None;
+            }
             if (reported == Kept || reported == RolledBack || reported == None)
             {
                 return reported;
@@ -396,7 +404,7 @@ namespace RvtDevHarness.Cli.Snippets
 
             if (result.ExitCode == ExitCodes.NoShimPipe)
             {
-                return None;
+                return result.MayHaveRun ? Unknown : None;
             }
 
             // No answer, or one the wrapper did not write: say so rather than guess.
@@ -421,6 +429,11 @@ namespace RvtDevHarness.Cli.Snippets
             if (feedback.Change == Unknown)
             {
                 return "It is not known whether the change was kept. Check the model with a query before running this again.";
+            }
+            if (kind == SnippetKind.Preview && feedback.Change == Kept)
+            {
+                return "The code changed another open document, and that change WAS kept: a preview only undoes the active document. " +
+                    "Tell the user.";
             }
             if (feedback.Failed && feedback.Change == Kept)
             {

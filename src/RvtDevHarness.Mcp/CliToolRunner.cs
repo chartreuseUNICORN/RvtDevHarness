@@ -203,7 +203,8 @@ namespace RvtDevHarness.Mcp
         /// <param name="output">Replaces stdout as the output.</param>
         /// <param name="extraStructured">
         /// Fields to add beside the envelope's. They never replace <c>ok</c>, <c>exitCode</c> or the output, so an agent
-        /// can rely on those; they may give a more exact <c>next</c>.
+        /// can rely on those; they may give a more exact <c>next</c>
+        /// and say <c>truncated</c> for a page that is not the last.
         /// </param>
         /// <param name="textTail">Structured fields a text-only client must also see, as text.</param>
         public static CallToolResult ToCallToolResult(
@@ -244,7 +245,8 @@ namespace RvtDevHarness.Mcp
                 }
             }
 
-            fields["truncated"] = truncated || stderr.Length < outcome.Stderr.Length;
+            fields["truncated"] = truncated || stderr.Length < outcome.Stderr.Length ||
+                (fields.TryGetValue("truncated", out var page) && page is true);
             if (truncated || stderr.Length < outcome.Stderr.Length)
             {
                 var kept = outcome.Stderr.Length == 0 ? whole : whole + "\n--- stderr ---\n" + outcome.Stderr;

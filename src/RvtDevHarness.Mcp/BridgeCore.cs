@@ -38,11 +38,13 @@ namespace RvtDevHarness.Mcp
         private readonly int? _pinnedPid;
         private readonly RevitApiLookup? _api;
 
-        // Guards the three fields below and every Slot field. Never held across an await, so a session that is slow
+        // Guards the fields below and every Slot field. Never held across an await, so a session that is slow
         // to connect cannot hold up a call to another one.
         private readonly object _sync = new object();
         private readonly Dictionary<string, Slot> _slots = new Dictionary<string, Slot>(StringComparer.Ordinal);
         private readonly HashSet<string> _used = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<(string ResultId, string Session)> _holders = new List<(string, string)>();
+        private const int MaxHolders = 100;
         private bool _disposed;
 
         /// <summary>The connection to one session's MCP server.</summary>
@@ -72,6 +74,8 @@ namespace RvtDevHarness.Mcp
         public const string RepoArgument = "repo";
 
         public const string SessionArgument = "session";
+
+        private const string OnWarningArgument = "on_warning";
 
         /// <summary>Not an argument of any tool any more; the bridge still sends it, for a server older than <c>session</c>.</summary>
         public const string PidArgument = "pid";
@@ -171,6 +175,9 @@ namespace RvtDevHarness.Mcp
                 return own;
             }
 
+            // Which server holds a kept result is known here, so the caller need not say it.
+            var holder = string.Equals(name, ResultTool.ToolName, StringComparison.Ordinal) ? HolderOf(args) : null;
+
             SessionEntry target;
             var forwarded = WithDefaultRepo(args);
             if (_catalog.TargetsSession(name))
@@ -184,8 +191,8 @@ namespace RvtDevHarness.Mcp
                 SessionChoice choice;
                 lock (_sync)
                 {
-                    choice = SessionRouter.Choose(entries, session, _pinnedPid, _catalog.MayChange(name), _used);
-                    if (choice.Entry != null)
+                    choice = SessionRouter.Choose(entries, holder ?? session, _pinnedPid, _catalog.MayChange(name), _used);
+                    if (choice.Entry != null && holder == null)
                     {
                         _used.Add(choice.Entry.Id!);
                     }
@@ -230,10 +237,32 @@ namespace RvtDevHarness.Mcp
                 }
             }
 
+            if (args != null && args.ContainsKey(OnWarningArgument))
+            {
+                // An older server would drop it and keep a change the caller wanted undone.
+                var declares = await UpstreamDeclaresAsync(target, name, OnWarningArgument, cancellationToken).ConfigureAwait(false);
+                if (declares.Failure != null)
+                {
+                    return Refusal(declares.Failure, entries);
+                }
+
+                if (!declares.Value)
+                {
+                    return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments,
+                        $"The MCP server of this Revit is older than '{OnWarningArgument}' and would ignore it. Nothing was run. " +
+                        "Leave it out, or ask the user to turn 'MCP Server' off and on in Revit.", entries);
+                }
+            }
+
             var outcome = await RelayAsync(
                 target, "call_tool", u => u.CallToolAsync(name, forwarded.Count == 0 ? null : forwarded, cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
-            return outcome.Failure == null ? outcome.Value! : Refusal(outcome.Failure, entries);
+            if (outcome.Failure != null)
+            {
+                return Refusal(outcome.Failure, entries);
+            }
+            Remember(outcome.Value!, target);
+            return outcome.Value!;
         }
 
         public async Task<ReadResourceResult> ReadResourceAsync(string uri, CancellationToken cancellationToken = default)
@@ -504,6 +533,50 @@ namespace RvtDevHarness.Mcp
                 }
             }
             return new Relayed<bool>(names.Contains(name), null);
+        }
+
+        /// <summary>Whether the server that will get a call knows one of its arguments.</summary>
+        private async Task<Relayed<bool>> UpstreamDeclaresAsync(
+            SessionEntry target, string tool, string argument, CancellationToken cancellationToken)
+        {
+            var listed = await RelayAsync(target, "list_tools", u => u.ListToolsAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            return listed.Failure != null
+                ? new Relayed<bool>(false, listed.Failure)
+                : new Relayed<bool>(listed.Value!.Any(t =>
+                    t.Name == tool && t.InputSchema.TryGetProperty("properties", out var properties) && properties.TryGetProperty(argument, out _)), null);
+        }
+
+        /// <summary>Notes which session keeps the rest of a long result.</summary>
+        private void Remember(CallToolResult result, SessionEntry target)
+        {
+            if (!(result.StructuredContent is JsonElement { ValueKind: JsonValueKind.Object } fields) ||
+                !fields.TryGetProperty("result_id", out var id) || id.ValueKind != JsonValueKind.String)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                _holders.RemoveAll(h => h.ResultId == id.GetString());
+                _holders.Add((id.GetString()!, target.Id!));
+                if (_holders.Count > MaxHolders)
+                {
+                    _holders.RemoveAt(0);
+                }
+            }
+        }
+
+        private string? HolderOf(IDictionary<string, JsonElement>? args)
+        {
+            if (args == null || !args.TryGetValue("result_id", out var id) || id.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+            lock (_sync)
+            {
+                return _holders.Find(h => h.ResultId == id.GetString()).Session;
+            }
         }
 
         /// <summary>A long answer the bridge itself gave, such as a <c>revit_api</c> page; null when a server holds the result.</summary>

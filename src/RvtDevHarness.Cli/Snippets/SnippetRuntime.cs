@@ -73,6 +73,9 @@ namespace RvtDevHarness.Cli.Snippets
         private bool _rolledBack;
         private bool _watching;
 
+        /// The document whose changes the shim undoes after a preview; null when nothing is undone.
+        private global::Autodesk.Revit.DB.Document _previewed;
+
         public __SnippetRunner(global::Autodesk.Revit.UI.UIApplication app, bool preview, string transaction, bool rollBackOnWarning)
         {
             _app = app;
@@ -91,13 +94,15 @@ namespace RvtDevHarness.Cli.Snippets
             var application = _app.Application;
             try
             {
-                Watch(application);
                 var uidoc = _app.ActiveUIDocument;
                 var doc = uidoc == null ? null : uidoc.Document;
+                _previewed = _preview ? doc : null;
+                Watch(application);
 
                 if (_transaction == null)
                 {
-                    value = body(_app, uidoc, doc);
+                    // Lazy results run here, while the runner is still listening: they can hold code that edits the model.
+                    value = Materialize(body(_app, uidoc, doc), 0);
                 }
                 else
                 {
@@ -119,7 +124,7 @@ namespace RvtDevHarness.Cli.Snippets
                         _ownTransaction = true;
                         try
                         {
-                            value = body(_app, uidoc, doc);
+                            value = Materialize(body(_app, uidoc, doc), 0);
                         }
                         catch (global::System.Exception ex)
                         {
@@ -160,13 +165,7 @@ namespace RvtDevHarness.Cli.Snippets
             // A transaction the snippet opened itself: Revit rolled it back, but the snippet may not have looked.
             if (message == null && _rolledBack) message = ""Revit did not keep a transaction this snippet opened"" + FirstReason();
 
-            if (message == null)
-            {
-                try { value = Materialize(value, 0); }
-                catch (global::System.Exception ex) { Describe(ex, ref message, ref original); }
-            }
-
-            var change = _kept.Count > 0 || (committed && !_watching) ? ""kept"" : _rolledBack ? ""rolled_back"" : ""none"";
+            var change = _kept.Count > 0 || (committed && !_watching && !_preview) ? ""kept"" : _rolledBack ? ""rolled_back"" : ""none"";
             _failures.Sort((x, y) => x.IsError == y.IsError ? 0 : x.IsError ? -1 : 1);
 
             if (message != null)
@@ -176,7 +175,7 @@ namespace RvtDevHarness.Cli.Snippets
             }
 
             if (value == null && _transaction != null) value = ""ok"";
-            if (_preview && _failures.Count == 0) return value;
+            if (_preview && _failures.Count == 0 && _kept.Count == 0) return value;
             return Report(change, value, false);
         }
 
@@ -278,12 +277,14 @@ namespace RvtDevHarness.Cli.Snippets
 
         private void OnDocumentChanged(object sender, global::Autodesk.Revit.DB.Events.DocumentChangedEventArgs e)
         {
+            if (_previewed != null && _previewed.Equals(e.GetDocument())) return;
             var names = e.GetTransactionNames();
             if (e.Operation == global::Autodesk.Revit.DB.Events.UndoOperation.TransactionCommitted)
             {
                 if (e.GetAddedElementIds().Count + e.GetModifiedElementIds().Count + e.GetDeletedElementIds().Count > 0) _kept.AddRange(names);
             }
-            else if (e.Operation != global::Autodesk.Revit.DB.Events.UndoOperation.TransactionRedone)
+            else if (e.Operation == global::Autodesk.Revit.DB.Events.UndoOperation.TransactionGroupRolledBack ||
+                     e.Operation == global::Autodesk.Revit.DB.Events.UndoOperation.TransactionUndone)
             {
                 foreach (var name in names) _kept.Remove(name);
             }

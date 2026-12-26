@@ -354,7 +354,7 @@ namespace RvtDevHarness.Mcp
                      "action=search: names containing every word of 'query' (e.g. \"wall create\"). " +
                      "action=member: full signatures, parameters, exceptions and remarks for Type.Member (e.g. \"Wall.Create\"), or the " +
                      "member list of a type (e.g. \"Wall\"). " +
-                     "action=check: compiles 'snippet' as revit_query and revit_eval would, and returns each error with its line and the " +
+                     "action=check: compiles 'snippet' as revit_query would (revit_eval takes statements, not a lone expression) and returns each error with its line and the " +
                      "closest real members. " +
                      "Use it before writing code for a class you have not used in this conversation. " +
                      "The first lookup for a year can take a minute while its references are downloaded.")]

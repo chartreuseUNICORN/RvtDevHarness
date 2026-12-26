@@ -169,6 +169,64 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(o.Feedback.Change, Is.EqualTo("none"));
         }
 
+        private const string LazyTransaction =
+            "return new[] { 1 }.Select(i => { using (var t = new Transaction(doc, \"m\")) { t.Start(); doc.Add(); " +
+            "doc.Post(\"warning\", \"overlap\", 1); t.Commit(); } return i; });";
+
+        [Test]
+        public void Eval_ALazyResultThatEditsTheModel_IsWatched()
+        {
+            var o = Execute(SnippetKind.Eval, LazyTransaction, transaction: null);
+            Assert.That((int)o.Run.Doc.Elements, Is.EqualTo(1));
+            Assert.That(o.Feedback.Change, Is.EqualTo("kept"));
+            Assert.That(o.Only.Message, Is.EqualTo("overlap"));
+        }
+
+        [Test]
+        public void Eval_ALazyResult_RunsInsideTheTransaction()
+        {
+            var edits = Execute(SnippetKind.Eval, "return new[] { 1, 2 }.Select(i => { doc.Add(); return i; });");
+            Assert.That((int)edits.Run.Doc.Elements, Is.EqualTo(2));
+            Assert.That(edits.Feedback.Change, Is.EqualTo("kept"));
+
+            var throws = Execute(SnippetKind.Eval, "var zero = 0; doc.Add(); return new[] { 1 }.Select(i => i / zero);");
+            Assert.That((int)throws.Run.Doc.Elements, Is.Zero);
+            Assert.That(throws.Feedback.Change, Is.EqualTo("rolled_back"));
+        }
+
+        [Test]
+        public void Preview_AChangeInAnotherDocument_IsReportedAsKept()
+        {
+            const string edit = "using (var t = new Transaction(doc.Other, \"o\")) { t.Start(); doc.Other.Add(); t.Commit(); } result = 1;";
+            Assert.That(Execute(SnippetKind.Preview, "doc.Add(); result = 1;").Feedback.Change, Is.EqualTo("none"));
+
+            var other = Execute(SnippetKind.Preview, edit);
+            Assert.That(other.Feedback.Change, Is.EqualTo("kept"));
+            Assert.That(other.Result.Preview!.Message, Is.EqualTo("1"));
+            Assert.That(other.Feedback.Next, Does.Contain("another open document"));
+        }
+
+        [Test]
+        public void Preview_TheShimCouldNotUndo_IsNotReportedAsNothingKept()
+        {
+            var result = new PipeClientResult
+            {
+                ExitCode = ExitCodes.Failure,
+                Error = new ErrorResponse { Code = ErrorCodes.Exception, Message = "preview group was not rolled back; nothing registered" },
+            };
+            var feedback = SnippetFeedback.FromResult(SnippetKind.Preview, result, "doc.Add();");
+            Assert.That(feedback.Change, Is.EqualTo("unknown"));
+            Assert.That(feedback.Next, Does.StartWith("It is not known"));
+        }
+
+        [TestCase(false, "none")]
+        [TestCase(true, "unknown")]
+        public void Eval_ALostConnection_IsUnknown_ButARefusedOneIsNot(bool mayHaveRun, string change)
+        {
+            var result = new PipeClientResult { ExitCode = ExitCodes.NoShimPipe, MayHaveRun = mayHaveRun };
+            Assert.That(SnippetFeedback.FromResult(SnippetKind.Eval, result, "x").Change, Is.EqualTo(change));
+        }
+
         [Test]
         public void Preview_WithNoWarning_ReturnsExactlyWhatTheSnippetReturned()
         {
