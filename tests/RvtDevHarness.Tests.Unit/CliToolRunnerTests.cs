@@ -376,7 +376,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(result.IsError, Is.False);
             Assert.That(Text(result), Is.EqualTo("hello"));
             Assert.That(result.StructuredContent!.Value.GetProperty("exitCode").GetInt32(), Is.EqualTo(0));
-            Assert.That(result.StructuredContent!.Value.GetProperty("stdout").GetString(), Is.EqualTo("hello"));
+            Assert.That(result.StructuredContent!.Value.GetProperty("output").GetString(), Is.EqualTo("hello"));
         }
 
         [Test]
@@ -401,16 +401,15 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void ToCallToolResult_WithOkExitCode_SetsExitNameOkTrueAndNullRunIdDataSummary()
+        public void ToCallToolResult_WithOkExitCode_SetsExitNameAndOkAndNoError()
         {
             var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "hi", string.Empty));
             var fields = result.StructuredContent!.Value;
 
             Assert.That(fields.GetProperty("exitName").GetString(), Is.EqualTo("Ok"));
             Assert.That(fields.GetProperty("ok").GetBoolean(), Is.True);
-            Assert.That(fields.GetProperty("runId").ValueKind, Is.EqualTo(JsonValueKind.Null));
-            Assert.That(fields.GetProperty("data").ValueKind, Is.EqualTo(JsonValueKind.Null));
-            Assert.That(fields.GetProperty("summary").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.TryGetProperty("error", out _), Is.False);
+            Assert.That(fields.TryGetProperty("next", out _), Is.False);
         }
 
         [Test]
@@ -460,26 +459,101 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void ToCallToolResult_WithShortStdout_IsNotTruncatedAndStdoutTailIsNull()
+        public void ToCallToolResult_WithShortStdout_IsNotTruncated()
         {
             var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "short", string.Empty));
             var fields = result.StructuredContent!.Value;
 
             Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.False);
-            Assert.That(fields.GetProperty("stdoutTail").ValueKind, Is.EqualTo(JsonValueKind.Null));
-            Assert.That(fields.GetProperty("stdout").GetString(), Is.EqualTo("short"));
+            Assert.That(fields.GetProperty("output").GetString(), Is.EqualTo("short"));
+            Assert.That(fields.TryGetProperty("result_id", out _), Is.False);
         }
 
         [Test]
-        public void ToCallToolResult_WithStdoutOverSixteenKb_TruncatesStdoutAndSetsStdoutTail()
+        public void ToCallToolResult_ALongOutput_IsReadToTheEndWithHarnessResult_AndNothingIsLost()
         {
-            var stdout = new string('a', 20000);
-            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, stdout, string.Empty));
-            var fields = result.StructuredContent!.Value;
+            var whole = string.Concat(Enumerable.Range(0, 9000).Select(i => i % 7 == 0 ? "\U0001F600" : i + ","));
+            var fields = CliToolRunner.ToCallToolResult(new ToolOutcome(0, whole, string.Empty)).StructuredContent!.Value;
 
             Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.True);
-            Assert.That(Encoding.UTF8.GetByteCount(fields.GetProperty("stdout").GetString()!), Is.LessThanOrEqualTo(16384));
-            Assert.That(fields.GetProperty("stdoutTail").GetString(), Is.EqualTo(stdout.Substring(stdout.Length - 4096)));
+            Assert.That(fields.GetProperty("total_length").GetInt32(), Is.EqualTo(whole.Length));
+            Assert.That(fields.GetProperty("next").GetString(), Does.Contain("harness_result"));
+            var id = fields.GetProperty("result_id").GetString()!;
+
+            var read = new StringBuilder(fields.GetProperty("output").GetString());
+            while (fields.TryGetProperty("next_offset", out var next))
+            {
+                Assert.That(next.GetInt32(), Is.EqualTo(read.Length));
+                fields = ResultTool.HarnessResult(id, next.GetInt32()).StructuredContent!.Value;
+                Assert.That(Encoding.UTF8.GetByteCount(fields.GetProperty("output").GetString()!), Is.LessThanOrEqualTo(16384));
+                read.Append(fields.GetProperty("output").GetString());
+            }
+            Assert.That(read.ToString(), Is.EqualTo(whole));
+
+            var tail = ResultTool.HarnessResult(id, -10).StructuredContent!.Value.GetProperty("output").GetString();
+            Assert.That(whole, Does.EndWith(tail!));
+        }
+
+        [TestCase(int.MinValue)]
+        [TestCase(-3)]
+        [TestCase(2)]
+        [TestCase(int.MaxValue)]
+        public void HarnessResult_AnyOffset_IsAnswered(int offset)
+        {
+            var store = new ResultStore();
+            var page = ResultTool.Read(store, store.Add("abc"), offset)!.StructuredContent!.Value;
+            Assert.That(page.GetProperty("exitCode").GetInt32(), Is.Zero);
+        }
+
+        [Test]
+        public void ToCallToolResult_ADocumentRefusal_IsNamedByItsOwnCode()
+        {
+            var fields = CliToolRunner.ToCallToolResult(
+                new ToolOutcome(1, "{\"ok\":false,\"error\":{\"code\":\"not-found\"}}", "Refused")).StructuredContent!.Value;
+            Assert.That(fields.GetProperty("error").GetProperty("name").GetString(), Is.EqualTo("not-found"));
+        }
+
+        [Test]
+        public void HarnessResult_AnUnknownId_SaysToRunTheCallAgain()
+        {
+            var result = ResultTool.HarnessResult("nope");
+            Assert.That(result.IsError, Is.True);
+            Assert.That(Text(result), Does.Contain("Run the call again"));
+        }
+
+        [Test]
+        public void ResultStore_KeepsOnlyTheNewest()
+        {
+            var store = new ResultStore();
+            var ids = Enumerable.Range(0, 25).Select(i => store.Add("r" + i)).ToList();
+            Assert.That(ids.Count(id => store.Find(id) != null), Is.EqualTo(20));
+            Assert.That(store.Find(ids[24]), Is.EqualTo("r24"));
+            Assert.That(store.Find(ids[0]), Is.Null);
+        }
+
+        [Test]
+        public void ToCallToolResult_ALongErrorText_ShowsItsEndAndKeepsAllOfIt()
+        {
+            var fields = CliToolRunner.ToCallToolResult(
+                new ToolOutcome(1, "out", new string('x', 9000) + "the reason")).StructuredContent!.Value;
+            Assert.That(fields.GetProperty("stderr").GetString()!.Length, Is.EqualTo(4096));
+            Assert.That(fields.GetProperty("stderr").GetString(), Does.EndWith("the reason"));
+            Assert.That(fields.GetProperty("total_length").GetInt32(), Is.GreaterThan(9000));
+        }
+
+        [TestCase(2, null, "no-revit", "after_user")]
+        [TestCase(5, null, "busy", "later")]
+        [TestCase(5, "timeout", "timeout", "later")]
+        [TestCase(7, null, "bad-arguments", "after_fix")]
+        [TestCase(8, "gate-closed", "gate-closed", "after_user")]
+        [TestCase(1, null, "failed", "after_fix")]
+        public void ToCallToolResult_AFailure_IsNamedAndSaysWhatToDo(int exitCode, string? code, string name, string retry)
+        {
+            var stdout = code == null ? "not json" : "{\"errorCode\":\"" + code + "\"}";
+            var fields = CliToolRunner.ToCallToolResult(new ToolOutcome(exitCode, stdout, string.Empty)).StructuredContent!.Value;
+            Assert.That(fields.GetProperty("error").GetProperty("name").GetString(), Is.EqualTo(name));
+            Assert.That(fields.GetProperty("error").GetProperty("retry").GetString(), Is.EqualTo(retry));
+            Assert.That(fields.GetProperty("next").GetString(), Is.Not.Empty);
         }
 
         [Test]
@@ -506,15 +580,12 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void ToCallToolResult_WithLongTextOverrideAndShortStdout_IsTruncatedWithNullStdoutTail()
+        public void ToCallToolResult_WithItsOwnOutput_ShowsTheSameInBothChannels_AndNotTheVerbsStdout()
         {
-            var textOverride = new string('a', 20000);
-            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "short", string.Empty), textOverride, null);
-            var fields = result.StructuredContent!.Value;
-
-            Assert.That(fields.GetProperty("truncated").GetBoolean(), Is.True);
-            Assert.That(fields.GetProperty("stdoutTail").ValueKind, Is.EqualTo(JsonValueKind.Null));
-            Assert.That(fields.GetProperty("stdout").GetString(), Is.EqualTo("short"));
+            var result = CliToolRunner.ToCallToolResult(new ToolOutcome(0, "raw", string.Empty), "shaped", null);
+            Assert.That(Text(result), Is.EqualTo("shaped"));
+            Assert.That(result.StructuredContent!.Value.GetProperty("output").GetString(), Is.EqualTo("shaped"));
+            Assert.That(result.StructuredContent!.Value.GetRawText(), Does.Not.Contain("raw"));
         }
 
         [Test]
@@ -523,7 +594,7 @@ namespace RvtDevHarness.Tests.Unit
             var extras = new Dictionary<string, object?>
             {
                 ["ok"] = "forged",
-                ["data"] = 123,
+                ["output"] = "forged",
                 ["exitCode"] = 99,
             };
 
@@ -531,18 +602,8 @@ namespace RvtDevHarness.Tests.Unit
             var fields = result.StructuredContent!.Value;
 
             Assert.That(fields.GetProperty("ok").GetBoolean(), Is.True);
-            Assert.That(fields.GetProperty("data").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(fields.GetProperty("output").GetString(), Is.EqualTo("hi"));
             Assert.That(fields.GetProperty("exitCode").GetInt32(), Is.EqualTo(0));
-
-            var names = new List<string>();
-            foreach (var prop in fields.EnumerateObject())
-            {
-                names.Add(prop.Name);
-            }
-            foreach (var expectedName in new[] { "exitCode", "exitName", "runId", "ok", "summary", "data", "truncated", "stdoutTail", "stdout", "stderr" })
-            {
-                Assert.That(names, Does.Contain(expectedName));
-            }
         }
 
         private static string Text(ModelContextProtocol.Protocol.CallToolResult result)

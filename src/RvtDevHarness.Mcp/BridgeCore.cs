@@ -15,7 +15,7 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Mcp
 {
     /// <summary>
-    /// The SDK-handler-free heart of the stdio bridge: it answers <c>harness_sessions</c> itself, decides which
+    /// The SDK-handler-free heart of the stdio bridge: it answers <c>harness_sessions</c> and <c>revit_api</c> itself, decides which
     /// Revit session every other call goes to (<see cref="SessionRouter"/>), keeps one upstream connection per
     /// session, relays the four supported operations, and degrades to a static catalog plus an explanatory error
     /// whenever no Revit-owned MCP server is there.
@@ -36,6 +36,7 @@ namespace RvtDevHarness.Mcp
         private readonly string? _defaultRepo;
         private readonly Action<string> _log;
         private readonly int? _pinnedPid;
+        private readonly RevitApiLookup? _api;
 
         // Guards the three fields below and every Slot field. Never held across an await, so a session that is slow
         // to connect cannot hold up a call to another one.
@@ -71,17 +72,20 @@ namespace RvtDevHarness.Mcp
         public const string RepoArgument = "repo";
 
         public const string SessionArgument = "session";
+
+        /// <summary>Not an argument of any tool any more; the bridge still sends it, for a server older than <c>session</c>.</summary>
         public const string PidArgument = "pid";
-        public const string RevitVersionArgument = "revitVersion";
 
         /// <param name="pinnedPid">The bridge's <c>--pid</c>: the only Revit it may use. Null for "any the caller names".</param>
+        /// <param name="api">Answers <c>revit_api</c> here, so that it works with Revit closed. Null relays it.</param>
         public BridgeCore(
             ISessionSource sessions,
             Func<int, CancellationToken, Task<IUpstream>> connect,
             StaticCatalog catalog,
             string? defaultRepo,
             Action<string> log,
-            int? pinnedPid = null)
+            int? pinnedPid = null,
+            RevitApiLookup? api = null)
         {
             _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
             _connect = connect ?? throw new ArgumentNullException(nameof(connect));
@@ -94,6 +98,7 @@ namespace RvtDevHarness.Mcp
             _defaultRepo = RepoPath.Normalize(defaultRepo);
             _log = log ?? (_ => { });
             _pinnedPid = pinnedPid;
+            _api = api;
         }
 
         /// <summary>The message every not-active answer carries, so the client always learns the one fix.</summary>
@@ -148,34 +153,38 @@ namespace RvtDevHarness.Mcp
                 return SessionListing.Answer(entries);
             }
 
-            // The server drops an argument it does not know, so a misspelled 'session' would silently mean "any".
-            var unknown = args?.Keys.FirstOrDefault(key => key != RepoArgument &&
-                (!_catalog.Declares(name, key) || (SelectorMeantBy(key) ?? key) != key));
-            if (unknown != null)
+            // Checked here as well as in the server, because an older server drops an argument it does not know.
+            var badArguments = ToolArguments.Problem(name, _catalog, args);
+            if (badArguments != null)
             {
-                var meant = SelectorMeantBy(unknown);
-                return Refusal(
-                    ExitCodes.UsageOrConfig,
-                    SessionChoice.BadArguments,
-                    $"{name} has no argument '{SessionId.Echo(unknown)}'" + (meant != null ? $"; did you mean '{meant}'" : string.Empty) +
-                    ". Nothing was run.",
-                    entries);
+                return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, badArguments, entries);
+            }
+
+            if (string.Equals(name, RevitApiLookup.ToolName, StringComparison.Ordinal) && _api != null)
+            {
+                // Needs no Revit, but may build once for a year it has not seen, so it must not hold the caller's thread.
+                return await Task.Run(() => _api.Answer(args), cancellationToken).ConfigureAwait(false);
+            }
+
+            if (string.Equals(name, ResultTool.ToolName, StringComparison.Ordinal) && ReadOwnResult(args) is CallToolResult own)
+            {
+                return own;
             }
 
             SessionEntry target;
             var forwarded = WithDefaultRepo(args);
             if (_catalog.TargetsSession(name))
             {
-                if (!TryReadSelector(args, out var selector, out var badArgument))
+                if (!TryReadSession(args, out var session))
                 {
-                    return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, badArgument!, entries);
+                    return Refusal(ExitCodes.UsageOrConfig, SessionChoice.BadArguments, "'session' must be a string. Nothing was run.", entries);
                 }
 
                 // Choosing and recording are one step, so two concurrent first calls cannot both look like the first.
                 SessionChoice choice;
                 lock (_sync)
                 {
-                    choice = SessionRouter.Choose(entries, selector, _pinnedPid, _catalog.MayChange(name), _used);
+                    choice = SessionRouter.Choose(entries, session, _pinnedPid, _catalog.MayChange(name), _used);
                     if (choice.Entry != null)
                     {
                         _used.Add(choice.Entry.Id!);
@@ -199,7 +208,7 @@ namespace RvtDevHarness.Mcp
                 var any = AnyActive(entries);
                 if (any == null)
                 {
-                    var none = SessionRouter.Choose(entries, SessionSelector.None, _pinnedPid, mayChange: false, Array.Empty<string>());
+                    var none = SessionRouter.Choose(entries, null, _pinnedPid, mayChange: false, Array.Empty<string>());
                     return Refusal(none.ExitCode, none.Code!, none.Message!, entries);
                 }
                 target = any;
@@ -497,74 +506,34 @@ namespace RvtDevHarness.Mcp
             return new Relayed<bool>(names.Contains(name), null);
         }
 
+        /// <summary>A long answer the bridge itself gave, such as a <c>revit_api</c> page; null when a server holds the result.</summary>
+        private static CallToolResult? ReadOwnResult(IDictionary<string, JsonElement>? args)
+        {
+            if (args == null || !args.TryGetValue("result_id", out var id) || id.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+            var offset = args.TryGetValue("offset", out var from) && from.ValueKind == JsonValueKind.Number && from.TryGetInt32(out var number)
+                ? number
+                : 0;
+            return ResultTool.Read(ResultStore.Shared, id.GetString(), offset);
+        }
+
         /// <summary>
-        /// Reads the three session selectors. A value of the wrong type is an error, never "not supplied": ignoring
-        /// it could send the call to a session the caller did not mean.
+        /// Reads <c>session</c>. A value of the wrong type is an error, never "not supplied": ignoring it could send the
+        /// call to a session the caller did not mean.
         /// </summary>
-        private static bool TryReadSelector(IDictionary<string, JsonElement>? args, out SessionSelector selector, out string? error)
+        private static bool TryReadSession(IDictionary<string, JsonElement>? args, out string? session)
         {
-            selector = SessionSelector.None;
-            error = null;
-
-            if (!TryReadText(args, SessionArgument, out var session, out error) ||
-                !TryReadText(args, RevitVersionArgument, out var revitVersion, out error))
-            {
-                return false;
-            }
-
-            int? pid = null;
-            if (args != null && args.TryGetValue(PidArgument, out var element) &&
-                element.ValueKind != JsonValueKind.Null && element.ValueKind != JsonValueKind.Undefined)
-            {
-                if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var number))
-                {
-                    error = "'pid' must be a whole number. Nothing was run.";
-                    return false;
-                }
-                pid = number;
-            }
-
-            selector = new SessionSelector(session, pid, revitVersion);
-            return true;
-        }
-
-        private static string? SelectorMeantBy(string key)
-        {
-            switch (key.Replace("_", string.Empty).Replace("-", string.Empty).ToLowerInvariant())
-            {
-                case "session":
-                case "sessionid":
-                    return SessionArgument;
-                case "pid":
-                case "revitpid":
-                case "processid":
-                    return PidArgument;
-                case "revitversion":
-                case "revityear":
-                    return RevitVersionArgument;
-                default:
-                    return null;
-            }
-        }
-
-        private static bool TryReadText(IDictionary<string, JsonElement>? args, string name, out string? value, out string? error)
-        {
-            value = null;
-            error = null;
-            if (args == null || !args.TryGetValue(name, out var element) ||
+            session = null;
+            if (args == null || !args.TryGetValue(SessionArgument, out var element) ||
                 element.ValueKind == JsonValueKind.Null || element.ValueKind == JsonValueKind.Undefined)
             {
                 return true;
             }
 
-            if (element.ValueKind != JsonValueKind.String)
-            {
-                error = $"'{name}' must be a string. Nothing was run.";
-                return false;
-            }
-
-            value = element.GetString();
-            return true;
+            session = element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+            return element.ValueKind == JsonValueKind.String;
         }
 
         /// <summary>

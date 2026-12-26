@@ -68,7 +68,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task ListTools_OverStdioWithNoRevit_StillAdvertisesTheSeventeenHarnessTools()
+        public async Task ListTools_OverStdioWithNoRevit_StillAdvertisesTheNineteenHarnessTools()
         {
             await using var client = await ConnectAsync();
 
@@ -81,9 +81,11 @@ namespace RvtDevHarness.Tests.Unit
                 "harness_config",
                 "harness_logs",
                 "harness_reload_core",
+                "harness_result",
                 "harness_sessions",
                 "harness_status",
                 "harness_test",
+                "revit_api",
                 "revit_doc_close",
                 "revit_doc_list",
                 "revit_doc_open",

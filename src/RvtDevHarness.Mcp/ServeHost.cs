@@ -14,6 +14,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 using RvtDevHarness.Cli;
 using RvtDevHarness.Protocol;
 
@@ -34,17 +36,18 @@ namespace RvtDevHarness.Mcp
         /// its human-only gate - identically. The bridge appends one sentence about the not-active case.
         /// </summary>
         public const string ServerInstructions =
-            "This server drives a live, human-owned Autodesk Revit session through the rvtharness dev harness: you can " +
-            "build and hot-reload add-in code, read the model with revit_query, and change it with revit_eval or revit_run. " +
-            "Anything that can modify the model is behind a gate only the human can open by clicking the RvtDevHarness " +
-            "ribbon gate toggle inside Revit (it reads 'Gate CLOSED'; one click opens it) - there is no way to open it " +
-            "from here, so on exit code 8 tell the user to " +
-            "open the gate instead of retrying. Every tool result carries structuredContent.exitCode with the rvtharness " +
-            "CLI meaning (0 ok; 2 no Revit; 3 no shim; 5 busy/timeout; 7 usage or preflight refusal; 8 gate closed; 9 core " +
-            "contract mismatch; 10 unauthorized - the session token was missing or rejected, so tell the user to update the " +
-            "CLI and shim together instead of retrying; 11 no Python host); read it before interpreting the text. " +
+            "This server drives a live, human-owned Autodesk Revit session: read the model with revit_query, change it with " +
+            "revit_eval or revit_run, look up the Revit API with revit_api, and build and hot-reload add-in code. " +
             "Several Revit sessions can be open: call harness_sessions first, pick the one the user means by its window title or " +
-            "year, and pass its id as 'session' on every call. Each result names the session it came from.";
+            "year, and pass its id as 'session' on every call. " +
+            "Model changes are behind a gate only the user can open, by clicking 'Gate CLOSED' on the RvtDevHarness ribbon; " +
+            "there is no way to open it from here. " +
+            "Every result has ok, output and exitCode. On failure, error.name says what went wrong, error.retry says whether " +
+            "calling again can help (after_fix, after_user: the user must act first, later) and next says what to do. " +
+            "If truncated is true, read the rest with harness_result. " +
+            "Exit codes: 0 ok; 1 failed; 2 no Revit; 3 no shim; 4 shim stale; 5 busy or timed out (a dialog may be open in " +
+            "Revit); 6 stale load; 7 bad arguments or refused code; 8 gate closed; 9 core contract mismatch; 10 unauthorized " +
+            "(CLI and shim are different builds); 11 no Python host.";
 
         /// <summary>
         /// The environment variable the shim's ribbon launcher puts the session token in (WP-1.3c). Mirrors
@@ -165,6 +168,7 @@ namespace RvtDevHarness.Mcp
             builder.Services.AddSingleton(runner);
             builder.Services.AddSingleton(paths);
             builder.Services.AddSingleton(sessions ?? new SessionListing(SessionDirectory.CreateDefault()));
+            builder.Services.AddSingleton(RevitApiLookup.CreateDefault(options.Repo, options.RevitPid > 0 ? options.RevitPid : (int?)null));
             builder.Services.AddSingleton(options);
             builder.Services.AddHostedService<ParentWatchdog>();
 
@@ -181,6 +185,9 @@ namespace RvtDevHarness.Mcp
                 .WithHttpTransport(t => t.Stateless = true)
                 .WithTools<HarnessTools>()
                 .WithTools<DocumentTools>()
+                .WithTools<RevitApiTool>()
+                .WithTools<ResultTool>()
+                .WithRequestFilters(f => f.AddCallToolFilter(RefuseUnknownArguments(runner.PinnedPid)))
                 .WithResources<HarnessResources>();
 
             var app = builder.Build();
@@ -271,6 +278,21 @@ namespace RvtDevHarness.Mcp
 
             return app;
         }
+
+        /// <summary>
+        /// Refuses a call with an argument its tool does not have. The SDK drops one silently, so a misspelled
+        /// <c>session</c>, or a <c>pid</c> from before sessions had ids, would run in a Revit the caller did not mean.
+        /// </summary>
+        private static McpRequestFilter<CallToolRequestParams, CallToolResult> RefuseUnknownArguments(int? pinnedPid) =>
+            next => async (request, cancellationToken) =>
+            {
+                var problem = ToolArguments.Problem(
+                    (request.MatchedPrimitive as McpServerTool)?.ProtocolTool, request.Params?.Arguments, pinnedPid);
+                return problem == null
+                    ? await next(request, cancellationToken).ConfigureAwait(false)
+                    : CliToolRunner.ToCallToolResult(
+                        new ToolOutcome(ExitCodes.UsageOrConfig, string.Empty, problem.Value.Message) { ErrorCode = problem.Value.Code });
+            };
 
         /// <summary>
         /// Runs the server to completion. Returns non-zero promptly - without retrying - when the port

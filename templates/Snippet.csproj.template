@@ -117,4 +117,11 @@
        a snippet run is canary-checked exactly like `reload-run`. Written beside this file by the CLI. -->
   <Import Project="HotReload.targets" />
 
+  <!-- What the compiler was given, one per line, so a long-lived host (the MCP server) can compile the next
+       snippet itself against exactly the same references and symbols instead of starting a build. -->
+  <Target Name="RvtHarnessWriteReferences" AfterTargets="Build">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)\snippet-refs.txt" Overwrite="true"
+                      Lines="symbols:$(DefineConstants.Replace(';', ','));@(ReferencePathWithRefAssemblies)" />
+  </Target>
+
 </Project>

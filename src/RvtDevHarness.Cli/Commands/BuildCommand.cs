@@ -50,10 +50,12 @@ namespace RvtDevHarness.Cli.Commands
 
         /// <summary>
         /// Runs the build for <paramref name="resolved"/> and reads back the sidecar stamp. Shared with
-        /// <c>reload-run</c>. Returns the process exit-mapped code (0 ok, 1 build failure, 7 missing project).
+        /// <c>reload-run</c> and the snippet compiler, which passes <paramref name="log"/> to keep the output off
+        /// stdout. Returns the process exit-mapped code (0 ok, 1 build failure, 7 missing project).
         /// </summary>
-        internal static int Build(ResolvedEntry resolved, CliEnvironment env, out string? stamp, out bool sidecarPresent)
+        internal static int Build(ResolvedEntry resolved, CliEnvironment env, out string? stamp, out bool sidecarPresent, TextWriter? log = null)
         {
+            log ??= env.Out;
             stamp = null;
             sidecarPresent = false;
 
@@ -69,9 +71,9 @@ namespace RvtDevHarness.Cli.Commands
                 arguments += $" -c \"{resolved.Entry.Configuration}\"";
             }
 
-            env.Out.WriteLine($"Building '{resolved.Name}': dotnet {arguments}");
+            log.WriteLine($"Building '{resolved.Name}': dotnet {arguments}");
             var workingDir = Path.GetDirectoryName(resolved.ConfigPath);
-            var exit = env.ProcessRunner.Run("dotnet", arguments, workingDir, env.Out);
+            var exit = env.ProcessRunner.Run("dotnet", arguments, workingDir, log);
             if (exit != 0)
             {
                 env.Error.WriteLine($"Build failed (dotnet exit {exit}).");
@@ -82,11 +84,11 @@ namespace RvtDevHarness.Cli.Commands
             sidecarPresent = stamp != null;
             if (sidecarPresent)
             {
-                env.Out.WriteLine($"Build OK. Stamp: {stamp}");
+                log.WriteLine($"Build OK. Stamp: {stamp}");
             }
             else
             {
-                env.Out.WriteLine(
+                log.WriteLine(
                     $"Build OK, but no sidecar stamp found next to '{resolved.ResolvedAssemblyPath}' " +
                     "(is HotReload.targets imported by the project?).");
             }

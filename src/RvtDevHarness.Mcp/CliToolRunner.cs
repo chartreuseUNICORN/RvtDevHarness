@@ -22,7 +22,7 @@ namespace RvtDevHarness.Mcp
         public string? Session { get; init; }
         public string? RevitVersion { get; init; }
 
-        /// <summary>A short machine-readable reason for a refusal made before any verb ran.</summary>
+        /// <summary>A short machine-readable reason, when it is not the <c>errorCode</c> of the verb's own JSON.</summary>
         public string? ErrorCode { get; init; }
 
         public ToolOutcome(int exitCode, string stdout, string stderr)
@@ -64,6 +64,9 @@ namespace RvtDevHarness.Mcp
         private readonly SessionPin? _pin;
         private int _inFlight;
         private const int MaxQueued = 4; // waiters behind the one holding the gate
+
+        /// <summary>The one Revit this runner may act on, or null.</summary>
+        public int? PinnedPid => _pin?.Pid;
 
         /// <summary>Number of calls currently admitted into <see cref="Run"/> (running or waiting on the gate). Tests only.</summary>
         public int InFlight => Volatile.Read(ref _inFlight);
@@ -182,37 +185,33 @@ namespace RvtDevHarness.Mcp
             }
         }
 
-        /// <summary>
-        /// Shapes an outcome as an MCP tool result: human-readable text (stdout, then stderr behind a
-        /// separator) plus structured content carrying the exit code the CLI would have returned.
-        /// </summary>
+        /// <summary>How much output one result carries; the rest is read with <c>harness_result</c>.</summary>
+        internal const int MaxOutputBytes = 16384;
+
+        private const int MaxStderrChars = 4096;
+
+        /// <summary>Shapes an outcome as an MCP tool result, with the verb's stdout as its output.</summary>
         public static CallToolResult ToCallToolResult(ToolOutcome outcome)
         {
             return ToCallToolResult(outcome, null, null);
         }
 
         /// <summary>
-        /// The same shaping with two seams the preview tools need: <paramref name="textOverride"/> replaces
-        /// stdout as the human-readable body (stderr is still appended behind the separator), and
-        /// <paramref name="extraStructured"/> adds fields alongside the envelope. Extra fields never
-        /// overwrite the ten envelope keys (exitCode, exitName, runId, ok, summary, data, truncated,
-        /// stdoutTail, stdout, stderr) - an agent must be able to read exitCode and ok unconditionally.
+        /// Shapes an outcome as an MCP tool result. Some clients show the model only the structured content and others
+        /// only the text, so each is complete by itself and holds the output once.
         /// </summary>
+        /// <param name="output">Replaces stdout as the output.</param>
+        /// <param name="extraStructured">
+        /// Fields to add beside the envelope's. They never replace <c>ok</c>, <c>exitCode</c> or the output, so an agent
+        /// can rely on those; they may give a more exact <c>next</c>.
+        /// </param>
+        /// <param name="textTail">Structured fields a text-only client must also see, as text.</param>
         public static CallToolResult ToCallToolResult(
             ToolOutcome outcome,
-            string? textOverride,
-            IEnumerable<KeyValuePair<string, object?>>? extraStructured)
+            string? output,
+            IEnumerable<KeyValuePair<string, object?>>? extraStructured,
+            string? textTail = null)
         {
-            var text = new StringBuilder(textOverride ?? outcome.Stdout);
-            if (outcome.Stderr.Length > 0)
-            {
-                if (text.Length > 0 && text[text.Length - 1] != '\n')
-                {
-                    text.Append(Environment.NewLine);
-                }
-                text.Append("--- stderr ---").Append(Environment.NewLine).Append(outcome.Stderr);
-            }
-
             var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
             if (extraStructured != null)
             {
@@ -222,46 +221,72 @@ namespace RvtDevHarness.Mcp
                 }
             }
 
+            var whole = output ?? outcome.Stdout;
+            var (shown, truncated) = HarnessToolResult.CapUtf8(whole, MaxOutputBytes);
+            var stderr = HarnessToolResult.Tail(outcome.Stderr, MaxStderrChars);
+
+            fields["ok"] = outcome.ExitCode == 0;
+            fields["exitCode"] = outcome.ExitCode;
+            fields["exitName"] = HarnessToolResult.ExitNameFor(outcome.ExitCode);
+            fields["output"] = shown;
+            if (stderr.Length > 0)
+            {
+                fields["stderr"] = stderr;
+            }
+
+            if (outcome.ExitCode != 0)
+            {
+                var guide = ErrorGuide.For(outcome.ExitCode, outcome.ErrorCode ?? ErrorGuide.CodeIn(outcome.Stdout));
+                fields["error"] = new Dictionary<string, object?> { ["name"] = guide.Name, ["retry"] = guide.Retry };
+                if (!fields.TryGetValue("next", out var given) || given == null)
+                {
+                    fields["next"] = guide.Next;
+                }
+            }
+
+            fields["truncated"] = truncated || stderr.Length < outcome.Stderr.Length;
+            if (truncated || stderr.Length < outcome.Stderr.Length)
+            {
+                var kept = outcome.Stderr.Length == 0 ? whole : whole + "\n--- stderr ---\n" + outcome.Stderr;
+                var id = ResultStore.Shared.Add(kept);
+                fields["result_id"] = id;
+                fields["next_offset"] = shown.Length;
+                fields["total_length"] = kept.Length;
+                var more = $"This is {shown.Length} of {kept.Length} characters. For the rest, call {ResultTool.ToolName} with result_id " +
+                    $"\"{id}\" and offset {shown.Length}, or ask for less.";
+                fields["next"] = fields.TryGetValue("next", out var next) && next is string first ? first + " " + more : more;
+            }
+
+            if (fields.TryGetValue("next", out var none) && none == null)
+            {
+                fields.Remove("next");
+            }
+
             if (outcome.Session != null)
             {
                 fields["session"] = outcome.Session;
                 fields["revitVersion"] = outcome.RevitVersion;
             }
-            if (outcome.ErrorCode != null)
+
+            // Blocks of their own, so the first one stays exactly the output, which is often JSON.
+            var content = new List<ContentBlock> { new TextContentBlock { Text = shown } };
+            void AddText(string? text)
             {
-                fields["errorCode"] = outcome.ErrorCode;
+                if (!string.IsNullOrEmpty(text))
+                {
+                    content.Add(new TextContentBlock { Text = text! });
+                }
             }
 
-            fields["exitCode"] = outcome.ExitCode;
-
-            var (cappedText, textTruncated) = HarnessToolResult.CapUtf8(text.ToString(), 16384);
-            var (cappedStdout, stdoutTruncated) = HarnessToolResult.CapUtf8(outcome.Stdout, 16384);
-            var truncated = textTruncated || stdoutTruncated;
-
-            fields["exitName"] = HarnessToolResult.ExitNameFor(outcome.ExitCode);
-            fields["runId"] = null;          // Phase 3 mints this; always null until then
-            fields["ok"] = outcome.ExitCode == 0;
-            fields["summary"] = null;        // reserved for Phase 3; no tool populates it yet
-            fields["data"] = null;           // reserved for Phase 3; existing per-tool extras stay flattened at top level
-            fields["truncated"] = truncated;
-            fields["stdoutTail"] = stdoutTruncated ? HarnessToolResult.Tail(outcome.Stdout, 4096) : null;
-            fields["stdout"] = cappedStdout; // was outcome.Stdout
-            fields["stderr"] = outcome.Stderr;
-
-            var structured = JsonSerializer.SerializeToElement(fields);
-
-            // A block of its own, so the first one stays exactly the verb's output (often JSON) and a capped
-            // output can never cut the session off.
-            var content = new List<ContentBlock> { new TextContentBlock { Text = cappedText } };
-            if (outcome.Session != null)
-            {
-                content.Add(new TextContentBlock { Text = $"Session: {outcome.Session} (Revit {outcome.RevitVersion})" });
-            }
+            AddText(stderr.Length > 0 ? "--- stderr ---\n" + stderr : null);
+            AddText(textTail);
+            AddText(fields.TryGetValue("next", out var step) ? "Next: " + step : null);
+            AddText(outcome.Session != null ? $"Session: {outcome.Session} (Revit {outcome.RevitVersion})" : null);
 
             return new CallToolResult
             {
                 Content = content,
-                StructuredContent = structured,
+                StructuredContent = JsonSerializer.SerializeToElement(fields),
                 IsError = outcome.ExitCode != 0,
             };
         }

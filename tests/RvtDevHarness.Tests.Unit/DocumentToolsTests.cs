@@ -52,52 +52,52 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void List_WithNoOptions_EmitsVerbAndJson()
         {
-            Assert.That(DocumentToolArgs.List(null, null), Is.EqualTo(new[] { "doc", "list", "--json" }));
+            Assert.That(DocumentToolArgs.List(null), Is.EqualTo(new[] { "doc", "list", "--json" }));
         }
 
         [Test]
-        public void List_WithPidAndTimeout_EmitsTimeoutThenPid()
+        public void List_WithSessionAndTimeout_EmitsTimeoutThenSession()
         {
             Assert.That(
-                DocumentToolArgs.List(1234, 20),
-                Is.EqualTo(new[] { "doc", "list", "--json", "--timeout", "20", "--pid", "1234" }));
+                DocumentToolArgs.List(20, "S"),
+                Is.EqualTo(new[] { "doc", "list", "--json", "--timeout", "20", "--session", "S" }));
         }
 
         [Test]
         public void Recent_WithNoOptions_EmitsVerbAndJson()
         {
-            Assert.That(DocumentToolArgs.Recent(null, null), Is.EqualTo(new[] { "doc", "recent", "--json" }));
+            Assert.That(DocumentToolArgs.Recent(null), Is.EqualTo(new[] { "doc", "recent", "--json" }));
         }
 
         [Test]
-        public void Recent_WithPidAndTimeout_EmitsTimeoutThenPid()
+        public void Recent_WithSessionAndTimeout_EmitsTimeoutThenSession()
         {
             Assert.That(
-                DocumentToolArgs.Recent(42, 5),
-                Is.EqualTo(new[] { "doc", "recent", "--json", "--timeout", "5", "--pid", "42" }));
+                DocumentToolArgs.Recent(5, "S"),
+                Is.EqualTo(new[] { "doc", "recent", "--json", "--timeout", "5", "--session", "S" }));
         }
 
         [Test]
         public void Open_WithPath_EmitsPath()
         {
             Assert.That(
-                DocumentToolArgs.Open(@"C:\m\a.rvt", null, null, null),
+                DocumentToolArgs.Open(@"C:\m\a.rvt", null, null),
                 Is.EqualTo(new[] { "doc", "open", "--json", "--path", @"C:\m\a.rvt" }));
         }
 
         [Test]
-        public void Open_WithIndexPidAndTimeout_EmitsFullVector()
+        public void Open_WithIndexSessionAndTimeout_EmitsFullVector()
         {
             Assert.That(
-                DocumentToolArgs.Open(null, 2, 1234, 600),
-                Is.EqualTo(new[] { "doc", "open", "--json", "--index", "2", "--timeout", "600", "--pid", "1234" }));
+                DocumentToolArgs.Open(null, 2, 600, "S"),
+                Is.EqualTo(new[] { "doc", "open", "--json", "--index", "2", "--timeout", "600", "--session", "S" }));
         }
 
         [Test]
         public void Build_Open_RelativePath_IsNotRewrittenByTheBuilder()
         {
             Assert.That(
-                DocumentToolArgs.Open(@"models\a.rvt", null, null, null),
+                DocumentToolArgs.Open(@"models\a.rvt", null, null),
                 Is.EqualTo(new[] { "doc", "open", "--json", "--path", @"models\a.rvt" }));
         }
 
@@ -105,32 +105,32 @@ namespace RvtDevHarness.Tests.Unit
         public void Switch_WithTitle_EmitsTitle()
         {
             Assert.That(
-                DocumentToolArgs.Switch(null, "a", null, null),
+                DocumentToolArgs.Switch(null, "a", null),
                 Is.EqualTo(new[] { "doc", "switch", "--json", "--title", "a" }));
         }
 
         [Test]
-        public void Switch_WithPathPidAndTimeout_EmitsFullVector()
+        public void Switch_WithPathSessionAndTimeout_EmitsFullVector()
         {
             Assert.That(
-                DocumentToolArgs.Switch(@"C:\m\a.rvt", null, 7, 30),
-                Is.EqualTo(new[] { "doc", "switch", "--json", "--path", @"C:\m\a.rvt", "--timeout", "30", "--pid", "7" }));
+                DocumentToolArgs.Switch(@"C:\m\a.rvt", null, 30, "S"),
+                Is.EqualTo(new[] { "doc", "switch", "--json", "--path", @"C:\m\a.rvt", "--timeout", "30", "--session", "S" }));
         }
 
         [Test]
         public void Close_WithPath_EmitsPath()
         {
             Assert.That(
-                DocumentToolArgs.Close(@"C:\m\b.rvt", null, null, null),
+                DocumentToolArgs.Close(@"C:\m\b.rvt", null, null),
                 Is.EqualTo(new[] { "doc", "close", "--json", "--path", @"C:\m\b.rvt" }));
         }
 
         [Test]
-        public void Close_WithTitlePidAndTimeout_EmitsFullVector()
+        public void Close_WithTitleSessionAndTimeout_EmitsFullVector()
         {
             Assert.That(
-                DocumentToolArgs.Close(null, "b", 9, 10),
-                Is.EqualTo(new[] { "doc", "close", "--json", "--title", "b", "--timeout", "10", "--pid", "9" }));
+                DocumentToolArgs.Close(null, "b", 10, "S"),
+                Is.EqualTo(new[] { "doc", "close", "--json", "--title", "b", "--timeout", "10", "--session", "S" }));
         }
 
         [Test]
@@ -138,8 +138,8 @@ namespace RvtDevHarness.Tests.Unit
         {
             var all = new[]
             {
-                DocumentToolArgs.List(1, 1), DocumentToolArgs.Recent(1, 1), DocumentToolArgs.Open("p", null, 1, 1),
-                DocumentToolArgs.Switch(null, "t", 1, 1), DocumentToolArgs.Close("p", null, 1, 1),
+                DocumentToolArgs.List(1), DocumentToolArgs.Recent(1), DocumentToolArgs.Open("p", null, 1),
+                DocumentToolArgs.Switch(null, "t", 1), DocumentToolArgs.Close("p", null, 1),
             };
             foreach (var args in all)
             {
