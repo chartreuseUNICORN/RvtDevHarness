@@ -1,0 +1,946 @@
+{
+ "id": "tight-3",
+ "group": "tight",
+ "split": "dev",
+ "brief": "Plant area with existing equipment that stays. Connect every terminal. Space is short, so fittings may join directly.",
+ "catalogue": "catalogue.placeholder.json",
+ "rules": {
+  "clearance_service_m": 0.05,
+  "clearance_obstacle_m": 0.02
+ },
+ "space": {
+  "min": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "max": [
+   5.0,
+   5.0,
+   0.9
+  ]
+ },
+ "rooms": [],
+ "obstacles": [
+  {
+   "id": "E1",
+   "kind": "equipment",
+   "min": [
+    1.76,
+    3.69,
+    0.7
+   ],
+   "max": [
+    2.59,
+    4.71,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E2",
+   "kind": "equipment",
+   "min": [
+    1.74,
+    1.27,
+    0.29
+   ],
+   "max": [
+    2.06,
+    1.71,
+    0.79
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E3",
+   "kind": "equipment",
+   "min": [
+    2.76,
+    3.27,
+    0.41
+   ],
+   "max": [
+    3.53,
+    3.61,
+    0.79
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E4",
+   "kind": "equipment",
+   "min": [
+    1.84,
+    3.21,
+    0.17
+   ],
+   "max": [
+    2.93,
+    4.12,
+    0.57
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E5",
+   "kind": "equipment",
+   "min": [
+    3.8,
+    0.03,
+    0.25
+   ],
+   "max": [
+    4.08,
+    0.43,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E6",
+   "kind": "equipment",
+   "min": [
+    2.25,
+    4.36,
+    0.6
+   ],
+   "max": [
+    2.72,
+    5.0,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E7",
+   "kind": "equipment",
+   "min": [
+    0.45,
+    3.05,
+    0.15
+   ],
+   "max": [
+    1.5,
+    3.94,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E8",
+   "kind": "equipment",
+   "min": [
+    1.94,
+    4.17,
+    0.62
+   ],
+   "max": [
+    2.61,
+    5.0,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E9",
+   "kind": "equipment",
+   "min": [
+    0.46,
+    2.22,
+    0.61
+   ],
+   "max": [
+    0.82,
+    2.75,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E10",
+   "kind": "equipment",
+   "min": [
+    0.96,
+    1.51,
+    0.51
+   ],
+   "max": [
+    2.23,
+    2.19,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E11",
+   "kind": "equipment",
+   "min": [
+    2.37,
+    4.44,
+    0.37
+   ],
+   "max": [
+    3.13,
+    5.0,
+    0.68
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E12",
+   "kind": "equipment",
+   "min": [
+    0.24,
+    3.65,
+    0.34
+   ],
+   "max": [
+    1.56,
+    4.95,
+    0.53
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E13",
+   "kind": "equipment",
+   "min": [
+    0.42,
+    4.18,
+    0.59
+   ],
+   "max": [
+    1.19,
+    4.95,
+    0.78
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E14",
+   "kind": "equipment",
+   "min": [
+    0.37,
+    2.62,
+    0.16
+   ],
+   "max": [
+    0.69,
+    3.26,
+    0.7
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E15",
+   "kind": "equipment",
+   "min": [
+    4.44,
+    0.05,
+    0.41
+   ],
+   "max": [
+    5.0,
+    0.64,
+    0.77
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E16",
+   "kind": "equipment",
+   "min": [
+    3.31,
+    3.28,
+    0.61
+   ],
+   "max": [
+    3.72,
+    3.74,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E17",
+   "kind": "equipment",
+   "min": [
+    1.16,
+    3.68,
+    0.6
+   ],
+   "max": [
+    1.76,
+    4.1,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E18",
+   "kind": "equipment",
+   "min": [
+    4.49,
+    2.85,
+    0.29
+   ],
+   "max": [
+    5.0,
+    3.51,
+    0.7
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E19",
+   "kind": "equipment",
+   "min": [
+    0.92,
+    1.59,
+    0.14
+   ],
+   "max": [
+    1.27,
+    2.75,
+    0.46
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E20",
+   "kind": "equipment",
+   "min": [
+    1.67,
+    3.97,
+    0.59
+   ],
+   "max": [
+    2.56,
+    4.67,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E21",
+   "kind": "equipment",
+   "min": [
+    4.2,
+    4.69,
+    0.05
+   ],
+   "max": [
+    4.41,
+    5.0,
+    0.82
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E22",
+   "kind": "equipment",
+   "min": [
+    3.02,
+    2.2,
+    0.63
+   ],
+   "max": [
+    3.46,
+    3.12,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E23",
+   "kind": "equipment",
+   "min": [
+    4.37,
+    4.61,
+    0.3
+   ],
+   "max": [
+    5.0,
+    5.0,
+    0.62
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E24",
+   "kind": "equipment",
+   "min": [
+    2.99,
+    4.05,
+    0.02
+   ],
+   "max": [
+    3.76,
+    4.68,
+    0.76
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E25",
+   "kind": "equipment",
+   "min": [
+    1.83,
+    4.16,
+    0.64
+   ],
+   "max": [
+    2.56,
+    4.88,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E26",
+   "kind": "equipment",
+   "min": [
+    0.58,
+    2.28,
+    0.47
+   ],
+   "max": [
+    1.23,
+    2.7,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E27",
+   "kind": "equipment",
+   "min": [
+    1.76,
+    0.13,
+    0.54
+   ],
+   "max": [
+    2.23,
+    0.8,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E28",
+   "kind": "equipment",
+   "min": [
+    2.39,
+    3.35,
+    0.32
+   ],
+   "max": [
+    2.74,
+    4.53,
+    0.52
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E29",
+   "kind": "equipment",
+   "min": [
+    4.38,
+    3.1,
+    0.0
+   ],
+   "max": [
+    5.0,
+    3.58,
+    0.46
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E30",
+   "kind": "equipment",
+   "min": [
+    3.22,
+    3.92,
+    0.32
+   ],
+   "max": [
+    3.85,
+    4.99,
+    0.64
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E31",
+   "kind": "equipment",
+   "min": [
+    3.03,
+    4.65,
+    0.57
+   ],
+   "max": [
+    3.29,
+    5.0,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E32",
+   "kind": "equipment",
+   "min": [
+    1.53,
+    4.62,
+    0.38
+   ],
+   "max": [
+    2.62,
+    4.98,
+    0.57
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E33",
+   "kind": "equipment",
+   "min": [
+    0.49,
+    3.13,
+    0.04
+   ],
+   "max": [
+    0.95,
+    3.52,
+    0.21
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E34",
+   "kind": "equipment",
+   "min": [
+    4.56,
+    4.55,
+    0.37
+   ],
+   "max": [
+    4.87,
+    5.0,
+    0.84
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E35",
+   "kind": "equipment",
+   "min": [
+    2.32,
+    3.31,
+    0.64
+   ],
+   "max": [
+    2.82,
+    4.7,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E36",
+   "kind": "equipment",
+   "min": [
+    0.7,
+    3.47,
+    0.37
+   ],
+   "max": [
+    1.28,
+    4.1,
+    0.72
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E37",
+   "kind": "equipment",
+   "min": [
+    2.24,
+    4.08,
+    0.47
+   ],
+   "max": [
+    2.61,
+    5.0,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E38",
+   "kind": "equipment",
+   "min": [
+    3.93,
+    1.72,
+    0.41
+   ],
+   "max": [
+    4.51,
+    2.56,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E39",
+   "kind": "equipment",
+   "min": [
+    0.46,
+    3.74,
+    0.47
+   ],
+   "max": [
+    1.28,
+    4.91,
+    0.62
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E40",
+   "kind": "equipment",
+   "min": [
+    0.86,
+    3.22,
+    0.5
+   ],
+   "max": [
+    2.03,
+    3.56,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E41",
+   "kind": "equipment",
+   "min": [
+    4.77,
+    2.55,
+    0.16
+   ],
+   "max": [
+    5.0,
+    3.37,
+    0.73
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E42",
+   "kind": "equipment",
+   "min": [
+    4.36,
+    3.26,
+    0.36
+   ],
+   "max": [
+    5.0,
+    4.39,
+    0.81
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E43",
+   "kind": "equipment",
+   "min": [
+    0.14,
+    0.42,
+    0.69
+   ],
+   "max": [
+    1.22,
+    1.35,
+    0.9
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E44",
+   "kind": "equipment",
+   "min": [
+    0.16,
+    2.63,
+    0.04
+   ],
+   "max": [
+    0.55,
+    2.95,
+    0.38
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "E45",
+   "kind": "equipment",
+   "min": [
+    2.14,
+    0.75,
+    0.5
+   ],
+   "max": [
+    2.45,
+    1.45,
+    0.66
+   ],
+   "class": "blocked"
+  }
+ ],
+ "services": [
+  {
+   "id": "supply",
+   "shape": "rect",
+   "wet": false,
+   "trunk_sizes": [
+    [
+     0.3,
+     0.2
+    ]
+   ],
+   "source": {
+    "id": "supply-in",
+    "at": [
+     3.45,
+     2.96,
+     0.32
+    ],
+    "dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "size": [
+     0.3,
+     0.2
+    ],
+    "width_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "supply-out",
+     "at": [
+      4.1,
+      2.78,
+      0.62
+     ],
+     "dir": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "size": [
+      0.3,
+      0.2
+     ],
+     "width_dir": [
+      -1.0,
+      0.0,
+      0.0
+     ],
+     "flow": 0.2
+    },
+    {
+     "id": "supply-br",
+     "at": [
+      3.32,
+      3.785,
+      0.32
+     ],
+     "dir": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      0.15,
+      0.1
+     ],
+     "width_dir": [
+      0.0,
+      1.0,
+      0.0
+     ],
+     "flow": 0.06
+    }
+   ]
+  },
+  {
+   "id": "return",
+   "shape": "rect",
+   "wet": false,
+   "trunk_sizes": [
+    [
+     0.25,
+     0.2
+    ]
+   ],
+   "source": {
+    "id": "return-in",
+    "at": [
+     1.83,
+     0.7,
+     0.35
+    ],
+    "dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "size": [
+     0.25,
+     0.2
+    ],
+    "width_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "return-out",
+     "at": [
+      1.42,
+      2.83,
+      0.65
+     ],
+     "dir": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      0.25,
+      0.2
+     ],
+     "width_dir": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "flow": 0.2
+    },
+    {
+     "id": "return-br",
+     "at": [
+      2.49,
+      1.395,
+      0.35
+     ],
+     "dir": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "size": [
+      0.15,
+      0.1
+     ],
+     "width_dir": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "flow": 0.06
+    }
+   ]
+  },
+  {
+   "id": "chw",
+   "shape": "round",
+   "wet": true,
+   "trunk_sizes": [
+    [
+     0.05,
+     0.05
+    ]
+   ],
+   "source": {
+    "id": "chw-in",
+    "at": [
+     4.38,
+     2.25,
+     0.33
+    ],
+    "dir": [
+     1.0,
+     0.0,
+     0.0
+    ],
+    "size": [
+     0.05,
+     0.05
+    ],
+    "width_dir": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "chw-out",
+     "at": [
+      3.145,
+      1.995,
+      0.33
+     ],
+     "dir": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "flow": 0
+    },
+    {
+     "id": "chw-br",
+     "at": [
+      4.31,
+      1.635,
+      0.33
+     ],
+     "dir": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      0.0,
+      -1.0,
+      0.0
+     ],
+     "flow": 0
+    }
+   ]
+  }
+ ]
+}

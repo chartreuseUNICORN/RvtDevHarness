@@ -1,0 +1,26 @@
+{
+  "source": "placeholder values, not measured from Revit, SMACNA or ASHRAE",
+  "rect": {
+    "ends": {"straight": ["flange", "flange"]},
+    "min_straight_m": 0.10,
+    "elbows": {
+      "radius-90": {"angle": 90, "form": "radius", "radius_ratio": 1.5, "neck_m": 0.0, "cost_m": 1.8, "k": 0.20, "ends": ["flange", "flange"]},
+      "mitred-90": {"angle": 90, "form": "mitre", "radius_ratio": 0.5, "neck_m": 0.05, "cost_m": 2.6, "k": 0.35, "ends": ["flange", "flange"]},
+      "radius-45": {"angle": 45, "form": "radius", "radius_ratio": 1.0, "neck_m": 0.0, "cost_m": 1.2, "k": 0.10, "ends": ["flange", "flange"]}
+    },
+    "transition": {"length_m": 0.30, "cost_m": 1.0, "k": 0.08, "ends": ["flange", "flange"]},
+    "tap": {"collar_m": 0.10, "edge_m": 0.05, "cost_m": 1.0, "k": 0.60, "ends": ["flange"]},
+    "tee": {"collar_m": 0.10, "edge_m": 0.05, "cost_m": 2.4, "k": 0.70, "ends": ["flange", "flange", "flange"]}
+  },
+  "round": {
+    "ends": {"straight": ["male", "male"]},
+    "min_straight_m": 0.05,
+    "elbows": {
+      "elbow-90": {"angle": 90, "form": "mitre", "radius_ratio": 0.5, "neck_m": 0.02, "cost_m": 1.0, "k": 0.60, "ends": ["female", "female"]},
+      "street-90": {"angle": 90, "form": "mitre", "radius_ratio": 0.5, "neck_m": 0.02, "male_extra_m": 0.02, "cost_m": 1.2, "k": 0.80, "ends": ["male", "female"]},
+      "elbow-45": {"angle": 45, "form": "mitre", "radius_ratio": 0.5, "neck_m": 0.02, "cost_m": 0.8, "k": 0.30, "ends": ["female", "female"]}
+    },
+    "transition": {"length_m": 0.10, "cost_m": 0.8, "k": 0.10, "ends": ["female", "female"]},
+    "tee": {"collar_m": 0.02, "edge_m": 0.02, "cost_m": 1.6, "k": 1.00, "ends": ["female", "female", "female"]}
+  }
+}

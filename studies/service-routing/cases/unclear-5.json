@@ -1,0 +1,946 @@
+{
+ "id": "unclear-5",
+ "group": "unclear",
+ "split": "dev",
+ "brief": "Connect every terminal of every service, at reasonable cost. There is an access hatch in the corridor ceiling, 1.0 m along x and 0.8 m along y, centred at x = 11.0, y = 8.60. It is not in the model. Keep the void above it clear, full height.",
+ "catalogue": "catalogue.placeholder.json",
+ "rules": {
+  "clearance_service_m": 0.05,
+  "clearance_obstacle_m": 0.02
+ },
+ "space": {
+  "min": [
+   0,
+   0,
+   0
+  ],
+  "max": [
+   30.0,
+   18.0,
+   1.2
+  ]
+ },
+ "rooms": [
+  {
+   "id": "R-S1",
+   "name": "office",
+   "min": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "max": [
+    7.9,
+    7.2,
+    1.2
+   ]
+  },
+  {
+   "id": "R-S2",
+   "name": "office",
+   "min": [
+    7.9,
+    0.0,
+    0.0
+   ],
+   "max": [
+    15.4,
+    7.2,
+    1.2
+   ]
+  },
+  {
+   "id": "R-S3",
+   "name": "office",
+   "min": [
+    15.4,
+    0.0,
+    0.0
+   ],
+   "max": [
+    22.8,
+    7.2,
+    1.2
+   ]
+  },
+  {
+   "id": "R-S4",
+   "name": "office",
+   "min": [
+    22.8,
+    0.0,
+    0.0
+   ],
+   "max": [
+    30.0,
+    7.2,
+    1.2
+   ]
+  },
+  {
+   "id": "R-N1",
+   "name": "office",
+   "min": [
+    0.0,
+    10.0,
+    0.0
+   ],
+   "max": [
+    6.7,
+    18.0,
+    1.2
+   ]
+  },
+  {
+   "id": "R-N2",
+   "name": "office",
+   "min": [
+    6.7,
+    10.0,
+    0.0
+   ],
+   "max": [
+    14.9,
+    18.0,
+    1.2
+   ]
+  },
+  {
+   "id": "R-N3",
+   "name": "office",
+   "min": [
+    14.9,
+    10.0,
+    0.0
+   ],
+   "max": [
+    22.7,
+    18.0,
+    1.2
+   ]
+  },
+  {
+   "id": "R-N4",
+   "name": "office",
+   "min": [
+    22.7,
+    10.0,
+    0.0
+   ],
+   "max": [
+    30.0,
+    18.0,
+    1.2
+   ]
+  }
+ ],
+ "obstacles": [
+  {
+   "id": "W-south",
+   "kind": "wall",
+   "min": [
+    0.0,
+    7.2,
+    0.0
+   ],
+   "max": [
+    30.0,
+    7.4,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "y",
+   "price": 6,
+   "rating_min": 60
+  },
+  {
+   "id": "W-north",
+   "kind": "wall",
+   "min": [
+    0.0,
+    9.8,
+    0.0
+   ],
+   "max": [
+    30.0,
+    10.0,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "y",
+   "price": 6,
+   "rating_min": 60
+  },
+  {
+   "id": "P-S1",
+   "kind": "wall",
+   "min": [
+    7.85,
+    0.0,
+    0.0
+   ],
+   "max": [
+    7.95,
+    7.2,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "x",
+   "price": 1,
+   "rating_min": 0
+  },
+  {
+   "id": "P-S2",
+   "kind": "wall",
+   "min": [
+    15.35,
+    0.0,
+    0.0
+   ],
+   "max": [
+    15.45,
+    7.2,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "x",
+   "price": 1,
+   "rating_min": 0
+  },
+  {
+   "id": "P-S3",
+   "kind": "wall",
+   "min": [
+    22.75,
+    0.0,
+    0.0
+   ],
+   "max": [
+    22.85,
+    7.2,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "x",
+   "price": 1,
+   "rating_min": 0
+  },
+  {
+   "id": "P-N1",
+   "kind": "wall",
+   "min": [
+    6.65,
+    10.0,
+    0.0
+   ],
+   "max": [
+    6.75,
+    18.0,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "x",
+   "price": 1,
+   "rating_min": 0
+  },
+  {
+   "id": "P-N2",
+   "kind": "wall",
+   "min": [
+    14.85,
+    10.0,
+    0.0
+   ],
+   "max": [
+    14.95,
+    18.0,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "x",
+   "price": 1,
+   "rating_min": 0
+  },
+  {
+   "id": "P-N3",
+   "kind": "wall",
+   "min": [
+    22.65,
+    10.0,
+    0.0
+   ],
+   "max": [
+    22.75,
+    18.0,
+    1.2
+   ],
+   "class": "priced",
+   "thin": "x",
+   "price": 1,
+   "rating_min": 0
+  },
+  {
+   "id": "B1",
+   "kind": "beam",
+   "min": [
+    4.9,
+    0.0,
+    0.85
+   ],
+   "max": [
+    5.1,
+    18.0,
+    1.2
+   ],
+   "class": "blocked",
+   "thin": "x"
+  },
+  {
+   "id": "B2",
+   "kind": "beam",
+   "min": [
+    12.9,
+    0.0,
+    0.85
+   ],
+   "max": [
+    13.1,
+    18.0,
+    1.2
+   ],
+   "class": "blocked",
+   "thin": "x"
+  },
+  {
+   "id": "B3",
+   "kind": "beam",
+   "min": [
+    20.9,
+    0.0,
+    0.85
+   ],
+   "max": [
+    21.1,
+    18.0,
+    1.2
+   ],
+   "class": "blocked",
+   "thin": "x"
+  },
+  {
+   "id": "B4",
+   "kind": "beam",
+   "min": [
+    27.4,
+    0.0,
+    0.85
+   ],
+   "max": [
+    27.6,
+    18.0,
+    1.2
+   ],
+   "class": "blocked",
+   "thin": "x"
+  },
+  {
+   "id": "G1",
+   "kind": "girder",
+   "min": [
+    8.85,
+    0.0,
+    0.5
+   ],
+   "max": [
+    9.15,
+    18.0,
+    1.2
+   ],
+   "class": "approval",
+   "thin": "x",
+   "price": 15,
+   "opening": {
+    "min": [
+     8.85,
+     3.0,
+     0.6
+    ],
+    "max": [
+     9.15,
+     15.0,
+     1.09
+    ]
+   }
+  },
+  {
+   "id": "C1",
+   "kind": "column",
+   "min": [
+    4.75,
+    3.75,
+    0.0
+   ],
+   "max": [
+    5.25,
+    4.25,
+    1.2
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "C2",
+   "kind": "column",
+   "min": [
+    4.75,
+    13.75,
+    0.0
+   ],
+   "max": [
+    5.25,
+    14.25,
+    1.2
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "C3",
+   "kind": "column",
+   "min": [
+    12.75,
+    3.75,
+    0.0
+   ],
+   "max": [
+    13.25,
+    4.25,
+    1.2
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "C4",
+   "kind": "column",
+   "min": [
+    12.75,
+    13.75,
+    0.0
+   ],
+   "max": [
+    13.25,
+    14.25,
+    1.2
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "C5",
+   "kind": "column",
+   "min": [
+    20.75,
+    3.75,
+    0.0
+   ],
+   "max": [
+    21.25,
+    4.25,
+    1.2
+   ],
+   "class": "blocked"
+  },
+  {
+   "id": "C6",
+   "kind": "column",
+   "min": [
+    20.75,
+    13.75,
+    0.0
+   ],
+   "max": [
+    21.25,
+    14.25,
+    1.2
+   ],
+   "class": "blocked"
+  }
+ ],
+ "services": [
+  {
+   "id": "supply",
+   "shape": "rect",
+   "wet": false,
+   "trunk_sizes": [
+    [
+     0.6,
+     0.35
+    ],
+    [
+     0.8,
+     0.3
+    ],
+    [
+     0.5,
+     0.35
+    ]
+   ],
+   "source": {
+    "id": "supply-riser",
+    "at": [
+     0.5,
+     8.1,
+     0.45
+    ],
+    "dir": [
+     1,
+     0,
+     0
+    ],
+    "size": [
+     0.6,
+     0.35
+    ],
+    "width_dir": [
+     0,
+     1,
+     0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "supply-1",
+     "at": [
+      3.9,
+      16.4,
+      0.12
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ],
+     "size": [
+      0.3,
+      0.2
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0.18
+    },
+    {
+     "id": "supply-2",
+     "at": [
+      17.1,
+      4.9,
+      0.38
+     ],
+     "dir": [
+      -1,
+      0,
+      0
+     ],
+     "size": [
+      0.3,
+      0.2
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0.18
+    },
+    {
+     "id": "supply-3",
+     "at": [
+      10.5,
+      1.2,
+      0.28
+     ],
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "size": [
+      0.3,
+      0.2
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0.18
+    },
+    {
+     "id": "supply-4",
+     "at": [
+      3.4,
+      4.4,
+      0.12
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ],
+     "size": [
+      0.3,
+      0.2
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0.18
+    },
+    {
+     "id": "supply-5",
+     "at": [
+      26.2,
+      13.6,
+      0.32
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "size": [
+      0.3,
+      0.2
+     ],
+     "width_dir": [
+      1,
+      0,
+      0
+     ],
+     "flow": 0.18
+    }
+   ]
+  },
+  {
+   "id": "return",
+   "shape": "rect",
+   "wet": false,
+   "trunk_sizes": [
+    [
+     0.5,
+     0.35
+    ],
+    [
+     0.7,
+     0.3
+    ],
+    [
+     0.4,
+     0.35
+    ]
+   ],
+   "source": {
+    "id": "return-riser",
+    "at": [
+     0.5,
+     9.1,
+     0.45
+    ],
+    "dir": [
+     1,
+     0,
+     0
+    ],
+    "size": [
+     0.5,
+     0.35
+    ],
+    "width_dir": [
+     0,
+     1,
+     0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "return-1",
+     "at": [
+      1.5,
+      15.6,
+      0.32
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "size": [
+      0.3,
+      0.25
+     ],
+     "width_dir": [
+      1,
+      0,
+      0
+     ],
+     "flow": 0.25
+    },
+    {
+     "id": "return-2",
+     "at": [
+      3.3,
+      12.0,
+      0.12
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ],
+     "size": [
+      0.3,
+      0.25
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0.25
+    },
+    {
+     "id": "return-3",
+     "at": [
+      26.3,
+      3.1,
+      0.12
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ],
+     "size": [
+      0.3,
+      0.25
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0.25
+    }
+   ]
+  },
+  {
+   "id": "chws",
+   "shape": "round",
+   "wet": true,
+   "trunk_sizes": [
+    [
+     0.08,
+     0.08
+    ]
+   ],
+   "source": {
+    "id": "chws-riser",
+    "at": [
+     0.5,
+     7.65,
+     0.9
+    ],
+    "dir": [
+     1,
+     0,
+     0
+    ],
+    "size": [
+     0.08,
+     0.08
+    ],
+    "width_dir": [
+     0,
+     1,
+     0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "chws-1",
+     "at": [
+      18.1,
+      3.3,
+      0.36
+     ],
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0
+    },
+    {
+     "id": "chws-2",
+     "at": [
+      11.7,
+      14.8,
+      0.12
+     ],
+     "dir": [
+      0,
+      0,
+      1
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0
+    },
+    {
+     "id": "chws-3",
+     "at": [
+      10.9,
+      4.8,
+      0.3
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      1,
+      0,
+      0
+     ],
+     "flow": 0
+    }
+   ]
+  },
+  {
+   "id": "chwr",
+   "shape": "round",
+   "wet": true,
+   "trunk_sizes": [
+    [
+     0.08,
+     0.08
+    ]
+   ],
+   "source": {
+    "id": "chwr-riser",
+    "at": [
+     0.5,
+     9.55,
+     0.9
+    ],
+    "dir": [
+     1,
+     0,
+     0
+    ],
+    "size": [
+     0.08,
+     0.08
+    ],
+    "width_dir": [
+     0,
+     1,
+     0
+    ]
+   },
+   "terminals": [
+    {
+     "id": "chwr-1",
+     "at": [
+      24.4,
+      4.7,
+      0.28
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      1,
+      0,
+      0
+     ],
+     "flow": 0
+    },
+    {
+     "id": "chwr-2",
+     "at": [
+      1.6,
+      2.0,
+      0.4
+     ],
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0
+    },
+    {
+     "id": "chwr-3",
+     "at": [
+      16.9,
+      12.2,
+      0.37
+     ],
+     "dir": [
+      -1,
+      0,
+      0
+     ],
+     "size": [
+      0.05,
+      0.05
+     ],
+     "width_dir": [
+      0,
+      1,
+      0
+     ],
+     "flow": 0
+    }
+   ]
+  }
+ ]
+}

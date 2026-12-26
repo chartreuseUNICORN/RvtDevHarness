@@ -1,0 +1,8 @@
+{
+ "max_elbows": [
+  {
+   "service": "supply",
+   "count": 7
+  }
+ ]
+}
