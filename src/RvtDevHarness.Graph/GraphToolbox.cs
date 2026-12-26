@@ -23,7 +23,7 @@ namespace RvtDevHarness.Graph
         /// <summary>What an agent needs to know before its first call. <see cref="SqlGuide"/> is the part about the sql tool.</summary>
         public const string Guide = @"The Revit model as a graph: nodes (kinds: element, element-type, level, space, system, connector, document, link-instance) joined by directed edges (on-level, in-space, in-system, hosted-on, instance-of, in-model, has-connector, connects-to, links-to). Lengths are metres; other quantities have the unit in the property name (Area_m2, Flow_L_per_s), or end in @internal when they are in Revit's own units (feet-based).
 Tools:
-- overview {}: documents (the scanned model and its links), levels, element counts per category, systems, the most common property names per kind. Start here. A type's properties (manufacturer, rated values) are on its element-type node.
+- overview {}: documents (the scanned model and its links), levels, element counts per category, systems, the most common property names per kind, and this guide. Start here. A type's properties (manufacturer, rated values) are on its element-type node.
 - find {filter..., order_by?, desc?, fields?: [extra columns], limit?, offset?, group_by?: [fields], measures?: [""sum:Area_m2""]}: elements that match, or one row per group with its count and measures (sum, avg, min, max). Set kind to look at spaces, levels, systems or types.
 - get {ids}: everything about each node: properties, box, level, space, systems, type, host, hosted elements, connected elements.
 - trace {start, within?: filter, stop_at?: filter, without?: [ids], max_hops?, match?: filter, group_by?, farthest_first?, fields?, limit?}: every element reachable through connections, with its number of hops. within keeps the walk inside matching elements, match only selects what is listed.
@@ -176,8 +176,8 @@ An id is an element's uid.";
                 return relation != null ? One(Names(row, relation)) : _q.Value(row, field);
             }
 
-            // Per kind, the most common first. A name that is left out still works in every tool.
-            private const int MaxOverviewProperties = 100;
+            // The most entries of each list in an overview. A name that is left out still works in every tool.
+            private const int MaxOverviewEntries = 60;
             private static readonly string[] Standard = { "id", "name", "category", "level", "space" };
 
             private object?[] Cells(GraphRow row, IReadOnlyList<string> fields)
@@ -191,22 +191,40 @@ An id is an element's uid.";
                 args.Done();
                 var counts = _view.Counts();
                 var systems = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.System }, "name").Select(r => r.Name).Distinct().ToList();
-                string[] Properties(string kind) => _view.PropertyNames(kind, _ct).Take(MaxOverviewProperties).ToArray();
-                return new Dictionary<string, object?>
+                var levels = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Level }, "name").Select(r => r.Name).ToList();
+                var categories = _view.Categories(GraphNodeKinds.Element).OrderByDescending(p => p.Value).ToList();
+                var properties = new[] { GraphNodeKinds.Element, GraphNodeKinds.Space, GraphNodeKinds.ElementType, GraphNodeKinds.System }
+                    .Select(kind => (Kind: kind, Names: _view.PropertyNames(kind, _ct))).ToList();
+
+                // The guide has to arrive whole, so the lists give way until the answer fits.
+                for (var most = MaxOverviewEntries; ; most /= 2)
                 {
-                    ["documents"] = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Document }).Select(r => _q.DocumentTitle(r.Document)).ToArray(),
-                    ["levels"] = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Level }, "name").Select(r => r.Name).ToArray(),
-                    ["nodes"] = counts.NodesByKind.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => (object?)p.Value),
-                    ["edges"] = counts.EdgesByKind.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => (object?)p.Value),
-                    ["elements_by_category"] = _view.Categories(GraphNodeKinds.Element).OrderByDescending(p => p.Value)
-                        .ToDictionary(p => p.Key.Length == 0 ? "(none)" : p.Key, p => (object?)p.Value),
-                    ["system_names"] = systems.Take(MaxSharedRows).ToArray(),
-                    ["system_names_total"] = systems.Count,
-                    ["element_properties"] = Properties(GraphNodeKinds.Element),
-                    ["space_properties"] = Properties(GraphNodeKinds.Space),
-                    ["type_properties"] = Properties(GraphNodeKinds.ElementType),
-                    ["system_properties"] = Properties(GraphNodeKinds.System),
-                };
+                    var cut = false;
+                    IEnumerable<T> Some<T>(IReadOnlyList<T> all)
+                    {
+                        cut |= all.Count > most;
+                        return all.Take(most);
+                    }
+
+                    var answer = new Dictionary<string, object?>
+                    {
+                        ["guide"] = Guide + "\n" + SqlGuide,
+                        ["documents"] = _q.Nodes(new GraphFilter { Kind = GraphNodeKinds.Document }).Select(r => _q.DocumentTitle(r.Document)).ToArray(),
+                        ["levels"] = Some(levels).ToArray(),
+                        ["nodes"] = counts.NodesByKind.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => (object?)p.Value),
+                        ["edges"] = counts.EdgesByKind.Where(p => p.Value > 0).ToDictionary(p => p.Key, p => (object?)p.Value),
+                        ["elements_by_category"] = Some(categories).ToDictionary(p => p.Key.Length == 0 ? "(none)" : p.Key, p => (object?)p.Value),
+                        ["system_names"] = Some(systems).ToArray(),
+                    };
+                    foreach (var (kind, names) in properties) answer[kind.Replace("element-type", "type") + "_properties"] = Some(names).ToArray();
+                    if (cut)
+                    {
+                        answer["more"] = "lists stop after " + most.ToString(CultureInfo.InvariantCulture) + " entries. All categories: "
+                            + "find {\"group_by\":[\"category\"]}; all systems: find {\"kind\":\"system\"}; a node's properties: get";
+                    }
+
+                    if (most == 0 || Encoding.UTF8.GetByteCount(JsonCodec.Serialize(answer)) <= MaxResultBytes - 400) return answer;
+                }
             }
 
             public Dictionary<string, object?> Find(Args args)

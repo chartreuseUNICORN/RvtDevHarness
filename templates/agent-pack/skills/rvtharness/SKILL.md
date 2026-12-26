@@ -187,7 +187,7 @@ relating elements; use `query` for what the graph does not hold (views, sheets, 
 ```powershell
 rvtharness graph scan --wait                    # active document + links; read-only, not gated, Revit stays usable
 rvtharness graph guide                          # the tools, the filter syntax and the SQL tables: read it first
-rvtharness graph overview                       # levels, categories, systems, property names
+rvtharness graph overview                       # the same guide, plus levels, categories, systems, property names
 rvtharness graph find --file q.json             # or inline JSON; --file avoids PowerShell quoting
 rvtharness graph status                         # "building", then "idle"
 ```

@@ -427,6 +427,8 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Json(a["levels"]), Is.EqualTo("[\"Level 1\",\"Level 2\"]"));
             Assert.That(((Dictionary<string, object?>)a["elements_by_category"]!)["Pipes"], Is.EqualTo(5));
             Assert.That(Json(a["element_properties"]), Is.EqualTo("[\"Flow\",\"Mark\"]"));
+            Assert.That(a["guide"], Is.EqualTo(GraphToolbox.Guide + "\n" + GraphToolbox.SqlGuide));
+            Assert.That(a.ContainsKey("more"), Is.False);
         }
 
         // ---- refusals ----------------------------------------------------------------------------------
@@ -764,6 +766,32 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Code(() => GraphSql.Query(_store, sql)), Is.EqualTo("bad-query"));
             Assert.That(Dump(), Is.EqualTo(before));
             Assert.That(Directory.GetFiles(_dir).Select(Path.GetFileName).Where(f => !f!.StartsWith("g.db")), Is.Empty);
+        }
+
+        [Test]
+        public void Overview_OfALargeModel_KeepsTheWholeGuide_AndSaysWhatItLeftOut()
+        {
+            var nodes = new List<GraphNode>();
+            foreach (var kind in new[] { GraphNodeKinds.Element, GraphNodeKinds.Space, GraphNodeKinds.ElementType, GraphNodeKinds.System })
+            {
+                for (var i = 0; i < 300; i++)
+                {
+                    var uid = kind + i;
+                    nodes.Add(new GraphNode
+                    {
+                        Key = GraphModel.Key(uid), Kind = kind, Document = GraphModel.Doc, Uid = uid, Name = "A rather long name of a node, " + uid, Category = "Category " + i,
+                        Props = new Dictionary<string, object?> { ["A property with a rather long name, number " + i] = 1L, ["Common"] = 1L },
+                    });
+                }
+            }
+
+            _store.BulkLoad(nodes, new List<GraphEdge>());
+            var text = new GraphToolbox(_store).Call("overview", null);
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(text), Is.LessThan(GraphToolbox.MaxResultBytes));
+            var answer = (Dictionary<string, object?>)JsonCodec.Parse(text)!;
+            Assert.That(answer["guide"], Is.EqualTo(GraphToolbox.Guide + "\n" + GraphToolbox.SqlGuide));
+            Assert.That((string)answer["more"]!, Does.StartWith("lists stop after "));
+            Assert.That(((List<object?>)answer["element_properties"]!)[0], Is.EqualTo("Common"));
         }
 
         [TestCase("select 1 as a;  ")]

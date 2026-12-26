@@ -323,15 +323,25 @@ namespace RvtDevHarness.Tests.Unit
         [Test]
         public void McpArguments()
         {
-            Assert.That(GraphToolArgs.Tool("find", Json("{ \"a\": 1 }"), 5, 20, "2024-5-abcd"),
-                Is.EqualTo(new[] { "graph", "find", "--args", "{ \"a\": 1 }", "--timeout", "20", "--session", "2024-5-abcd", "--pid", "5" }));
-            Assert.That(GraphToolArgs.Tool("find", Json("\"{\\\"a\\\":1}\""), null, null, null), Is.EqualTo(new[] { "graph", "find", "--args", "{\"a\":1}" }),
+            Assert.That(GraphToolArgs.Tool("find", Json("{ \"a\": 1 }"), 20, "2024-5-abcd"),
+                Is.EqualTo(new[] { "graph", "find", "--args", "{ \"a\": 1 }", "--timeout", "20", "--session", "2024-5-abcd" }));
+            Assert.That(GraphToolArgs.Tool("find", Json("\"{\\\"a\\\":1}\""), null, null), Is.EqualTo(new[] { "graph", "find", "--args", "{\"a\":1}" }),
                 "an object sent as a string");
-            Assert.That(GraphToolArgs.Tool("find", Json("\"--pipe\""), null, null, null), Is.EqualTo(new[] { "graph", "find", "--args", "\"--pipe\"" }),
+            Assert.That(GraphToolArgs.Tool("find", Json("\"--pipe\""), null, null), Is.EqualTo(new[] { "graph", "find", "--args", "\"--pipe\"" }),
                 "a string never becomes an option");
-            Assert.That(GraphToolArgs.Tool("overview", null, null, null, null), Is.EqualTo(new[] { "graph", "overview" }));
-            Assert.That(GraphToolArgs.Scan("start", null, null), Is.EqualTo(new[] { "graph", "scan" }));
-            Assert.That(GraphToolArgs.Scan("status", 5, null), Is.EqualTo(new[] { "graph", "status", "--pid", "5" }));
+            Assert.That(GraphToolArgs.Tool("overview", null, null, null), Is.EqualTo(new[] { "graph", "overview" }));
+            Assert.That(GraphToolArgs.Scan("start", null), Is.EqualTo(new[] { "graph", "scan" }));
+            Assert.That(GraphToolArgs.Scan("status", "2024-5-abcd"), Is.EqualTo(new[] { "graph", "status", "--session", "2024-5-abcd" }));
+        }
+
+        [Test]
+        public void McpDescriptions_FitWhatClaudeCodeShows()
+        {
+            foreach (var tool in new RvtDevHarness.Mcp.StaticCatalog().Tools().Where(t => t.Name.StartsWith("revit_graph", StringComparison.Ordinal)))
+            {
+                Assert.That(tool.Description!.Length, Is.LessThan(2000), tool.Name);
+                Assert.That(tool.InputSchema.GetProperty("properties").TryGetProperty("pid", out _), Is.False, tool.Name);
+            }
         }
 
         [Test]
@@ -340,7 +350,7 @@ namespace RvtDevHarness.Tests.Unit
             Publish(new BatchWriter(_root), SessionStart.AddMinutes(1), "a");
             var runner = new CliToolRunner(_ => _env, null, auditLog: null);
 
-            var result = GraphTools.RevitGraph(runner, "find", Json(FindDucts), pid: Pid);
+            var result = GraphTools.RevitGraph(runner, "find", Json(FindDucts));
             Assert.That(result.IsError, Is.False);
             Assert.That(Names(result.StructuredContent!.Value.GetProperty("stdout").GetString()), Is.EqualTo(new[] { "Duct a" }));
 
