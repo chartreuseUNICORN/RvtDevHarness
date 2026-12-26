@@ -123,6 +123,9 @@ class Service:
                 bad(f"turns {ang:.1f} degrees; {p['part']} turns {e['angle']}")
             if abs(m.v(p["from_dir"]) @ w) > m.TOL:
                 bad("width_dir is not square to it")
+            side = np.cross(m.v(p["from_dir"]), m.v(p["to_dir"]))
+            if self.shape == "rect" and 0.02 < abs(side @ w) / max(float(np.linalg.norm(side)), 1e-9) < 0.98:
+                bad("bends at a slant to its section; width_dir must lie in the plane of the bend or square to it")
         elif p["type"] == "tap":
             c, h = cat["tap"], self.parts[p["host"]]
             a, b, at, d = m.v(h["start"]), m.v(h["end"]), m.v(p["at"]), m.v(p["dir"])

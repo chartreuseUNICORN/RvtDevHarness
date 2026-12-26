@@ -51,3 +51,31 @@ Against the exact solver on small cases (`best_possible.py`), engine cost above 
 | Fresh | 21 (3 more had no route) | 9.3% | 22.5% | 18 |
 
 `routes/` holds the best clean route for each case, so every case is known to be solvable.
+
+## Trial (stage 3)
+
+Six development cases, one run per setup, on 2026-12-26. `trial.py` sets up the run folders, runs setup D and scores; rows are in
+`results/trial.json` and the judged routes in `results/trial_routes/`.
+
+| Setup | Clean | Cost above the cheapest clean route found, mean | Tokens per run, mean | Minutes per run, mean |
+|---|---|---|---|---|
+| A: agent alone | 6/6 | 6.9% | 96,000 | 5.5 |
+| B: agent + checkers | 6/6 | 1.4% | 109,000 | 8.2 |
+| C: agent + engine | 6/6 | 5.1% | 97,000 | 26.3 |
+| D: engine alone, brief not read | 5/6 | 24.3% | none | not comparable, run in parallel |
+
+Tokens are the totals the agent tool reports per run. Whether they include re-read (cached) context is not stated.
+
+What the trial showed about the test itself:
+
+- **Too easy.** Every agent run was clean, so the main measure cannot tell A, B and C apart. No conclusion about them is drawn from six runs.
+- **Rules left open.** Nothing limited duct size or air speed. Runs used up to 10 m/s and, in three routes, sizes on no list. Costs are therefore
+  not like for like. `FORMAT.md` also leaves fitting lengths to be worked out from the catalogue, which only setup A has to guess.
+- **Judge fault, fixed during the trial.** It failed round-pipe elbows whose `width_dir` was not square to the bend. A round pipe has no width.
+  One route (open-1, setup B) changed from failed to clean; all routes were rescored with the fixed judge.
+- **Checker gap, fixed after the trial.** It did not name a rectangular elbow bent at a slant. No trial route had one.
+- **Isolation.** The run folders were separate, but the study folder was readable. Access times were watched for every case but tight-1.
+  `checkers.py`, `engine.py` and `trial.py` were opened while open-3 and unclear-1 ran, and `checkers.py`, `engine.py` and `model.py` while unclear-5
+  ran, by a process that could not be identified. Keys, saved routes and witnesses were not opened, and the judge was not opened before the last
+  run ended. The code written by setup A shares no more with these files in those batches than in the batch where nothing was opened.
+  A full run needs the study folder out of reach.

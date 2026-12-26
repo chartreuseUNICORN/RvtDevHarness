@@ -184,3 +184,17 @@ def test_street_elbow_joins_an_elbow_directly():
     for second, gap, ok in (("elbow-90", 0.14, False), ("street-90", 0.16, True)):
         c["services"][0]["source"]["at"] = [1, 9 - gap, 0.6]
         assert score(c, {}, route(second, gap))["clean"] is ok
+
+
+def test_round_pipe_may_turn_at_any_angle_to_its_width_dir():
+    # A round pipe has no width: the same elbow is right whichever way width_dir points, as long as the ends meet.
+    r = good()
+    q = r["services"][1]["parts"][1]
+    q["width_dir"] = [0, 0.7071068, 0.7071068]
+    assert score(CASE, {}, r)["clean"]
+
+
+def test_rectangular_elbow_must_be_square_to_its_bend():
+    r = good()
+    r["services"][0]["parts"][1]["width_dir"] = [0, 0.7071068, 0.7071068]
+    assert not score(CASE, {}, r)["clean"]

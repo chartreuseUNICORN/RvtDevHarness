@@ -67,6 +67,16 @@ def face(size, wide, direction):
     return size[0] if c > 0.5 else size[1]
 
 
+def round_part(part):
+    """A round section has no width, so whatever width_dir a route gives, measure and box it square to the part's own bend."""
+    u, o = (arr(part.get(k, (0, 0, 0))) for k in ("from_dir", "to_dir" if part["type"] == "elbow" else "dir"))
+    side = np.cross(u, o)
+    if part["type"] not in ("elbow", "tee") or np.linalg.norm(side) < 1e-6:
+        return part
+    side = (side / np.linalg.norm(side)).tolist()
+    return {**part, "width_dir": side, "branch_width_dir": side}
+
+
 def build(part, cat, hosts):
     """Ports [(point, outward, size, wide, gender)] and solids of one part, or ValueError with the reason."""
     kind, (w, h), wide = part["type"], part["size"], unit(part["width_dir"])
@@ -197,7 +207,7 @@ def score(case, key, route):
         nodes, solids, info = [], {}, {}
         for p in parts:
             try:
-                ports, sol, length = build(p, cat, hosts)
+                ports, sol, length = build(round_part(p) if is_round else p, cat, hosts)
             except (ValueError, KeyError, ZeroDivisionError, TypeError) as err:
                 fault("part", sid, f"{p.get('id')}: {err}")
                 continue

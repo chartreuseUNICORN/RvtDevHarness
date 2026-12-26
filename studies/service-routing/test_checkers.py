@@ -57,3 +57,10 @@ def test_agree_when_parts_are_nudged():
             assert not (a and not b), "the checkers passed a route the scorer rejects"
             differ += a != b
     assert differ <= 6
+
+
+def test_slanted_rectangular_elbow_is_named():
+    r = good()
+    assert not check(CASE, r)["problems"]
+    r["services"][0]["parts"][1]["width_dir"] = [0, 0.7071068, 0.7071068]
+    assert any("slant" in p["text"] for p in check(CASE, r)["problems"])

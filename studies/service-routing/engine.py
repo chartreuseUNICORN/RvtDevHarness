@@ -748,13 +748,15 @@ def main():
     ap.add_argument("case")
     ap.add_argument("--options")
     ap.add_argument("--out", default="route.json")
+    ap.add_argument("--jobs", type=int, help="attempts to run at once (default one per core)")
     a = ap.parse_args()
-    best, _ = solve(m.load_json(a.case), m.load_json(a.options) if a.options else None)
+    best, _ = solve(m.load_json(a.case), m.load_json(a.options) if a.options else None, a.jobs)
     stem = Path(a.out)
     for k, r in enumerate(best):
         path = stem if k == 0 else stem.with_name(f"{stem.stem}-{k + 1}{stem.suffix}")
         path.write_text(json.dumps(r["route"]) + "\n")
-        print(json.dumps({"file": str(path), **{x: r[x] for x in ("ok", "cost", "worst_pa", "crossings", "missing", "problems")}}))
+        print(json.dumps({"file": str(path), **{x: r[x] for x in ("ok", "cost", "worst_pa", "crossings", "missing")},
+                          "problems": r["problems"][:15], "problem_count": len(r["problems"])}))
 
 
 if __name__ == "__main__":
