@@ -413,12 +413,12 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void ContractVersion_StaysThree()
+        public void ContractVersion_IsFour()
         {
             // The WP-1.15 spec names HarnessContract.cs, but the constant lives in Protocol\Messages.cs.
             var text = File.ReadAllText(Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Protocol", "Messages.cs"));
 
-            Assert.That(RepoSource.Count(text, @"ContractVersion\s*=\s*3\b"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(text, @"ContractVersion\s*=\s*4\b"), Is.EqualTo(1));
         }
 
         // ---------------------------------------------------------------- status sanitising

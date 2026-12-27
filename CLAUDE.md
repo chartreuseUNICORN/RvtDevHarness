@@ -18,7 +18,8 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   change-preview feature's kernel-owned pieces also stay here, for the same reasons: `PreviewSandbox`
   (the always-rolled-back type-based decision belongs next to `CommandInvoker`), `PendingChangeStore`
   (outlives one request, replayed by a ribbon command), `PreviewOverlayServer`/`PreviewOverlayStore`
-  (a DirectContext3D server registered once at startup), `PreviewStaleness` (session-long
+  (a DirectContext3D server registered once at startup), its twin for data overlays
+  `DataOverlayServer`/`DataOverlayStore` (visualization tools, `docs\visualization-design.md`), `PreviewStaleness` (session-long
   `DocumentChanged`/`DocumentClosing` subscription), and the four preview ribbon commands
   (`AcceptChangeCommand`, `RejectChangeCommand`, `PrevOptionCommand`, `NextOptionCommand`) alongside the
   existing gate/guard ones — these four are now a fallback only, hidden by default; shown only while a change is pending and the
@@ -71,7 +72,9 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   `rvtharness reload-core`, no Revit restart. This is where new request handling and features land. It is
   long-lived and runs on transport threads, so it is **inside the trust boundary**: it is not subject to
   the type-based gate decision (that invariant now covers hot-loaded impls only) — but any impl it invokes
-  still goes through the gated `CommandInvoker` path exactly as before.
+  still goes through the gated `CommandInvoker` path exactly as before. `Viz\` holds the visualization ops
+  (`core.viz.*`): each one that edits the view checks the gate itself, and anything beyond hide/isolate must use the
+  frame `RvtDevHarness - {model}`, color `#71EDA9`. Design and live checks: `docs\visualization-design.md`.
 - `src\RvtDevHarness.Protocol` — netstandard2.0, zero dependencies, hand-rolled `JsonCodec`. Shared by
   shim, core and CLI, and now also carries `IHarnessKernel`/`IHarnessCore`/`HotLoadOutcome` (design §19.3).
   Additive changes only (new ops/fields with defaults); never renumber `ExitCodes`.

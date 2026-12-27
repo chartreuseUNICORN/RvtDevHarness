@@ -107,6 +107,23 @@
     <Compile Include="..\..\src\RvtDevHarness.Core\Docs\FileIdentity.cs">
       <Link>Linked\Docs\FileIdentity.cs</Link>
     </Compile>
+    <!-- The visualization ops, linked the same way; RevitVizSession.cs and VizSessionFactory.cs name Revit types and
+         are not, and VizFakes.cs brings the stand-in factory. -->
+    <Compile Include="..\..\src\RvtDevHarness.Core\Viz\VizRequest.cs">
+      <Link>Linked\Viz\VizRequest.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Viz\VizPalette.cs">
+      <Link>Linked\Viz\VizPalette.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Viz\OverlayBuilder.cs">
+      <Link>Linked\Viz\OverlayBuilder.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Viz\IVizSession.cs">
+      <Link>Linked\Viz\IVizSession.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Core\Viz\VizOps.cs">
+      <Link>Linked\Viz\VizOps.cs</Link>
+    </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Core\PreviewMeshBuilder.cs">
       <Link>Linked\PreviewMeshBuilder.cs</Link>
     </Compile>
@@ -225,6 +242,9 @@
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\PySandboxDecision.cs">
       <Link>Linked\PySandboxDecision.cs</Link>
+    </Compile>
+    <Compile Include="..\..\src\RvtDevHarness.Shim\DataOverlayStore.cs">
+      <Link>Linked\DataOverlayStore.cs</Link>
     </Compile>
     <Compile Include="..\..\src\RvtDevHarness.Shim\PreviewOverlayStore.cs">
       <Link>Linked\PreviewOverlayStore.cs</Link>

@@ -13,8 +13,9 @@ namespace RvtDevHarness.Protocol
         /// <para>1 = the original kernel/core split (design §19.3).</para>
         /// <para>2 = change preview (InvokePreview/ClearPendingChange on IHarnessKernel, 2026-09-14).</para>
         /// <para>3 = Protocol v3: core.* ops, runId/token envelope, IHarnessAppEventSink, InvokePython (agent-loop hardening, 2026-11).</para>
+        /// <para>4 = data overlays (SetOverlayLayer/ClearOverlayLayers/DescribeOverlayLayers on IHarnessKernel, 2026-12).</para>
         /// </summary>
-        public const int ContractVersion = 3;
+        public const int ContractVersion = 4;
     }
 
     /// <summary>Request operation names.</summary>

@@ -294,6 +294,7 @@ namespace RvtDevHarness.Tests.Unit
                 {
                     "harness_status", "harness_reload_core", "harness_result", "revit_doc_close", "revit_doc_list", "revit_doc_open", "revit_doc_recent",
                     "revit_doc_switch", "revit_eval", "revit_preview", "revit_preview_clear", "revit_query", "revit_run",
+                    "revit_show", "revit_overlay", "revit_analysis",
                 }));
             foreach (var tool in catalog.Tools().Where(t => catalog.TargetsSession(t.Name)))
             {

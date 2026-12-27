@@ -124,6 +124,7 @@ namespace RvtDevHarness.Tests.Unit
                 "harness_sessions",
                 "harness_status",
                 "harness_test",
+                "revit_analysis",
                 "revit_api",
                 "revit_doc_close",
                 "revit_doc_list",
@@ -131,10 +132,12 @@ namespace RvtDevHarness.Tests.Unit
                 "revit_doc_recent",
                 "revit_doc_switch",
                 "revit_eval",
+                "revit_overlay",
                 "revit_preview",
                 "revit_preview_clear",
                 "revit_query",
                 "revit_run",
+                "revit_show",
             }));
         }
 

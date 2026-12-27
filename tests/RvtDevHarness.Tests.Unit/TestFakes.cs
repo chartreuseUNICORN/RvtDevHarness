@@ -358,6 +358,12 @@ namespace RvtDevHarness.Tests.Unit
             return InvokePythonResult;
         }
 
+        public string? SetOverlayLayer(object uiApp, OverlayLayer layer) => throw new NotSupportedException("no overlays in this fake");
+
+        public int ClearOverlayLayers(object uiApp, long viewId, string? name) => throw new NotSupportedException("no overlays in this fake");
+
+        public IList<OverlayLayerInfo> DescribeOverlayLayers(object uiApp) => throw new NotSupportedException("no overlays in this fake");
+
         public PythonHostIdentity? PythonHost { get; set; }
 
         /// <summary>A registration that counts its Dispose calls.</summary>

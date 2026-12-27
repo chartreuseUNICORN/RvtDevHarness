@@ -15,6 +15,9 @@ namespace RvtDevHarness.Cli
         public string? Title { get; set; }
         public long TimeoutMs { get; set; }
 
+        /// <summary>The arguments of a <c>core.viz.*</c> op, as <see cref="JsonCodec"/> parsed them.</summary>
+        public Dictionary<string, object?>? Spec { get; set; }
+
         protected override Dictionary<string, object?> ToJsonObject()
         {
             var obj = base.ToJsonObject();
@@ -33,6 +36,10 @@ namespace RvtDevHarness.Cli
             if (Title != null)
             {
                 obj["title"] = Title;
+            }
+            if (Spec != null)
+            {
+                obj["spec"] = Spec;
             }
             return obj;
         }

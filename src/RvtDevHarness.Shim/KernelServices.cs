@@ -454,6 +454,83 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>
+        /// Draws a data overlay layer over the active document. MUST run on the UI thread. It reaches only
+        /// <see cref="DataOverlayState"/>: not the pending change, its overlay, the gate or the guard. Never throws.
+        /// </summary>
+        public string? SetOverlayLayer(object uiApp, OverlayLayer layer)
+        {
+            try
+            {
+                if (!DataOverlayRegistration.Active)
+                {
+                    return "Revit did not accept the overlay server at startup, so overlays are unavailable";
+                }
+
+                var app = uiApp as UIApplication;
+                var document = app?.ActiveUIDocument?.Document;
+                if (document == null)
+                {
+                    return "no document is open";
+                }
+
+                var problem = DataOverlayState.Store.Set(DataOverlayServer.KeyOf(document), layer, DateTime.UtcNow);
+                if (problem == null)
+                {
+                    RedrawOpenViews(app);
+                }
+                return problem;
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.SetOverlayLayer failed.", ex);
+                return ex.Message;
+            }
+        }
+
+        /// <summary>Removes data overlay layers of the active document. MUST run on the UI thread. Never throws.</summary>
+        public int ClearOverlayLayers(object uiApp, long viewId, string? name)
+        {
+            try
+            {
+                var app = uiApp as UIApplication;
+                var document = app?.ActiveUIDocument?.Document;
+                if (document == null)
+                {
+                    return 0;
+                }
+
+                var removed = DataOverlayState.Store.Clear(DataOverlayServer.KeyOf(document), viewId, name);
+                if (removed > 0)
+                {
+                    RedrawOpenViews(app);
+                }
+                return removed;
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.ClearOverlayLayers failed.", ex);
+                return 0;
+            }
+        }
+
+        /// <summary>The active document's data overlay layers. MUST run on the UI thread. Never throws.</summary>
+        public IList<OverlayLayerInfo> DescribeOverlayLayers(object uiApp)
+        {
+            try
+            {
+                var document = (uiApp as UIApplication)?.ActiveUIDocument?.Document;
+                return document == null
+                    ? new List<OverlayLayerInfo>()
+                    : DataOverlayState.Store.Describe(DataOverlayServer.KeyOf(document));
+            }
+            catch (Exception ex)
+            {
+                SafeError("KernelServices.DescribeOverlayLayers failed.", ex);
+                return new List<OverlayLayerInfo>();
+            }
+        }
+
         /// <summary>Reads the capturer's result without letting a throwing core property break the preview.</summary>
         private static PreviewCaptureResult? SafeCaptureResult(IPreviewCapturer? capturer)
         {

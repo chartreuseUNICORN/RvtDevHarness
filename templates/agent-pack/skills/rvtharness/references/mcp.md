@@ -32,6 +32,9 @@ Read when wiring an MCP client, when a tool result looks truncated, or when a to
 | `revit_preview` | `preview`, several labelled options | not destructive (always rolled back) |
 | `revit_preview_clear` | `preview --clear` | idempotent |
 | `revit_run` | `run` / `reload-run` | destructive |
+| `revit_show` | `viz isolate`, `hide`, `color`, `select`, `zoom`, `reset` | |
+| `revit_overlay` | `viz overlay`, `overlay-list`, `overlay-clear` | |
+| `revit_analysis` | `viz analysis`, `analysis-clear` | |
 | `harness_build` | `build` | |
 | `harness_reload_core` | `reload-core` (harness developers; a consumer repo only sees which core is running) | |
 | `harness_test` | `test` | |
