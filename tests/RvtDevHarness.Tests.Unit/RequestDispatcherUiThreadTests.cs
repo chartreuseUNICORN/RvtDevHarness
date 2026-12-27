@@ -212,7 +212,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(RepoSource.Count(source, Regex.Escape("returns the host's RESPONSE JSON")), Is.EqualTo(0));
             // ContractVersion is declared in Messages.cs (ProtocolConstants), not HarnessContract.cs: pin it there.
             var messages = File.ReadAllText(Path.Combine(RepoSource.RepoRoot, "src", "RvtDevHarness.Protocol", "Messages.cs"));
-            Assert.That(RepoSource.Count(messages, @"ContractVersion\s*=\s*3"), Is.EqualTo(1));
+            Assert.That(RepoSource.Count(messages, @"ContractVersion\s*=\s*4"), Is.EqualTo(1));
             Assert.That(
                 RepoSource.Count(source, @"string InvokePython\(string op, string requestJson, string\? runId, long timeoutMs\);"),
                 Is.EqualTo(1));

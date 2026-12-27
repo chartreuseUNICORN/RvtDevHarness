@@ -239,13 +239,15 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void CoreOpNames_AreExactlyStatusAndTheDocOps_AndSatisfyTheNameRule()
+        public void CoreOpNames_AreExactlyStatusTheDocOpsAndTheVizOps_AndSatisfyTheNameRule()
         {
             var router = new CoreRouter(new FakeHarnessKernel(), new CoreStatus());
 
             Assert.That(router.CoreOpNames, Is.EquivalentTo(new[]
             {
                 "status", "doc.list", "doc.recent", "doc.open", "doc.switch", "doc.close",
+                "viz.isolate", "viz.hide", "viz.color", "viz.select", "viz.zoom", "viz.reset",
+                "viz.overlay", "viz.overlay-list", "viz.overlay-clear", "viz.analysis", "viz.analysis-clear",
             }));
 
             foreach (var name in router.CoreOpNames)

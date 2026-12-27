@@ -678,12 +678,12 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void PipeRequest_Defaults_VIsTwo_ContractIsThree()
+        public void PipeRequest_Defaults_VIsTwo_ContractIsFour()
         {
             Assert.That(new PipeRequest().V, Is.EqualTo(2));
             Assert.That(ProtocolConstants.Version, Is.EqualTo(2));
-            Assert.That(ProtocolConstants.ContractVersion, Is.EqualTo(3));
-            Assert.That(new HarnessCore().ContractVersion, Is.EqualTo(3));
+            Assert.That(ProtocolConstants.ContractVersion, Is.EqualTo(4));
+            Assert.That(new HarnessCore().ContractVersion, Is.EqualTo(4));
         }
 
         [Test]

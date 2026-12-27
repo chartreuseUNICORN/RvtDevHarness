@@ -134,6 +134,12 @@ namespace RvtDevHarness.Shim
                 // Any document closing invalidates a pending proposal: even if it is not the one that was
                 // previewed, the active document is about to change underneath the overlay.
                 MarkStale("document closing");
+
+                // Revit gives a reopened file a new key, so these layers could never be drawn or cleared again.
+                if (e?.Document != null)
+                {
+                    DataOverlayState.Store.Clear(DataOverlayServer.KeyOf(e.Document), 0, null);
+                }
             }
             catch (Exception ex)
             {

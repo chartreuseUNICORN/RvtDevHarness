@@ -223,6 +223,15 @@ namespace RvtDevHarness.Tests.Unit
         public string InvokePython(string op, string requestJson, string? runId, long timeoutMs) =>
             throw new NotSupportedException("doc ops never call Python");
 
+        /// <summary>A real store, with one document.</summary>
+        internal RvtDevHarness.Shim.DataOverlayStore Overlays { get; } = new RvtDevHarness.Shim.DataOverlayStore();
+
+        public string? SetOverlayLayer(object uiApp, OverlayLayer layer) => Overlays.Set(1, layer, DateTime.UtcNow);
+
+        public int ClearOverlayLayers(object uiApp, long viewId, string? name) => Overlays.Clear(1, viewId, name);
+
+        public IList<OverlayLayerInfo> DescribeOverlayLayers(object uiApp) => Overlays.Describe(1);
+
         public PythonHostIdentity? PythonHost => null;
     }
 }

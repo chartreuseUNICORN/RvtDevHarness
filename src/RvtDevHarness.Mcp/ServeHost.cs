@@ -38,6 +38,7 @@ namespace RvtDevHarness.Mcp
         public const string ServerInstructions =
             "This server drives a live, human-owned Autodesk Revit session: read the model with revit_query, change it with " +
             "revit_eval or revit_run, look up the Revit API with revit_api, and build and hot-reload add-in code. " +
+            "To show something in the view, use revit_show, revit_overlay or revit_analysis instead of writing code. " +
             "Several Revit sessions can be open: call harness_sessions first, pick the one the user means by its window title or " +
             "year, and pass its id as 'session' on every call. " +
             "Model changes are behind a gate only the user can open, by clicking 'Gate CLOSED' on the RvtDevHarness ribbon; " +
@@ -185,6 +186,7 @@ namespace RvtDevHarness.Mcp
                 .WithHttpTransport(t => t.Stateless = true)
                 .WithTools<HarnessTools>()
                 .WithTools<DocumentTools>()
+                .WithTools<VisualizationTools>()
                 .WithTools<RevitApiTool>()
                 .WithTools<ResultTool>()
                 .WithRequestFilters(f => f.AddCallToolFilter(RefuseUnknownArguments(runner.PinnedPid)))

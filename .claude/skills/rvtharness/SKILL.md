@@ -364,6 +364,44 @@ a policy answer: do not retry unchanged, and do not work around it with `eval`.
 | `close-cancelled` | a `DocumentClosing` handler cancelled the close |
 | `revit-refused` | Revit threw an API exception; the message carries it |
 
+## Visualization — isolate, color, overlay, analysis
+
+For anything the human should SEE in the model, use these instead of writing `eval` code. They act on the active view.
+
+```powershell
+rvtharness viz isolate --spec '{"categories":["Walls"]}'          # also hide; GATED
+rvtharness viz select  --spec '{"ids":[123]}'                     # also zoom; not gated
+rvtharness viz color   --spec '{"categories":["Walls"],"parameter":"Length","model":"Claude Opus"}'   # GATED
+rvtharness viz overlay --file shapes.json                         # GATED; overlay-list, overlay-clear are not
+rvtharness viz analysis --spec '{"categories":["Floors"],"parameter":"Area","model":"Claude Opus"}' # GATED; also analysis-clear
+rvtharness viz reset                                              # removes all of it from the view; GATED
+```
+
+- **Choose:** one color or a value per element: `color`. Things that are not elements, or room volumes: `overlay`
+  (points, lines, boxes, triangles). A legend in the view, values as text, vectors, or values that vary across a face:
+  `analysis`.
+- **`model` is your own model name.** Everything beyond isolate and hide happens in a frame on the view titled
+  `RvtDevHarness - {model}`, border `#71EDA9`. If you ever do write code for a temporary view effect, use the same
+  frame: `TemporaryViewModes.CustomTitle` and `CustomColor`.
+- `color` and `overlay` return the legend; tell the human what the colors mean.
+- The gated actions make a pending preview go `stale`. Show first, then preview.
+- Rooms: use `overlay` or `analysis`; a plan does not show room colors unless room fill is on.
+- `analysis` results stay if the human closes the frame; `reset` or `analysis-clear` removes them.
+- `analysis` adds one display style element to the model until it is cleared. Nothing else here adds elements.
+- Fields and limits: `docs\visualization-design.md` in the harness repo.
+
+A refusal exits 1 with its code:
+
+| Code | Meaning / what to do |
+|---|---|
+| `bad-arguments` | the message names the argument to correct |
+| `nothing-matched` | no such element, value or surface; `isolate` looks in the whole model, the rest in what the view shows |
+| `view-unsupported` | the active view cannot show this; ask the human to switch views |
+| `frame-in-use` | the human or another add-in has Temporary View Properties on; ask them to turn it off |
+| `analysis-in-use` | another tool's analysis results are in the view; ask the human |
+| `overlay-refused` | too many layers or triangles; clear one, or draw less |
+| `no-document`, `revit-refused` | nothing is open; or Revit did not keep the change, and the message says why |
+
 ## Gates — what the shim refuses, and who can change it
 
 | Rail | Default | Who changes it | What you see |
@@ -619,6 +657,9 @@ design doc §20.
   | `harness_test` | `test` |
   | `harness_logs` | `logs` |
   | `harness_config` | `config` |
+  | `revit_show` | `viz isolate`, `hide`, `color`, `reset` (gated), `select`, `zoom` (not gated) |
+  | `revit_overlay` | `viz overlay` (`show`, gated), `overlay-list`, `overlay-clear` |
+  | `revit_analysis` | `viz analysis` (`show`), `analysis-clear` (both gated) |
   | `revit_doc_list` | `doc list` (read-only, not gated) |
   | `revit_doc_recent` | `doc recent` (read-only, not gated) |
   | `revit_doc_open` | `doc open`, by absolute path or 1-based recent-list index (gated; a non-rooted path is exit 7) |

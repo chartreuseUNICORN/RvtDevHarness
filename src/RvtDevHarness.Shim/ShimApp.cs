@@ -392,6 +392,11 @@ namespace RvtDevHarness.Shim
                     ShimLog.Error("Failed to register the preview overlay server; previews will run with no overlay drawn.", ex);
                 }
 
+                if (DataOverlayRegistration.TryRegister())
+                {
+                    ShimLog.Info("Data overlay server registered with the DirectContext3D service.");
+                }
+
                 try
                 {
                     PreviewStaleness.Attach(application);
@@ -519,6 +524,8 @@ namespace RvtDevHarness.Shim
             {
                 ShimLog.Error("Failed to unregister the preview overlay server.", ex);
             }
+
+            DataOverlayRegistration.TryUnregister();
 
             try
             {

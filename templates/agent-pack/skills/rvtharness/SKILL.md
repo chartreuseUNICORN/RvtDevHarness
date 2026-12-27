@@ -177,6 +177,44 @@ A refusal exits 1 with `Refused (<code>): <message>`. Do not retry it unchanged 
 | `close-cancelled` | a `DocumentClosing` handler cancelled |
 | `revit-refused` | Revit threw; read the message |
 
+## Visualization: isolate, color, overlay, analysis
+
+For anything the human should SEE in the model, use these instead of writing `eval` code. They act on the active view.
+
+```powershell
+rvtharness viz isolate --spec '{"categories":["Walls"]}'          # also hide; GATED
+rvtharness viz select  --spec '{"ids":[123]}'                     # also zoom; not gated
+rvtharness viz color   --spec '{"categories":["Walls"],"parameter":"Length","model":"Claude Opus"}'   # GATED
+rvtharness viz overlay --file shapes.json                         # GATED; overlay-list, overlay-clear are not
+rvtharness viz analysis --spec '{"categories":["Floors"],"parameter":"Area","model":"Claude Opus"}' # GATED; also analysis-clear
+rvtharness viz reset                                              # removes all of it from the view; GATED
+```
+
+- **Choose:** one color or a value per element: `color`. Things that are not elements, or room volumes: `overlay`
+  (points, lines, boxes, triangles). A legend in the view, values as text, vectors, or values that vary across a face:
+  `analysis`.
+- **`model` is your own model name.** Everything beyond isolate and hide happens in a frame on the view titled
+  `RvtDevHarness - {model}`, border `#71EDA9`. If you ever do write code for a temporary view effect, use the same
+  frame: `TemporaryViewModes.CustomTitle` and `CustomColor`.
+- `color` and `overlay` return the legend; tell the human what the colors mean.
+- The gated actions make a pending preview go `stale`. Show first, then preview.
+- Rooms: use `overlay` or `analysis`; a plan does not show room colors unless room fill is on.
+- `analysis` results stay if the human closes the frame; `reset` or `analysis-clear` removes them.
+- `analysis` adds one display style element to the model until it is cleared. Nothing else here adds elements.
+- The MCP tools `revit_show`, `revit_overlay` and `revit_analysis` list every field; a wrong one is refused by name.
+
+A refusal exits 1 with its code:
+
+| Code | Meaning / do |
+|---|---|
+| `bad-arguments` | the message names the argument to correct |
+| `nothing-matched` | no such element, value or surface; `isolate` looks in the whole model, the rest in what the view shows |
+| `view-unsupported` | the active view cannot show this; ask the human to switch views |
+| `frame-in-use` | the human or another add-in has Temporary View Properties on; ask them to turn it off |
+| `analysis-in-use` | another tool's analysis results are in the view; ask the human |
+| `overlay-refused` | too many layers or triangles; clear one, or draw less |
+| `no-document`, `revit-refused` | nothing is open; or Revit did not keep the change, and the message says why |
+
 ## Gates
 
 | Rail | Default | Changed by | Effect |
@@ -299,7 +337,7 @@ The same verbs are MCP tools, plus `revit_api` (search the Revit API of any year
 check that code compiles; works with Revit closed: use it instead of guessing) and `harness_result` (the rest of a
 truncated result). The others: `harness_sessions`, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
 `revit_preview_clear`, `revit_run`, `harness_build`, `harness_reload_core`, `harness_test`,
-`harness_logs`, `harness_config`, and for documents `revit_doc_list`, `revit_doc_recent` (read-only, not
+`harness_logs`, `harness_config`, for visuals `revit_show`, `revit_overlay`, `revit_analysis`, and for documents `revit_doc_list`, `revit_doc_recent` (read-only, not
 gated), `revit_doc_open` (path, or 1-based recent-list index), `revit_doc_switch`, `revit_doc_close`
 (path or title; these three need the gate; `path` must be absolute, a relative one is exit 7). `structuredContent.exitCode` carries the CLI exit code: apply the
 same table. With more than one Revit open, call `harness_sessions` first and pass the id you want as

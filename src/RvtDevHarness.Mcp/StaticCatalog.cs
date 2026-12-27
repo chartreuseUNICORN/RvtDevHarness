@@ -89,6 +89,7 @@ namespace RvtDevHarness.Mcp
                 .AddMcpServer()
                 .WithTools<HarnessTools>()
                 .WithTools<DocumentTools>()
+                .WithTools<VisualizationTools>()
                 .WithTools<RevitApiTool>()
                 .WithTools<ResultTool>()
                 .WithResources<HarnessResources>();

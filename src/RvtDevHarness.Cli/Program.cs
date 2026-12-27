@@ -87,6 +87,7 @@ namespace RvtDevHarness.Cli
                     new ReloadRunCommand(),
                     new ReloadCoreCommand(),
                     new DocCommand(),
+                    new VizCommand(),
                     new QueryCommand(),
                     new EvalCommand(),
                     new PreviewCommand(),
@@ -145,6 +146,9 @@ namespace RvtDevHarness.Cli
             env.Out.WriteLine("    list    open documents (* = active)      recent  Revit's recent-files list");
             env.Out.WriteLine("    open    --path P | --index N (recent #)  switch  --path P | --title T");
             env.Out.WriteLine("    close   --path P | --title T (never saves; refuses a modified or active document)");
+            env.Out.WriteLine();
+            env.Out.WriteLine("Visualization in the active view (most actions need the human-opened gate):");
+            env.Out.WriteLine("  rvtharness " + VizCommand.UsageLine);
             env.Out.WriteLine();
             env.Out.WriteLine("Exit codes:");
             env.Out.WriteLine("  0  ok");

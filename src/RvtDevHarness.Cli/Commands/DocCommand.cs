@@ -175,7 +175,10 @@ namespace RvtDevHarness.Cli.Commands
             return true;
         }
 
-        private static int Report(string op, PipeClientResult pipeResult, CliEnvironment env, bool jsonOutput)
+        /// <summary>Reports the answer to any <c>core.*</c> op. <paramref name="writeHuman"/> prints a success without <c>--json</c>.</summary>
+        internal static int Report(
+            string op, PipeClientResult pipeResult, CliEnvironment env, bool jsonOutput,
+            Action<string, Dictionary<string, object?>, TextWriter>? writeHuman = null)
         {
             if (pipeResult.Core != null)
             {
@@ -193,7 +196,7 @@ namespace RvtDevHarness.Cli.Commands
                 var bag = data as Dictionary<string, object?>;
                 if (core.Ok)
                 {
-                    return Emit(op, ExitCodes.Ok, data, null, null, env, jsonOutput);
+                    return Emit(op, ExitCodes.Ok, data, null, null, env, jsonOutput, writeHuman: writeHuman);
                 }
 
                 if (bag != null && bag.ContainsKey("refused"))
@@ -227,9 +230,10 @@ namespace RvtDevHarness.Cli.Commands
         /// Prints one outcome. Errors always go to stderr (also with <c>--json</c>, where stdout carries only the
         /// JSON object); success text goes to stdout.
         /// </summary>
-        private static int Emit(
+        internal static int Emit(
             string op, int exitCode, object? data, string? errorCode, string? errorMessage,
-            CliEnvironment env, bool jsonOutput, bool refused = false, string? stack = null)
+            CliEnvironment env, bool jsonOutput, bool refused = false, string? stack = null,
+            Action<string, Dictionary<string, object?>, TextWriter>? writeHuman = null)
         {
             if (errorCode != null)
             {
@@ -278,7 +282,7 @@ namespace RvtDevHarness.Cli.Commands
 
             if (exitCode == ExitCodes.Ok && data is Dictionary<string, object?> bag)
             {
-                WriteHuman(op, bag, env.Out);
+                (writeHuman ?? WriteHuman)(op, bag, env.Out);
             }
 
             return exitCode;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using RvtDevHarness.Core.Docs;
+using RvtDevHarness.Core.Viz;
 using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Core
@@ -69,6 +70,13 @@ namespace RvtDevHarness.Core
                 ["doc.switch"] = (op, requestJson, onQueued) => DocOps.Switch(_kernel, op, requestJson, onQueued),
                 ["doc.close"] = (op, requestJson, onQueued) => DocOps.Close(_kernel, op, requestJson, onQueued),
             };
+
+            // Temporary view graphics. VizOps checks the gate inside the work item for every verb that edits the view.
+            foreach (var verb in VizOps.Verbs)
+            {
+                _coreOps["viz." + verb] = (op, requestJson, onQueued) =>
+                    VizOps.Handle(_kernel, verb, op, requestJson, onQueued, VizSessionFactory.Create);
+            }
         }
 
         /// <summary>The registered "core.*" names (without the prefix); a test seam.</summary>

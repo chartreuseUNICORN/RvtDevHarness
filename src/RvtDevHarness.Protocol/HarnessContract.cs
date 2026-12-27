@@ -161,6 +161,78 @@ namespace RvtDevHarness.Protocol
         public int OptionCount { get; set; }
     }
 
+    /// <summary>What an <see cref="OverlayBatch"/>'s positions describe.</summary>
+    public static class OverlayBatchKinds
+    {
+        /// <summary>Nine floats per triangle.</summary>
+        public const string Triangles = "triangles";
+
+        /// <summary>Six floats per line segment.</summary>
+        public const string Lines = "lines";
+    }
+
+    /// <summary>
+    /// One colour's worth of overlay geometry: unindexed, so there is no index that could point outside it.
+    /// </summary>
+    public sealed class OverlayBatch
+    {
+        /// <summary>One of <see cref="OverlayBatchKinds"/>.</summary>
+        public string Kind { get; set; } = OverlayBatchKinds.Triangles;
+
+        /// <summary>xyz triplets in Revit internal units (decimal feet).</summary>
+        public float[] Positions { get; set; } = new float[0];
+
+        public byte Red { get; set; }
+
+        public byte Green { get; set; }
+
+        public byte Blue { get; set; }
+
+        /// <summary>0 (opaque) to 1 (invisible).</summary>
+        public double Transparency { get; set; }
+    }
+
+    /// <summary>The Temporary View Properties frame that marks a view the harness is drawing on.</summary>
+    public static class VisualizationFrame
+    {
+        /// <summary>Followed by the name of the AI model doing the work.</summary>
+        public const string TitlePrefix = "RvtDevHarness - ";
+    }
+
+    /// <summary>
+    /// A named overlay the kernel draws in one view while that view shows the <see cref="VisualizationFrame"/>. Plain
+    /// arrays only, so the kernel can retain it without pinning the core's load context.
+    /// </summary>
+    public sealed class OverlayLayer
+    {
+        /// <summary>Identifies the layer within its view; setting a layer replaces the one of the same name.</summary>
+        public string Name { get; set; } = string.Empty;
+
+        /// <summary>What it shows, for a human or an agent reading the list.</summary>
+        public string Title { get; set; } = string.Empty;
+
+        /// <summary>Element id of the view it draws in.</summary>
+        public long ViewId { get; set; }
+
+        public List<OverlayBatch> Batches { get; set; } = new List<OverlayBatch>();
+    }
+
+    /// <summary>What the kernel is currently drawing for one <see cref="OverlayLayer"/>.</summary>
+    public sealed class OverlayLayerInfo
+    {
+        public string Name { get; set; } = string.Empty;
+
+        public string Title { get; set; } = string.Empty;
+
+        public long ViewId { get; set; }
+
+        public int Triangles { get; set; }
+
+        public int Segments { get; set; }
+
+        public DateTime CreatedUtc { get; set; }
+    }
+
     /// <summary>
     /// Identity of the Python host registered with the kernel, surfaced for status.
     /// </summary>
@@ -261,6 +333,25 @@ namespace RvtDevHarness.Protocol
         /// actually pending. Never throws.
         /// </summary>
         bool ClearPendingChange(object uiApp);
+
+        /// <summary>
+        /// Draws <paramref name="layer"/> in its view of the active document, replacing that view's layer of the same
+        /// name, for as long as the view shows the <see cref="VisualizationFrame"/>. MUST be called on the UI thread
+        /// (from inside a <see cref="Dispatch"/> work item). It only draws: no document, transaction, gate or pending
+        /// preview is touched, and opening the frame is the caller's work. Returns null, or why the layer was refused.
+        /// Never throws.
+        /// </summary>
+        string? SetOverlayLayer(object uiApp, OverlayLayer layer);
+
+        /// <summary>
+        /// Removes overlay layers of the active document: those of one view, or of every view when
+        /// <paramref name="viewId"/> is 0; only the one called <paramref name="name"/>, or all when null. Same threading
+        /// rule. Returns how many were removed. Never throws.
+        /// </summary>
+        int ClearOverlayLayers(object uiApp, long viewId, string? name);
+
+        /// <summary>The active document's overlay layers, oldest first. Same threading rule. Never throws.</summary>
+        IList<OverlayLayerInfo> DescribeOverlayLayers(object uiApp);
 
         /// <summary>The kernel's result serializer; never throws.</summary>
         string FormatResult(object? value);

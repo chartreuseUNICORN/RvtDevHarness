@@ -27,6 +27,7 @@ namespace RvtDevHarness.Tests.Unit
             "harness_sessions",
             "harness_status",
             "harness_test",
+            "revit_analysis",
             "revit_api",
             "revit_doc_close",
             "revit_doc_list",
@@ -34,10 +35,12 @@ namespace RvtDevHarness.Tests.Unit
             "revit_doc_recent",
             "revit_doc_switch",
             "revit_eval",
+            "revit_overlay",
             "revit_preview",
             "revit_preview_clear",
             "revit_query",
             "revit_run",
+            "revit_show",
         };
 
         [Test]
@@ -180,12 +183,16 @@ namespace RvtDevHarness.Tests.Unit
                 ["revit_doc_list"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_recent"] = new ExpectedAnnotation { ReadOnly = true, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_open"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["revit_show"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["revit_overlay"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
+                ["revit_analysis"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_switch"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
                 ["revit_doc_close"] = new ExpectedAnnotation { ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false },
             };
 
             var methods = typeof(HarnessTools).GetMethods(BindingFlags.Public | BindingFlags.Static)
                 .Concat(typeof(DocumentTools).GetMethods(BindingFlags.Public | BindingFlags.Static))
+                .Concat(typeof(VisualizationTools).GetMethods(BindingFlags.Public | BindingFlags.Static))
                 .Concat(typeof(RevitApiTool).GetMethods(BindingFlags.Public | BindingFlags.Static))
                 .Concat(typeof(ResultTool).GetMethods(BindingFlags.Public | BindingFlags.Static));
             var seen = new List<string>();
@@ -208,7 +215,7 @@ namespace RvtDevHarness.Tests.Unit
                 Assert.That(attr.OpenWorld, Is.EqualTo(row.OpenWorld), $"{attr.Name}.OpenWorld");
             }
 
-            Assert.That(seen.Count, Is.EqualTo(19), "expected exactly 19 methods to carry [McpServerTool]");
+            Assert.That(seen.Count, Is.EqualTo(22), "expected exactly 22 methods to carry [McpServerTool]");
         }
 
         /// <summary>What a client actually sees in tools/list: ProtocolTool.Annotations.*Hint, not the
@@ -244,6 +251,9 @@ namespace RvtDevHarness.Tests.Unit
                 ["revit_doc_list"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_recent"] = new ExpectedHints { ReadOnlyHint = true, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_open"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["revit_show"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["revit_overlay"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
+                ["revit_analysis"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_switch"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
                 ["revit_doc_close"] = new ExpectedHints { ReadOnlyHint = null, DestructiveHint = false, IdempotentHint = null, OpenWorldHint = false },
             };
