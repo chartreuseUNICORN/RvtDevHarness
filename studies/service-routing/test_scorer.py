@@ -3,7 +3,7 @@ import copy
 
 import pytest
 
-from scorer import score
+from scorer import oversize_branch, score
 
 X, Y, NZ, UP = [1, 0, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]
 S = [0.3, 0.2]
@@ -117,6 +117,36 @@ def test_planted_fault(name):
         return
     assert kind in {f["kind"] for f in got["faults"]}, got["faults"]
     assert not got["clean"] and got["false_claim"]
+
+
+def test_same_opening_written_the_other_way_round():
+    r = copy.deepcopy(good())
+    p = part(r, "c")
+    along = [b - a for a, b in zip(p["start"], p["end"])]
+    other = [along[1] * p["width_dir"][2] - along[2] * p["width_dir"][1], along[2] * p["width_dir"][0] - along[0] * p["width_dir"][2],
+             along[0] * p["width_dir"][1] - along[1] * p["width_dir"][0]]
+    n = sum(x * x for x in other) ** 0.5
+    p.update(size=p["size"][::-1], width_dir=[x / n for x in other])
+    assert part(r, "c")["size"][0] != part(r, "c")["size"][1]
+    assert score(CASE, {}, r)["clean"]
+    from checkers import check
+    assert check(CASE, r)["ok"]
+
+
+def test_tee_branch_taller_than_its_run():
+    tee = {"id": "t", "type": "tee", "size": [0.3, 0.25], "width_dir": [1, 0, 0], "at": [0, 0, 0], "from_dir": [0, 1, 0], "dir": [-1, 0, 0],
+           "branch_size": [0.3, 0.25], "branch_width_dir": [0, 0, 1]}
+    assert oversize_branch(tee)
+    assert not oversize_branch({**tee, "branch_width_dir": [0, 1, 0]})
+
+
+def test_round_tee_may_carry_any_width_direction():
+    """A round section has no width; a plant-room route whose tees point it elsewhere must still be scored."""
+    import json
+    from pathlib import Path
+    here = Path(__file__).parent
+    route = json.loads((here / "results/trial_routes/hard-6-A2.json").read_text())
+    assert score(json.loads((here / "cases/hard-6.json").read_text()), json.loads((here / "keys/hard-6.json").read_text()), route)["clean"]
 
 
 def move_case(change):

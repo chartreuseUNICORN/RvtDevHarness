@@ -191,21 +191,27 @@ def build(part, cat, hosts, is_round=False):
         bs, bw = tuple(part["branch_size"]), unit(part["branch_width_dir"])
         if abs(u @ o) > 1e-3:
             raise ValueError("tee branch is not square to its run")
-        side = np.cross(u, o)
-        if face(bs, bw, side) > face((w, h), wide, side) + MM:
-            raise ValueError("tee branch is larger than its run")
         run, br = face(bs, bw, u) / 2 + t["edge_m"], face((w, h), wide, o) / 2 + t["collar_m"]
         ports = [(at - u * run, -u, (w, h), wide, t["ends"][0]), (at + u * run, u, (w, h), wide, t["ends"][1]), (at + o * br, o, bs, bw, t["ends"][2])]
         return ports, [seg(at - u * run, at + u * run), Pipe(at, at + o * br, bs[0], sh) if is_round else Solid(at, at + o * br, *bs, bw, sh)], 0
     raise ValueError(f"unknown part type {kind}")
 
 
+def oversize_branch(p):
+    """Whether a tee's branch is taller than its run, measured square to both."""
+    side = np.cross(unit(p["from_dir"]), unit(p["dir"]))
+    return face(tuple(p["branch_size"]), unit(p["branch_width_dir"]), side) > face(tuple(p["size"]), unit(p["width_dir"]), side) + MM
+
+
 def joined(p, q, is_round):
     if float(p[1] @ q[1]) > -1 + 1e-4:
         return "do not face each other"
-    if max(abs(p[2][0] - q[2][0]), abs(p[2][1] - q[2][1])) > MM:
-        return "have different sizes"
-    if not is_round and abs(p[2][0] - p[2][1]) > MM and abs(float(p[3] @ q[3])) < 1 - 1e-4:
+    # 0.30 x 0.25 with its width along x is the same opening as 0.25 x 0.30 with its width along y.
+    turned = not is_round and abs(float(p[3] @ q[3])) < 1e-2
+    other = (q[2][1], q[2][0]) if turned else q[2]
+    if max(abs(p[2][0] - other[0]), abs(p[2][1] - other[1])) > MM:
+        return "are twisted against each other" if turned and max(abs(p[2][0] - q[2][0]), abs(p[2][1] - q[2][1])) <= MM else "have different sizes"
+    if not is_round and not turned and abs(float(p[3] @ q[3])) < 1 - 1e-4:
         return "are twisted against each other"
     if not (p[4] == q[4] == "flange" or {p[4], q[4]} == {"male", "female"}):
         return f"cannot join ({p[4]} to {q[4]})"
@@ -240,6 +246,8 @@ def score(case, key, route):
             except (ValueError, KeyError, ZeroDivisionError, TypeError) as err:
                 fault("part", sid, f"{p.get('id')}: {err}")
                 continue
+            if p["type"] == "tee" and oversize_branch(round_part(p) if is_round else p):        # still placed, so that faults behind it show
+                fault("tee size", sid, f"{p['id']}: tee branch is larger than its run")
             solids[p["id"]], info[p["id"]] = sol, (p, length)
             nodes += [(p["id"], q) for q in ports]
             w, h = p["size"]

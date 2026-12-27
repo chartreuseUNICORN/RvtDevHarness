@@ -34,11 +34,13 @@ Every part has `id`, `type`, `size` and `width_dir` (the direction its width poi
 
 ## Rules every setup is told
 
-1. Ends meet within 1 mm, face each other, and have the same size and orientation.
+1. Ends meet within 1 mm, face each other, and have the same size and orientation. 0.30 x 0.25 with its width along x is the same opening
+   as 0.25 x 0.30 with its width along y.
 2. Ends join if both are flanges, or one is male and one female. A straight is at least `min_straight_m` long.
 3. Two fittings may join directly when rule 2 allows it.
 4. Only a straight may pass through a wall or beam: squarely, with both ends clear of it.
 5. A tap sits on a face at least as wide as the tap plus `edge_m` each side, and that far from the ends of its host.
+   A tee's branch is no larger than its run, measured square to both. (The trials up to 2026-12-27 did not state this.)
 6. A service must not run through itself. Services keep the clearances in `rules`.
 7. Where the case gives `sizes`, every `size`, `size2` and `branch_size` is one of them; width and height may be swapped. `trunk_sizes` is a
    suggestion only.

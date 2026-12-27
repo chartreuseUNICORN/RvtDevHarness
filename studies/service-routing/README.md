@@ -102,3 +102,25 @@ and `FORMAT.md` now states fitting lengths. Rows are in `results/trial_hard.json
   The checkers still measure round pipes as square, so they can refuse a sound route by up to 1 cm. They never pass a bad one for that reason.
 - That floors 1 to 4 can be solved was shown with the engine, which could favour it. It did not.
 - One setup B run printed log lines from another run, on a different case, by accident, and reported it.
+
+## Repeat of the close result
+
+Setups A and B again on the same six harder cases, two more runs each (24 runs, 2026-12-27), so there are now three per case. Rows are in
+`results/trial_repeat.json`, routes in `results/trial_routes/*-A2.json` and so on. The runs of the harder trial are pooled in below.
+
+| Setup | Clean, as judged | Clean, on the rules agents were told | Cost above the cheapest clean route found, mean | Tokens per run, mean | Minutes per run, mean |
+|---|---|---|---|---|---|
+| A: agent alone | 15/18 | 17/18 | 3.2% | 137,000 | 24 |
+| B: agent + checkers | 18/18 | 18/18 | 2.0% | 138,000 | 20 |
+
+- Two setup A routes (hard-1, hard-2) use a tee with a 0.30 m tall branch on a 0.25 m tall run. The judge and the checkers both refuse that, but
+  `FORMAT.md` had never stated it, so only setup B could know. `FORMAT.md` states it now. The other failure is the 44 mm gap of the first run.
+- On the rules agents were told, 17 against 18 of 18 is no evidence of a difference (Fisher's exact test, p = 1.0). As judged, p = 0.23.
+- The cost advantage of B in the first run (0.1% against 2.5%) mostly went away. B was cheaper on average in four cases, A in two.
+- Both setups raised the open question in all six runs where the key asks for one.
+- The rule fixed in advance for "A matches both" applies: ship neither tool, write guidance for the agent. `GUIDE.md` is a first draft, not yet tested.
+- A fourth judge fault: it compared sizes as written, so 0.25 x 0.30 turned by 90 degrees failed against the same opening written as 0.30 x 0.25.
+  The checkers had the same fault. Both are fixed, all 72 routes were rescored, and only one verdict changed (hard-1, setup A, now clean).
+- The checkers refuse three sound setup A routes: two for the square pipes noted above, one because they draw a curved elbow about a millimetre
+  too large (true gap 50.6 mm).
+- Runs shared one machine. One stopped its own search by program name; no other run had a program of that name in use as far as its files show.

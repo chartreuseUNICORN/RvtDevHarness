@@ -33,10 +33,14 @@ def velocity_pressure(flow, size, shape):
 def join_problem(a, b, shape):
     if a.out @ b.out > -0.9999:
         return "they do not face each other"
-    if np.abs(np.subtract(a.size, b.size)).max() > m.TOL:
+    along = abs(a.width_dir @ b.width_dir) if shape == "rect" else 1.0
+    if min(along, abs(along - 1)) > 1e-4:
+        return "one section is twisted against the other"
+    # Width and height trade places when the two width directions are square to each other.
+    if np.abs(np.subtract(a.size, b.size if along > 0.5 else b.size[::-1])).max() > m.TOL:
+        if along < 0.5 and np.abs(np.subtract(a.size, b.size)).max() <= m.TOL:
+            return "one section is turned 90 degrees against the other"
         return f"sizes differ, {a.size} and {b.size}; use a transition"
-    if shape == "rect" and abs(a.size[0] - a.size[1]) > m.TOL and abs(a.width_dir @ b.width_dir) < 0.9999:
-        return "one section is turned 90 degrees against the other"
     if a.join != "flange" and a.join == b.join:
         return f"both ends are {a.join}; put a short straight between them or use a street elbow"
     return None
