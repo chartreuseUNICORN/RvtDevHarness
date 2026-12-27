@@ -54,8 +54,8 @@ namespace RvtDevHarness.Cli.Snippets
             }
 
             var valueOptions = kind == SnippetKind.Preview
-                ? new[] { "--file", "--using", "--transaction", "--label", "--session", "--pid", "--revit-version", "--timeout", "--port" }
-                : new[] { "--file", "--using", "--transaction", "--session", "--pid", "--revit-version", "--timeout", "--port" };
+                ? new[] { "--file", "--using", "--transaction", "--label", "--session", "--pid", "--revit-version", "--timeout", "--port", "--on-warning" }
+                : new[] { "--file", "--using", "--transaction", "--on-warning", "--session", "--pid", "--revit-version", "--timeout", "--port" };
             var flagOptions = kind == SnippetKind.Preview ? new[] { "--json", "--append" } : new[] { "--json" };
 
             if (!ArgParsing.TryParse(rest, valueOptions, flagOptions, out var values, out var flags, out var parseError))
@@ -69,6 +69,15 @@ namespace RvtDevHarness.Cli.Snippets
             if (kind == SnippetKind.Query && values.ContainsKey("--transaction"))
             {
                 env.Error.WriteLine("--transaction is not valid for 'query' (queries are read-only); use 'rvtharness eval'.");
+                return ExitCodes.UsageOrConfig;
+            }
+
+            var onWarning = Value(values, "--on-warning");
+            if (onWarning != null && (kind == SnippetKind.Query || (onWarning != "report" && onWarning != "rollback")))
+            {
+                env.Error.WriteLine(kind == SnippetKind.Query
+                    ? "--on-warning is not valid for 'query' (queries change nothing)."
+                    : $"Invalid --on-warning value '{onWarning}'; use 'report' or 'rollback'.");
                 return ExitCodes.UsageOrConfig;
             }
 
@@ -157,7 +166,7 @@ namespace RvtDevHarness.Cli.Snippets
             string wrapper;
             try
             {
-                wrapper = SnippetWrapper.Generate(source, kind, ParseUsings(values), transactionName);
+                wrapper = SnippetWrapper.Generate(source, kind, ParseUsings(values), transactionName, onWarning == "rollback");
             }
             catch (ArgumentException ex)
             {
@@ -168,9 +177,16 @@ namespace RvtDevHarness.Cli.Snippets
                 return ExitCodes.UsageOrConfig;
             }
 
+            var jsonOutput = flags.Contains("--json");
             var build = compiler.Compile(wrapper, effectiveVersion, env, out var compileExit);
+            if (!jsonOutput)
+            {
+                // With --json, stdout is one JSON document and nothing else.
+                env.Out.Write(build.Log);
+            }
             if (compileExit != ExitCodes.Ok)
             {
+                ReportCompileFailure(env, verb, jsonOutput, compileExit, build, source);
                 return compileExit;
             }
 
@@ -236,14 +252,14 @@ namespace RvtDevHarness.Cli.Snippets
             var clientTimeout = TimeSpan.FromMilliseconds(timeoutMs) + TimeSpan.FromSeconds(15);
             var result = env.HttpTransport.Execute(port, path, request, clientTimeout);
 
-            var jsonOutput = flags.Contains("--json");
+            var feedback = SnippetFeedback.FromResult(kind, result, source);
             if (jsonOutput)
             {
-                WriteJson(env, verb, target.TargetPid, port, result);
+                WriteJson(env, verb, target.TargetPid, port, result, feedback);
             }
             else
             {
-                WriteHuman(env, verb, target.TargetPid, port, portIsExplicit, result);
+                WriteHuman(env, verb, target.TargetPid, port, portIsExplicit, result, feedback);
             }
 
             var answered = result.Result != null || result.Preview != null;
@@ -270,6 +286,41 @@ namespace RvtDevHarness.Cli.Snippets
             }
 
             return ExitCodes.Ok;
+        }
+
+        private static void ReportCompileFailure(
+            CliEnvironment env, string verb, bool jsonOutput, int exitCode, SnippetBuild build, string source)
+        {
+            var feedback = SnippetFeedback.ForCompile(build.Diagnostics, source);
+            if (build.Diagnostics.Count == 0)
+            {
+                // Not a mistake in the snippet (no SDK, a failed restore): the log is the only explanation there is.
+                feedback.Next = "The snippet project could not be built; nothing was run. Read the build log.";
+            }
+
+            if (!jsonOutput)
+            {
+                foreach (var line in feedback.Lines())
+                {
+                    env.Out.WriteLine(line);
+                }
+                return;
+            }
+
+            var obj = new Dictionary<string, object?>
+            {
+                ["kind"] = verb,
+                ["exitCode"] = (long)exitCode,
+                ["ok"] = false,
+                ["errorCode"] = "compile-failed",
+                ["errorMessage"] = build.Diagnostics.Count > 0 ? build.Diagnostics[0].Message : "the snippet project could not be built",
+            };
+            feedback.WriteTo(obj);
+            env.Out.WriteLine(JsonCodec.Serialize(obj));
+            if (build.Diagnostics.Count == 0)
+            {
+                env.Error.Write(build.Log);
+            }
         }
 
         private static bool TryReadSource(
@@ -349,7 +400,8 @@ namespace RvtDevHarness.Cli.Snippets
         }
 
         private static void WriteHuman(
-            CliEnvironment env, string verb, int? pid, int port, bool portIsExplicit, PipeClientResult result)
+            CliEnvironment env, string verb, int? pid, int port, bool portIsExplicit, PipeClientResult result,
+            SnippetFeedback feedback)
         {
             env.Out.WriteLine($"Kind: {verb}");
             env.Out.WriteLine(pid.HasValue
@@ -393,10 +445,15 @@ namespace RvtDevHarness.Cli.Snippets
                 env.Out.WriteLine(result.TransportProblem);
             }
 
+            foreach (var line in feedback.Lines())
+            {
+                env.Out.WriteLine(line);
+            }
             env.Out.WriteLine($"Exit code: {result.ExitCode}");
         }
 
-        private static void WriteJson(CliEnvironment env, string verb, int? pid, int port, PipeClientResult result)
+        private static void WriteJson(
+            CliEnvironment env, string verb, int? pid, int port, PipeClientResult result, SnippetFeedback feedback)
         {
             var obj = new Dictionary<string, object?>
             {
@@ -440,6 +497,7 @@ namespace RvtDevHarness.Cli.Snippets
                 obj["transportProblem"] = result.TransportProblem;
             }
 
+            feedback.WriteTo(obj);
             env.Out.WriteLine(JsonCodec.Serialize(obj));
         }
 
@@ -540,7 +598,7 @@ namespace RvtDevHarness.Cli.Snippets
                 return;
             }
 
-            var transaction = verb == "eval" ? " [--transaction \"name\"]" : string.Empty;
+            var transaction = verb == "eval" ? " [--transaction \"name\"] [--on-warning report|rollback]" : string.Empty;
             env.Error.WriteLine(
                 $"Usage: rvtharness {verb} \"<snippet>\" | --file <path> [--using NS,...]{transaction} " +
                 "[--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");
@@ -551,7 +609,7 @@ namespace RvtDevHarness.Cli.Snippets
         {
             writer.WriteLine(
                 "Usage: rvtharness preview \"<snippet>\" | --file <path> --transaction \"name\" " +
-                "[--using NS,...] [--label L] [--append] [--session ID] [--pid N] [--revit-version V] [--timeout S] " +
+                "[--using NS,...] [--label L] [--append] [--on-warning report|rollback] [--session ID] [--pid N] [--revit-version V] [--timeout S] " +
                 "[--port N] [--json]");
             writer.WriteLine(
                 "       rvtharness preview --clear [--session ID] [--pid N] [--revit-version V] [--timeout S] [--port N] [--json]");

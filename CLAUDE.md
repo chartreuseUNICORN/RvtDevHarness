@@ -62,7 +62,9 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   of that HTTP server, for Claude Code/Desktop to launch directly. Both verbs are a façade over the
   `rvtharness` CLI verbs (`HarnessTools`/`HarnessResources` → `CliToolRunner` → `ICommand`, in-process) —
   nothing MCP-shaped runs inside Revit itself, to avoid a `System.Text.Json`/`Microsoft.Extensions`
-  version conflict with the shim's zero-dependency rule. Design §20.
+  version conflict with the shim's zero-dependency rule. Design §20. It also compiles snippets in-process with Roslyn
+  (`Compile\`) and answers `revit_api`; result envelope, eval feedback and their live checks:
+  `docs\mcp-feedback-design.md`. Clients cut a tool description and the server instructions at 2 KB: a test keeps both under.
 - `src\RvtDevHarness.Core` — the hot-loadable **core** (design §19): op routing (`run`/`query`/`eval`)
   and the response shaping that used to live inline in the shim, plus `DescribeStatus()`. References only
   `RvtDevHarness.Protocol` (`Private=false`) + the Revit API — never the shim. Hot-swapped in seconds via

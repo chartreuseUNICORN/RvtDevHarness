@@ -23,10 +23,9 @@ namespace RvtDevHarness.Mcp
     {
         /// <summary>Serve mode's instructions plus the one sentence a bridged client additionally needs.</summary>
         public const string BridgeInstructionsTail =
-            " This connection is a bridge to a server that lives inside Revit: when Revit is closed or the " +
-            "ribbon \"MCP Server\" button is off, the tools are still listed but every call returns an error " +
-            "saying the RvtDevHarness MCP server is not active - ask the user to click that button rather " +
-            "than retrying. harness_sessions always works, whatever state Revit is in.";
+            " This connection is a bridge to a server inside Revit: while Revit is closed or its \"MCP Server\" ribbon button is " +
+            "off, calls return an error; ask the user to click that button instead of retrying. harness_sessions and revit_api " +
+            "always work.";
 
         public static async Task<int> RunAsync(BridgeOptions o)
         {
@@ -43,7 +42,8 @@ namespace RvtDevHarness.Mcp
                 catalog,
                 RepoPath.Normalize(o.Repo ?? Environment.CurrentDirectory),
                 message => Console.Error.WriteLine("[rvtharness-bridge] " + message),
-                o.RevitPid);
+                o.RevitPid,
+                RevitApiLookup.CreateDefault(RepoPath.Normalize(o.Repo ?? Environment.CurrentDirectory), o.RevitPid));
 
             var builder = Host.CreateApplicationBuilder();
 

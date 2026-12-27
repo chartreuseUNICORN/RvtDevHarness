@@ -114,6 +114,12 @@ namespace RvtDevHarness.Cli
     /// </summary>
     public sealed class ProcessRunner : IProcessRunner
     {
+        /// <summary>
+        /// Gives the child an empty stdin instead of this process's own. Set by a host whose stdin is a protocol channel
+        /// (the MCP stdio bridge), where a child reading it would swallow requests.
+        /// </summary>
+        public bool DetachInput { get; set; }
+
         public int Run(string fileName, string arguments, string? workingDirectory, TextWriter output)
         {
             var psi = CreateStartInfo(fileName, arguments, workingDirectory);
@@ -122,7 +128,12 @@ namespace RvtDevHarness.Cli
             process.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
             process.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (output) { output.WriteLine(e.Data); } } };
 
+            psi.RedirectStandardInput = DetachInput;
             process.Start();
+            if (DetachInput)
+            {
+                process.StandardInput.Close();
+            }
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             process.WaitForExit();

@@ -110,7 +110,7 @@ namespace RvtDevHarness.Tests.Unit
                 snippet: "MakeWalls();",
                 transaction: "Add walls",
                 previewRequested: previewRequested,
-                usings: null, pid: null, revitVersion: null, timeoutSeconds: null, repo: null);
+                usings: null, timeoutSeconds: null, repo: null);
         }
 
         private static string Text(CallToolResult result)
@@ -144,6 +144,40 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Structured(result).GetProperty("gateOpen").GetBoolean(), Is.True);
             Assert.That(Structured(result).GetProperty("exitCode").GetInt32(), Is.EqualTo(0));
             Assert.That(result.IsError, Is.False);
+        }
+
+        [Test]
+        public void EvalOrPreview_AnAppliedChange_ReportsTheAnswerAndTheWarnings_InBothChannels()
+        {
+            const string json = "{\"kind\":\"eval\",\"pid\":123,\"exitCode\":0,\"ok\":true,\"output\":\"made it\",\"change\":\"kept\"," +
+                "\"diagnostics\":[{\"stage\":\"revit\",\"severity\":\"warning\",\"message\":\"overlap\",\"count\":2}],\"total\":2,\"next\":\"Decide.\"}";
+            var status = new ScriptedCommand("status").Answer(0, StatusPayload(true));
+            var eval = new ScriptedCommand("eval").Answer(0, json);
+
+            var result = Eval(Runner(), status, eval, new ScriptedCommand("preview"), previewRequested: false);
+
+            Assert.That(Structured(result).GetProperty("output").GetString(), Is.EqualTo("made it"));
+            Assert.That(Structured(result).GetProperty("change").GetString(), Is.EqualTo("kept"));
+            Assert.That(Structured(result).GetProperty("diagnostics")[0].GetProperty("message").GetString(), Is.EqualTo("overlap"));
+            Assert.That(Structured(result).GetProperty("next").GetString(), Is.EqualTo("Decide."));
+            Assert.That(Text(result), Does.StartWith("made it").And.Contain("overlap").And.Contain("kept").And.Contain("Next: Decide."));
+        }
+
+        [Test]
+        public void EvalOrPreview_AFailedChange_IsNamedByItsCodeAndKeepsItsOwnNextStep()
+        {
+            const string json = "{\"kind\":\"eval\",\"exitCode\":1,\"errorCode\":\"exception\",\"errorMessage\":\"boom\",\"errorStack\":null," +
+                "\"change\":\"rolled_back\",\"diagnostics\":[{\"stage\":\"exception\",\"severity\":\"error\",\"message\":\"boom\"}],\"total\":1,\"next\":\"Fix it.\"}";
+            var status = new ScriptedCommand("status").Answer(0, StatusPayload(true));
+            var eval = new ScriptedCommand("eval").Answer(1, json);
+
+            var result = Eval(Runner(), status, eval, new ScriptedCommand("preview"), previewRequested: false);
+
+            Assert.That(result.IsError, Is.True);
+            Assert.That(Structured(result).GetProperty("error").GetProperty("name").GetString(), Is.EqualTo("exception"));
+            Assert.That(Structured(result).GetProperty("error").GetProperty("retry").GetString(), Is.EqualTo("after_fix"));
+            Assert.That(Structured(result).GetProperty("next").GetString(), Is.EqualTo("Fix it."));
+            Assert.That(Structured(result).GetProperty("output").GetString(), Is.EqualTo("boom"));
         }
 
         [Test]
@@ -276,7 +310,7 @@ namespace RvtDevHarness.Tests.Unit
                     new PreviewOption { Label = "wide", Snippet = "Wide();" },
                 },
                 transaction: "Add duct",
-                usings: null, pid: null, revitVersion: null, timeoutSeconds: null, repo: null);
+                usings: null, timeoutSeconds: null, repo: null);
 
             Assert.That(preview.Calls, Has.Count.EqualTo(2));
             Assert.That(preview.Calls[0], Is.EqualTo(new[]

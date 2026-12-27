@@ -37,12 +37,16 @@
   <PropertyGroup Condition="'$(RevitVersion)' == '2023'">
     <TargetFramework>net48</TargetFramework>
     <DefineConstants>$(DefineConstants);R23</DefineConstants>
+    <!-- Revit's .NET Framework process ignores portable PDBs in stack traces, so exceptions would have no line. -->
+    <DebugType>full</DebugType>
   </PropertyGroup>
 
   <!-- Revit 2024 / net48. -->
   <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
     <TargetFramework>net48</TargetFramework>
     <DefineConstants>$(DefineConstants);R24</DefineConstants>
+    <!-- Revit's .NET Framework process ignores portable PDBs in stack traces, so exceptions would have no line. -->
+    <DebugType>full</DebugType>
   </PropertyGroup>
 
   <!-- Revit 2025 / net8. EnableDynamicLoading emits the .deps.json required to hot-load a net8 impl. -->
@@ -116,5 +120,12 @@
   <!-- Freshness canary: the same AssemblyMetadata + sidecar stamp.json every hot-loaded impl carries, so
        a snippet run is canary-checked exactly like `reload-run`. Written beside this file by the CLI. -->
   <Import Project="HotReload.targets" />
+
+  <!-- What the compiler was given, one per line, so a long-lived host (the MCP server) can compile the next
+       snippet itself against exactly the same references and symbols instead of starting a build. -->
+  <Target Name="RvtHarnessWriteReferences" AfterTargets="Build">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)\snippet-refs.txt" Overwrite="true"
+                      Lines="symbols:$(DefineConstants.Replace(';', ','));@(ReferencePathWithRefAssemblies)" />
+  </Target>
 
 </Project>

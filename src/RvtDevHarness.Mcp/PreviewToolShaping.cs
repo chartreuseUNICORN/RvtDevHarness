@@ -125,7 +125,7 @@ namespace RvtDevHarness.Mcp
                 "light blue at 80% transparency in Revit's active 3D view. Ask the human to review it and " +
                 "click **Accept** or **Reject** on the RvtDevHarness options bar (under the ribbon), then call " +
                 "harness_status and read pendingChange.state. Do not retry revit_eval for this change." +
-                (gateOpen ? string.Empty : " Exit code 8 is not used here: a preview never consults the gate.");
+                string.Empty;
         }
 
         /// <summary>The full <c>revit_eval</c> preview text: the preamble, then what the dry run produced.</summary>
@@ -218,9 +218,10 @@ namespace RvtDevHarness.Mcp
         }
 
         /// <summary>One entry of <c>revit_preview</c>'s structured <c>options</c> array.</summary>
-        public static Dictionary<string, object?> OptionStructured(string label, PreviewSummary? summary)
+        public static Dictionary<string, object?> OptionStructured(
+            string label, PreviewSummary? summary, IDictionary<string, object?>? feedback = null)
         {
-            return new Dictionary<string, object?>
+            var option = new Dictionary<string, object?>
             {
                 ["label"] = label,
                 ["state"] = summary?.State ?? string.Empty,
@@ -230,6 +231,11 @@ namespace RvtDevHarness.Mcp
                 ["deleted"] = summary?.Deleted ?? 0,
                 ["overlay"] = summary?.Overlay ?? string.Empty,
             };
+            if (feedback != null && feedback.TryGetValue("diagnostics", out var diagnostics))
+            {
+                option["diagnostics"] = diagnostics;
+            }
+            return option;
         }
 
         /// <summary>

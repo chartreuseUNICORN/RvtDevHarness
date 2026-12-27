@@ -13,21 +13,21 @@ namespace RvtDevHarness.Mcp
     /// </summary>
     public static class HarnessToolArgs
     {
-        public static string[] Status(int? pid, string? revitVersion, string? session = null)
+        public static string[] Status(string? session = null)
         {
             var args = new List<string> { "status", "--json" };
-            AddTarget(args, pid, revitVersion, session);
+            AddSession(args, session);
             return args.ToArray();
         }
 
-        public static string[] Query(string snippet, IEnumerable<string>? usings, int? pid, string? revitVersion, int? timeoutSeconds, string? session = null)
+        public static string[] Query(string snippet, IEnumerable<string>? usings, int? timeoutSeconds, string? session = null)
         {
-            return Snippet("query", snippet, usings, null, pid, revitVersion, timeoutSeconds, session: session);
+            return Snippet("query", snippet, usings, null, timeoutSeconds, session: session);
         }
 
-        public static string[] Eval(string snippet, string? transaction, IEnumerable<string>? usings, int? pid, string? revitVersion, int? timeoutSeconds, string? session = null)
+        public static string[] Eval(string snippet, string? transaction, IEnumerable<string>? usings, int? timeoutSeconds, string? session = null, string? onWarning = null)
         {
-            return Snippet("eval", snippet, usings, transaction, pid, revitVersion, timeoutSeconds, session: session);
+            return Snippet("eval", snippet, usings, transaction, timeoutSeconds, session: session, onWarning: onWarning);
         }
 
         /// <summary>
@@ -40,20 +40,19 @@ namespace RvtDevHarness.Mcp
             string? label,
             bool append,
             IEnumerable<string>? usings,
-            int? pid,
-            string? revitVersion,
             int? timeoutSeconds,
-            string? session = null)
+            string? session = null,
+            string? onWarning = null)
         {
-            return Snippet("preview", snippet, usings, transaction, pid, revitVersion, timeoutSeconds, label, append, session);
+            return Snippet("preview", snippet, usings, transaction, timeoutSeconds, label, append, session, onWarning);
         }
 
         /// <summary><c>preview --clear</c>: no snippet, no build — it only ever withdraws a pending proposal.</summary>
-        public static string[] PreviewClear(int? pid, string? revitVersion, int? timeoutSeconds, string? session = null)
+        public static string[] PreviewClear(int? timeoutSeconds, string? session = null)
         {
             var args = new List<string> { "preview", "--clear", "--json" };
             AddTimeout(args, timeoutSeconds);
-            AddTarget(args, pid, revitVersion, session);
+            AddSession(args, session);
             return args.ToArray();
         }
 
@@ -73,7 +72,7 @@ namespace RvtDevHarness.Mcp
             return false;
         }
 
-        public static string[] Run(string? name, bool rebuild, int? pid, string? revitVersion, int? timeoutSeconds, string? session = null)
+        public static string[] Run(string? name, bool rebuild, int? timeoutSeconds, string? session = null)
         {
             var args = new List<string>();
             args.Add(rebuild ? "reload-run" : "run");
@@ -83,7 +82,7 @@ namespace RvtDevHarness.Mcp
             }
             args.Add("--json");
             AddTimeout(args, timeoutSeconds);
-            AddTarget(args, pid, revitVersion, session);
+            AddSession(args, session);
             return args.ToArray();
         }
 
@@ -98,11 +97,11 @@ namespace RvtDevHarness.Mcp
             return args.ToArray();
         }
 
-        public static string[] ReloadCore(int? pid, string? revitVersion, int? timeoutSeconds, string? session = null)
+        public static string[] ReloadCore(int? timeoutSeconds, string? session = null)
         {
             var args = new List<string> { "reload-core", "--json" };
             AddTimeout(args, timeoutSeconds);
-            AddTarget(args, pid, revitVersion, session);
+            AddSession(args, session);
             return args.ToArray();
         }
 
@@ -257,12 +256,11 @@ namespace RvtDevHarness.Mcp
             string snippet,
             IEnumerable<string>? usings,
             string? transaction,
-            int? pid,
-            string? revitVersion,
             int? timeoutSeconds,
             string? label = null,
             bool append = false,
-            string? session = null)
+            string? session = null,
+            string? onWarning = null)
         {
             var args = new List<string> { verb, snippet ?? string.Empty, "--json" };
 
@@ -290,8 +288,14 @@ namespace RvtDevHarness.Mcp
                 args.Add("--append");
             }
 
+            if (!string.IsNullOrWhiteSpace(onWarning))
+            {
+                args.Add("--on-warning");
+                args.Add(onWarning!);
+            }
+
             AddTimeout(args, timeoutSeconds);
-            AddTarget(args, pid, revitVersion, session);
+            AddSession(args, session);
             return args.ToArray();
         }
 
@@ -304,22 +308,12 @@ namespace RvtDevHarness.Mcp
             }
         }
 
-        private static void AddTarget(List<string> args, int? pid, string? revitVersion, string? session)
+        private static void AddSession(List<string> args, string? session)
         {
             if (!string.IsNullOrWhiteSpace(session))
             {
                 args.Add("--session");
                 args.Add(session!.Trim());
-            }
-            if (pid.HasValue)
-            {
-                args.Add("--pid");
-                args.Add(Text(pid.Value));
-            }
-            if (!string.IsNullOrWhiteSpace(revitVersion))
-            {
-                args.Add("--revit-version");
-                args.Add(revitVersion!.Trim());
             }
         }
 

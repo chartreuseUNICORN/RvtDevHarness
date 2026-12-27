@@ -62,8 +62,8 @@ model's real pumps and changed the design before any code existed.
 
 ## `query` and `eval`
 
-Both take a C# snippet (first argument after the verb, or `--file P`), build it as a scratch project
-(the first run per Revit version pays a NuGet restore; later runs take seconds), hot-load it and
+Both take a C# snippet (first argument after the verb, or `--file P`), build it (the first run per Revit version
+pays a NuGet restore; later runs are fast), hot-load it and
 print the result. Flags go AFTER the snippet.
 
 In scope: `app` (`UIApplication`), `uidoc` (`UIDocument`, may be null), `doc` (`Document`, may be
@@ -81,10 +81,13 @@ a string; it prints as JSON. Return counts and invariants rather than dumping wh
   `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`, `GetMethod(`, `Invoke(` or `dynamic`. Need any of
   those? It is an `eval`.
 - `eval`: may change the model, so it is gated (exit 8 when closed, nothing runs).
-  `--transaction "name"` wraps your body in a transaction and returns `"ok"` unless you set `result`.
-- **Do not `return` from a `--transaction` snippet** (`eval` or `preview`). The wrapper commits AFTER
-  your body, so a `return` skips the commit and Revit rolls the change back while the call still
-  reports success. Assign `result` instead, or read the value back with a separate `query`.
+  `--transaction "name"` wraps your body in a transaction, commits it when your code ends (also after a
+  `return`), and returns `"ok"` unless you return a value or set `result`.
+- `change` says what happened: `kept`, `rolled_back`, `none` (it ran and changed nothing) or `unknown` (a timeout: check
+  the model first). `diagnostics` lists each compile error, exception and Revit warning or error with the line of your
+  snippet. A Revit error rolls the change back and fails the call. A warning is reported and the change is kept, unless you
+  pass `--on-warning rollback` (MCP: `on_warning`): read the warnings before you report success.
+- After three failed tries, look the API up (MCP: `revit_api`) or tell the human what is failing. Do not loop.
 - Flags: `--session ID` / `--pid N` / `--revit-version V` (route to a session), `--timeout S` (default 30 s query,
   120 s eval), `--json`.
 
@@ -124,11 +127,7 @@ Nothing persists until the human clicks **Accept** on the harness options bar un
   3D view when the human switches views; Accept then refuses it. Ask for Accept/Reject before
   anything else, and never clear or re-preview between asking the human to look and their answer.
 - A throwaway model needs at least one element (a wall) before a preview is worth checking.
-- If a mutating snippet throws AFTER it changed the model, the real exception is masked as
-  `SEHException (0x80004005)` with `IDirectContext3DServerBridge.getBoundingBox_` in the stack, on the
-  preview and the `eval --transaction` paths (root cause not established). The overlay is not broken; the
-  snippet threw, and nothing is committed. Bisect the steps with the recipe in
-  `references/troubleshooting.md`.
+- If a snippet throws, `diagnostics` has the exception and the line, and nothing is committed.
 
 ## Documents: list, recent, open, switch, close
 
@@ -296,7 +295,9 @@ newest Revit journal (see `revit-csharp-addin`).
 
 ## MCP
 
-The same verbs are MCP tools: `harness_sessions`, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
+The same verbs are MCP tools, plus `revit_api` (search the Revit API of any year, read a member's full signature, or
+check that code compiles; works with Revit closed: use it instead of guessing) and `harness_result` (the rest of a
+truncated result). The others: `harness_sessions`, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
 `revit_preview_clear`, `revit_run`, `harness_build`, `harness_reload_core`, `harness_test`,
 `harness_logs`, `harness_config`, and for documents `revit_doc_list`, `revit_doc_recent` (read-only, not
 gated), `revit_doc_open` (path, or 1-based recent-list index), `revit_doc_switch`, `revit_doc_close`

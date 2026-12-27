@@ -23,9 +23,8 @@ namespace RvtDevHarness.Tests.Unit
         private static readonly SessionEntry Off = FakeSessionSource.Off(300, "2026");
 
         private static SessionChoice Choose(
-            SessionEntry[] all, string? session = null, int? pid = null, string? version = null,
-            int? pin = null, bool mayChange = true, params string[] used) =>
-            SessionRouter.Choose(all, new SessionSelector(session, pid, version), pin, mayChange, used);
+            SessionEntry[] all, string? session = null, int? pin = null, bool mayChange = true, params string[] used) =>
+            SessionRouter.Choose(all, session, pin, mayChange, used);
 
         // ---- router ------------------------------------------------------------------------------
 
@@ -49,23 +48,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Choose(all, "2024-100-ffff").Code, Is.EqualTo("session-gone"));
             Assert.That(Choose(new[] { A }, B.Id).Code, Is.EqualTo("session-gone"), "never the one session that is left");
             Assert.That(Choose(all, Off.Id).Code, Is.EqualTo("mcp-off"));
-            Assert.That(Choose(all, B.Id, pid: 100).Code, Is.EqualTo("session-mismatch"));
-            Assert.That(Choose(all, B.Id, version: "2024").Code, Is.EqualTo("session-mismatch"));
             Assert.That(Choose(all, B.Id, used: A.Id!).Entry, Is.SameAs(B), "naming it is the confirmation");
-        }
-
-        [Test]
-        public void Router_PidOrVersionNamed()
-        {
-            var all = new[] { A, B, Off };
-            Assert.That(Choose(all, pid: 200).Entry, Is.SameAs(B));
-            Assert.That(Choose(all, pid: 300).Code, Is.EqualTo("mcp-off"));
-            Assert.That(Choose(all, pid: 999).Code, Is.EqualTo("session-gone"));
-            Assert.That(Choose(all, version: "2025").Entry, Is.SameAs(B));
-            Assert.That(Choose(all, version: "2026").Code, Is.EqualTo("mcp-off"));
-            Assert.That(Choose(all, version: "2023").Code, Is.EqualTo("mcp-off"));
-            Assert.That(
-                Choose(new[] { A, FakeSessionSource.On(101, 7501) }, version: "2024").Code, Is.EqualTo("ambiguous-session"));
         }
 
         [Test]
@@ -73,7 +56,6 @@ namespace RvtDevHarness.Tests.Unit
         {
             Assert.That(Choose(new[] { B }, used: new[] { A.Id! }).Code, Is.EqualTo("session-changed"));
             Assert.That(Choose(new[] { B }, used: new[] { A.Id!, B.Id! }).Code, Is.EqualTo("session-changed"));
-            Assert.That(Choose(new[] { B }, version: "2025", used: new[] { A.Id! }).Code, Is.EqualTo("session-changed"));
             Assert.That(Choose(new[] { B }, mayChange: false, used: new[] { A.Id! }).Entry, Is.SameAs(B));
             Assert.That(Choose(new[] { B }, used: new[] { B.Id! }).Entry, Is.SameAs(B));
         }
@@ -83,7 +65,6 @@ namespace RvtDevHarness.Tests.Unit
         {
             var all = new[] { A, new SessionEntry(200, null, null, "x", unreadable: true) };
             Assert.That(Choose(all).Code, Is.EqualTo("ambiguous-session"));
-            Assert.That(Choose(all, version: "2024").Code, Is.EqualTo("ambiguous-session"));
             Assert.That(Choose(all, mayChange: false).Entry, Is.SameAs(A));
             Assert.That(Choose(all, A.Id).Entry, Is.SameAs(A));
             Assert.That(Choose(all, pin: 100).Entry, Is.SameAs(A));
@@ -95,7 +76,6 @@ namespace RvtDevHarness.Tests.Unit
         {
             Assert.That(Choose(new[] { A, B }, pin: 200).Entry, Is.SameAs(B));
             Assert.That(Choose(new[] { A, B }, A.Id, pin: 200).Code, Is.EqualTo("session-mismatch"));
-            Assert.That(Choose(new[] { A, B }, pid: 100, pin: 200).Code, Is.EqualTo("session-mismatch"));
             Assert.That(Choose(new[] { A }, pin: 200).Code, Is.EqualTo("mcp-off"));
         }
 
@@ -105,7 +85,7 @@ namespace RvtDevHarness.Tests.Unit
             var all = new[] { A, B, FakeSessionSource.Off(300, title: "Secret.rvt") };
             foreach (var choice in new[]
             {
-                Choose(all), Choose(all, "2024-1-0000"), Choose(all, pid: 300), Choose(all, pid: 300, version: "2023"),
+                Choose(all), Choose(all, "2024-1-0000"), Choose(all, all[2].Id),
             })
             {
                 Assert.That(choice.Message, Is.Not.Null.And.Not.Contains("Secret"));
@@ -175,12 +155,12 @@ namespace RvtDevHarness.Tests.Unit
             foreach (var result in new[]
             {
                 DocumentTools.RevitDocList(Runner(A), session: B.Id),
-                DocumentTools.RevitDocOpen(Runner(A), index: 1, pid: 200),
+                DocumentTools.RevitDocOpen(Runner(A), index: 1, session: B.Id),
                 DocumentTools.RevitDocClose(Runner(A), title: "x", session: B.Id),
             })
             {
                 Assert.That(
-                    result.StructuredContent!.Value.GetProperty("errorCode").GetString(), Is.EqualTo("session-mismatch"));
+                    result.StructuredContent!.Value.GetProperty("error").GetProperty("name").GetString(), Is.EqualTo("session-mismatch"));
             }
         }
 
@@ -213,6 +193,22 @@ namespace RvtDevHarness.Tests.Unit
                     Assert.That(result.StructuredContent!.Value.GetProperty("stderr").GetString(), Does.Contain("not an option"));
                 }
             }
+        }
+
+        [Test]
+        public void Server_AnArgumentTheToolDoesNotHave_IsRefused_ExceptWhatABridgeSends()
+        {
+            var tool = new StaticCatalog().Tools().Single(t => t.Name == "revit_query");
+            string? Code(string json, int? pin) => ToolArguments.Problem(
+                tool, JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json), pin)?.Code;
+
+            Assert.That(Code("{\"snippet\":\"1\",\"session\":\"s\",\"repo\":\"r\",\"pid\":100}", 100), Is.Null);
+            Assert.That(Code("{\"session\":\"s\",\"pid\":100}", null), Is.Null, "the session decides");
+            Assert.That(Code("{\"pid\":100}", null), Is.EqualTo("bad-arguments"), "this server would ignore it");
+            Assert.That(Code("{\"pid\":200}", 100), Is.EqualTo("session-mismatch"));
+            Assert.That(Code("{\"pid\":\"100\"}", 100), Is.EqualTo("bad-arguments"));
+            Assert.That(Code("{\"revitVersion\":\"2024\"}", 100), Is.EqualTo("bad-arguments"));
+            Assert.That(Code("{\"sesion\":\"s\"}", 100), Is.EqualTo("bad-arguments"));
         }
 
         private static CliToolRunner Unpinned() => new CliToolRunner(
@@ -296,7 +292,7 @@ namespace RvtDevHarness.Tests.Unit
                 catalog.Tools().Where(t => catalog.TargetsSession(t.Name)).Select(t => t.Name),
                 Is.EquivalentTo(new[]
                 {
-                    "harness_status", "harness_reload_core", "revit_doc_close", "revit_doc_list", "revit_doc_open", "revit_doc_recent",
+                    "harness_status", "harness_reload_core", "harness_result", "revit_doc_close", "revit_doc_list", "revit_doc_open", "revit_doc_recent",
                     "revit_doc_switch", "revit_eval", "revit_preview", "revit_preview_clear", "revit_query", "revit_run",
                 }));
             foreach (var tool in catalog.Tools().Where(t => catalog.TargetsSession(t.Name)))
@@ -323,18 +319,18 @@ namespace RvtDevHarness.Tests.Unit
         {
             var vectors = new List<string[]>
             {
-                HarnessToolArgs.Status(null, null, "S"),
-                HarnessToolArgs.Query("x", null, null, null, null, "S"),
-                HarnessToolArgs.Eval("x", null, null, null, null, null, "S"),
-                HarnessToolArgs.Preview("x", null, null, false, null, null, null, null, "S"),
-                HarnessToolArgs.PreviewClear(null, null, null, "S"),
-                HarnessToolArgs.Run(null, false, null, null, null, "S"),
-                HarnessToolArgs.ReloadCore(null, null, null, "S"),
-                DocumentToolArgs.List(null, null, "S"),
-                DocumentToolArgs.Recent(null, null, "S"),
-                DocumentToolArgs.Open(null, 1, null, null, "S"),
-                DocumentToolArgs.Switch(null, "t", null, null, "S"),
-                DocumentToolArgs.Close(null, "t", null, null, "S"),
+                HarnessToolArgs.Status("S"),
+                HarnessToolArgs.Query("x", null, null, "S"),
+                HarnessToolArgs.Eval("x", null, null, null, "S"),
+                HarnessToolArgs.Preview("x", null, null, false, null, null, "S"),
+                HarnessToolArgs.PreviewClear(null, "S"),
+                HarnessToolArgs.Run(null, false, null, "S"),
+                HarnessToolArgs.ReloadCore(null, "S"),
+                DocumentToolArgs.List(null, "S"),
+                DocumentToolArgs.Recent(null, "S"),
+                DocumentToolArgs.Open(null, 1, null, "S"),
+                DocumentToolArgs.Switch(null, "t", null, "S"),
+                DocumentToolArgs.Close(null, "t", null, "S"),
             };
             foreach (var args in vectors)
             {

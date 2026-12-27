@@ -138,6 +138,7 @@ namespace RvtDevHarness.Tests.Unit
         public int ExitCode { get; set; } = ExitCodes.Ok;
         public string AssemblyPath { get; set; } = @"C:\scratch\RvtSnippet.dll";
         public string? SidecarStamp { get; set; } = "stamp-1";
+        public List<RvtDevHarness.Cli.Snippets.SnippetDiagnostic> Diagnostics { get; } = new List<RvtDevHarness.Cli.Snippets.SnippetDiagnostic>();
 
         public int Calls { get; private set; }
         public string? LastWrapperSource { get; private set; }
@@ -149,12 +150,14 @@ namespace RvtDevHarness.Tests.Unit
             LastWrapperSource = wrapperSource;
             LastRevitVersion = revitVersion;
             exitCode = ExitCode;
-            return new SnippetBuild
+            var build = new SnippetBuild
             {
                 AssemblyPath = AssemblyPath,
                 SidecarStamp = SidecarStamp,
                 ScratchDir = @"C:\scratch",
             };
+            build.Diagnostics.AddRange(Diagnostics);
+            return build;
         }
     }
 

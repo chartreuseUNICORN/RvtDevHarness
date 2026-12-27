@@ -13,27 +13,27 @@ namespace RvtDevHarness.Tests.Unit
     public class HarnessToolArgsTests
     {
         [Test]
-        public void Status_WithPidAndVersion_EmitsJsonAndTarget()
+        public void Status_WithSession_EmitsJsonAndSession()
         {
             Assert.That(
-                HarnessToolArgs.Status(1234, "2024"),
-                Is.EqualTo(new[] { "status", "--json", "--pid", "1234", "--revit-version", "2024" }));
+                HarnessToolArgs.Status("S"),
+                Is.EqualTo(new[] { "status", "--json", "--session", "S" }));
         }
 
         [Test]
         public void Status_WithNoOptions_EmitsOnlyJson()
         {
-            Assert.That(HarnessToolArgs.Status(null, null), Is.EqualTo(new[] { "status", "--json" }));
+            Assert.That(HarnessToolArgs.Status(), Is.EqualTo(new[] { "status", "--json" }));
         }
 
         [Test]
         public void Query_WithEveryOption_EmitsFullVector()
         {
-            var args = HarnessToolArgs.Query("doc.Title", new[] { "a", "b" }, 1234, "2024", 20);
+            var args = HarnessToolArgs.Query("doc.Title", new[] { "a", "b" }, 20, "S");
 
             Assert.That(args, Is.EqualTo(new[]
             {
-                "query", "doc.Title", "--json", "--using", "a,b", "--timeout", "20", "--pid", "1234", "--revit-version", "2024",
+                "query", "doc.Title", "--json", "--using", "a,b", "--timeout", "20", "--session", "S",
             }));
         }
 
@@ -41,7 +41,7 @@ namespace RvtDevHarness.Tests.Unit
         public void Query_WithNullOptions_OmitsThem()
         {
             Assert.That(
-                HarnessToolArgs.Query("doc.Title", null, null, null, null),
+                HarnessToolArgs.Query("doc.Title", null, null),
                 Is.EqualTo(new[] { "query", "doc.Title", "--json" }));
         }
 
@@ -49,19 +49,19 @@ namespace RvtDevHarness.Tests.Unit
         public void Query_WithEmptyUsings_OmitsTheUsingOption()
         {
             Assert.That(
-                HarnessToolArgs.Query("doc.Title", new string[0], null, null, null),
+                HarnessToolArgs.Query("doc.Title", new string[0], null),
                 Is.EqualTo(new[] { "query", "doc.Title", "--json" }));
         }
 
         [Test]
         public void Eval_WithTransaction_EmitsTransactionAfterUsings()
         {
-            var args = HarnessToolArgs.Eval("doc.Delete(id);", "Cleanup", new[] { "System.IO" }, 7, "2025", 60);
+            var args = HarnessToolArgs.Eval("doc.Delete(id);", "Cleanup", new[] { "System.IO" }, 60, "S", "rollback");
 
             Assert.That(args, Is.EqualTo(new[]
             {
-                "eval", "doc.Delete(id);", "--json", "--using", "System.IO", "--transaction", "Cleanup",
-                "--timeout", "60", "--pid", "7", "--revit-version", "2025",
+                "eval", "doc.Delete(id);", "--json", "--using", "System.IO", "--transaction", "Cleanup", "--on-warning", "rollback",
+                "--timeout", "60", "--session", "S",
             }));
         }
 
@@ -69,7 +69,7 @@ namespace RvtDevHarness.Tests.Unit
         public void Eval_WithoutTransaction_OmitsTheTransactionOption()
         {
             Assert.That(
-                HarnessToolArgs.Eval("1+1", null, null, null, null, null),
+                HarnessToolArgs.Eval("1+1", null, null, null),
                 Is.EqualTo(new[] { "eval", "1+1", "--json" }));
         }
 
@@ -78,13 +78,13 @@ namespace RvtDevHarness.Tests.Unit
         {
             var args = HarnessToolArgs.Preview(
                 "doc.Create.NewFamilyInstance(...);", "Add duct", "wide", append: true,
-                usings: new[] { "System.IO" }, pid: 7, revitVersion: "2025", timeoutSeconds: 60);
+                usings: new[] { "System.IO" }, timeoutSeconds: 60, session: "S");
 
             Assert.That(args, Is.EqualTo(new[]
             {
                 "preview", "doc.Create.NewFamilyInstance(...);", "--json", "--using", "System.IO",
                 "--transaction", "Add duct", "--label", "wide", "--append",
-                "--timeout", "60", "--pid", "7", "--revit-version", "2025",
+                "--timeout", "60", "--session", "S",
             }));
         }
 
@@ -92,7 +92,7 @@ namespace RvtDevHarness.Tests.Unit
         public void Preview_WithoutAppend_OmitsTheAppendFlag()
         {
             Assert.That(
-                HarnessToolArgs.Preview("x();", "T", "eval", append: false, usings: null, pid: null, revitVersion: null, timeoutSeconds: null),
+                HarnessToolArgs.Preview("x();", "T", "eval", append: false, usings: null, timeoutSeconds: null),
                 Is.EqualTo(new[] { "preview", "x();", "--json", "--transaction", "T", "--label", "eval" }));
         }
 
@@ -100,29 +100,29 @@ namespace RvtDevHarness.Tests.Unit
         public void Preview_WithBlankLabel_OmitsTheLabelOption()
         {
             Assert.That(
-                HarnessToolArgs.Preview("x();", "T", "  ", append: false, usings: null, pid: null, revitVersion: null, timeoutSeconds: null),
+                HarnessToolArgs.Preview("x();", "T", "  ", append: false, usings: null, timeoutSeconds: null),
                 Is.EqualTo(new[] { "preview", "x();", "--json", "--transaction", "T" }));
         }
 
         [Test]
-        public void PreviewClear_WithEveryOption_EmitsClearBeforeTheTarget()
+        public void PreviewClear_WithEveryOption_EmitsClearBeforeTheSession()
         {
             Assert.That(
-                HarnessToolArgs.PreviewClear(1234, "2024", 30),
-                Is.EqualTo(new[] { "preview", "--clear", "--json", "--timeout", "30", "--pid", "1234", "--revit-version", "2024" }));
+                HarnessToolArgs.PreviewClear(30, "S"),
+                Is.EqualTo(new[] { "preview", "--clear", "--json", "--timeout", "30", "--session", "S" }));
         }
 
         [Test]
         public void PreviewClear_WithNoOptions_EmitsOnlyClearAndJson()
         {
-            Assert.That(HarnessToolArgs.PreviewClear(null, null, null), Is.EqualTo(new[] { "preview", "--clear", "--json" }));
+            Assert.That(HarnessToolArgs.PreviewClear(null), Is.EqualTo(new[] { "preview", "--clear", "--json" }));
         }
 
         [Test]
         public void Run_WithRebuild_UsesReloadRunVerb()
         {
             Assert.That(
-                HarnessToolArgs.Run("Demo", rebuild: true, pid: null, revitVersion: null, timeoutSeconds: null),
+                HarnessToolArgs.Run("Demo", rebuild: true, timeoutSeconds: null),
                 Is.EqualTo(new[] { "reload-run", "Demo", "--json" }));
         }
 
@@ -130,15 +130,15 @@ namespace RvtDevHarness.Tests.Unit
         public void Run_WithoutRebuild_UsesRunVerb()
         {
             Assert.That(
-                HarnessToolArgs.Run("Demo", rebuild: false, pid: 5, revitVersion: "2024", timeoutSeconds: 90),
-                Is.EqualTo(new[] { "run", "Demo", "--json", "--timeout", "90", "--pid", "5", "--revit-version", "2024" }));
+                HarnessToolArgs.Run("Demo", rebuild: false, timeoutSeconds: 90, session: "S"),
+                Is.EqualTo(new[] { "run", "Demo", "--json", "--timeout", "90", "--session", "S" }));
         }
 
         [Test]
         public void Run_WithEmptyName_OmitsThePositionalName()
         {
             Assert.That(
-                HarnessToolArgs.Run("  ", rebuild: false, pid: null, revitVersion: null, timeoutSeconds: null),
+                HarnessToolArgs.Run("  ", rebuild: false, timeoutSeconds: null),
                 Is.EqualTo(new[] { "run", "--json" }));
         }
 
@@ -158,14 +158,14 @@ namespace RvtDevHarness.Tests.Unit
         public void ReloadCore_WithEveryOption_EmitsFullVector()
         {
             Assert.That(
-                HarnessToolArgs.ReloadCore(1234, "2024", 45),
-                Is.EqualTo(new[] { "reload-core", "--json", "--timeout", "45", "--pid", "1234", "--revit-version", "2024" }));
+                HarnessToolArgs.ReloadCore(45, "S"),
+                Is.EqualTo(new[] { "reload-core", "--json", "--timeout", "45", "--session", "S" }));
         }
 
         [Test]
         public void ReloadCore_WithNoOptions_EmitsOnlyJson()
         {
-            Assert.That(HarnessToolArgs.ReloadCore(null, null, null), Is.EqualTo(new[] { "reload-core", "--json" }));
+            Assert.That(HarnessToolArgs.ReloadCore(null), Is.EqualTo(new[] { "reload-core", "--json" }));
         }
 
         [Test]

@@ -217,6 +217,55 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(_out.ToString(), Does.Contain("Kind: eval"));
         }
 
+        private Dictionary<string, object?> Json() => (Dictionary<string, object?>)JsonCodec.Parse(_out.ToString())!;
+
+        [Test]
+        public void ACompileError_IsOneJsonDocument_WithTheAgentsLine()
+        {
+            GivenSession();
+            _compiler.ExitCode = ExitCodes.Failure;
+            _compiler.Diagnostics.Add(new RvtDevHarness.Cli.Snippets.SnippetDiagnostic { Stage = "compile", Code = "CS1061", Message = "no such member", Line = 2 });
+
+            var exit = RunEval("var a = 1;\ndoc.Nope();", "--revit-version", "2024", "--json");
+
+            Assert.That(exit, Is.EqualTo(ExitCodes.Failure));
+            Assert.That(_http.ExecuteCalls, Is.Zero);
+            var json = Json();
+            Assert.That(json["errorCode"], Is.EqualTo("compile-failed"));
+            Assert.That(json["change"], Is.EqualTo("none"));
+            var diagnostic = (Dictionary<string, object?>)((List<object?>)json["diagnostics"]!)[0]!;
+            Assert.That(diagnostic["line"], Is.EqualTo(2L));
+            Assert.That(diagnostic["source"], Is.EqualTo("doc.Nope();"));
+        }
+
+        [Test]
+        public void Eval_ATimeout_SaysTheChangeIsUnknown()
+        {
+            GivenSession();
+            _http.ExecuteResult = new PipeClientResult
+            {
+                ExitCode = ExitCodes.BusyOrTimeout, Error = new ErrorResponse { Code = ErrorCodes.Timeout, Message = "no answer" },
+            };
+
+            RunEval("DoWork();", "--revit-version", "2024", "--json");
+
+            Assert.That(Json()["change"], Is.EqualTo("unknown"));
+            Assert.That(Json()["next"], Does.Contain("Check the model"));
+        }
+
+        [Test]
+        public void OnWarning_IsPassedToTheWrapper_AndOnlyTheTwoValuesAreAccepted()
+        {
+            GivenSession();
+            GivenSuccessfulRun();
+
+            RunEval("DoWork();", "--revit-version", "2024", "--transaction", "T", "--on-warning", "rollback");
+            Assert.That(_compiler.LastWrapperSource, Does.Contain("new __SnippetRunner(app, false, \"T\", true)"));
+
+            Assert.That(RunEval("DoWork();", "--revit-version", "2024", "--on-warning", "ignore"), Is.EqualTo(ExitCodes.UsageOrConfig));
+            Assert.That(RunQuery("doc.Title", "--revit-version", "2024", "--on-warning", "report"), Is.EqualTo(ExitCodes.UsageOrConfig));
+        }
+
         [Test]
         public void TimeoutFlag_OverridesTheDefault()
         {
@@ -392,7 +441,7 @@ namespace RvtDevHarness.Tests.Unit
 
             RunEval("DoWork();", "--revit-version", "2024", "--transaction", "setup");
 
-            Assert.That(_compiler.LastWrapperSource, Does.Contain("new Transaction(doc, \"setup\")"));
+            Assert.That(_compiler.LastWrapperSource, Does.Contain("new __SnippetRunner(app, false, \"setup\", false).Run(__Body)"));
         }
 
         [Test]

@@ -5,13 +5,16 @@
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>RvtDevHarness.Mcp</AssemblyName>
     <RootNamespace>RvtDevHarness.Mcp</RootNamespace>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <!-- Roslyn compiles snippets and answers API lookups in this process; nothing of it is loaded inside Revit. -->
   <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
   </ItemGroup>
@@ -19,6 +22,10 @@
   <ItemGroup>
     <ProjectReference Include="..\RvtDevHarness.Cli\RvtDevHarness.Cli.csproj" />
     <ProjectReference Include="..\RvtDevHarness.Protocol\RvtDevHarness.Protocol.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RvtDevHarness.Tests.Unit" />
   </ItemGroup>
 
 </Project>
