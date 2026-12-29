@@ -325,11 +325,13 @@ is a **user-scope** registration, done once per machine; it covers every repo. S
 `RvtDevHarness.Mcp.exe` must already be deployed to `%LOCALAPPDATA%\RvtDevHarness\mcp\` (`install-mcp`,
 run from the RvtDevHarness repo).
 
-With that alone, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`, `harness_logs` and
-`harness_config` work from this repo. **Do not add this repo to `allowedRepos` or change `repo` in
+With that alone, `harness_sessions`, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
+`revit_preview_clear`, the `revit_doc_*` tools and `harness_logs` work from this repo.
+**Do not add this repo to `allowedRepos` or change `repo` in
 `%LOCALAPPDATA%\RvtDevHarness\mcp.json` just to connect**: the client bridge never checks either key.
 
-Only if you want `harness_build`, `revit_run` and `harness_test` to use **this** repo's `hotreload.json`:
+Only if you want `harness_build`, `revit_run`, `harness_test` and `harness_config` to use **this** repo's
+`hotreload.json`:
 set the top-level `"repo"` key in `mcp.json` to this repo's full path, add the same path to
 `"allowedRepos"` by hand (`install-mcp` does not do this for you), and restart Revit once. The
 ribbon-launched server takes its repo only from that key and checks it against `allowedRepos` once at
@@ -337,13 +339,13 @@ startup, so the server then serves this repo instead of the previous one. See th
 `.claude\skills\rvtharness\SKILL.md` ("MCP" section) for the exact rules (no reparse points,
 fully-qualified paths only). No MCP tool takes a `repo` argument.
 
-To commit a project-scope entry instead, run from the RvtDevHarness repo
-`rvtharness install-mcp --config-only --write-mcp-json <path to this repo>`. The written `.mcp.json` entry
-is portable (`${LOCALAPPDATA}`, `${CLAUDE_PROJECT_DIR:-.}`) and can be committed; the `claude mcp add ...`
+To commit a project-scope entry instead, run `rvtharness install-mcp --config-only --write-mcp-json` from
+this repo's root (from elsewhere, add the full path of the `.mcp.json` file, not the folder).
+The written `.mcp.json` entry is portable (`${LOCALAPPDATA}`, `${CLAUDE_PROJECT_DIR:-.}`) and can be committed; the `claude mcp add ...`
 command it prints and the Claude Desktop config entry use absolute, machine-specific paths and are not
-meant to be committed. Drop `--config-only` to also redeploy the exe (refused while any bridge is
-running). See the harness repo's `CONNECTIONS.md` and design doc §20 for the tool surface, ribbon
-labels, and Claude Desktop wiring.
+meant to be committed. To also redeploy the exe, run `install-mcp` from the RvtDevHarness repo without
+`--config-only` (refused while any bridge is running). See the harness repo's
+`CONNECTIONS.md` and design doc §20 for the tool surface, ribbon labels, and Claude Desktop wiring.
 
 ## References
 

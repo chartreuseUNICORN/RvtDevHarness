@@ -169,7 +169,7 @@ Register the bridge once for your user, and every Claude Code session in every r
 ```powershell
 # claude.exe is not on PATH when you only have the VS Code extension; it lives in the extension folder.
 $claude = (Get-ChildItem "$env:USERPROFILE\.vscode\extensions\anthropic.claude-code-*\resources\native-binary\claude.exe" |
-    Sort-Object FullName | Select-Object -Last 1).FullName
+    Sort-Object LastWriteTime | Select-Object -Last 1).FullName
 & $claude mcp add --scope user rvtharness -- "$env:LOCALAPPDATA\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe" stdio
 & $claude mcp get rvtharness
 ```
@@ -179,10 +179,12 @@ name (like this repo's) overrides the user entry; both start the same exe.
 
 What works from another repo:
 
-- `harness_status`, `revit_query`, `revit_eval`, `revit_preview`, `harness_logs` and `harness_config` do
-  not read any `hotreload.json`, so they work from any repo with no extra setup.
-- `harness_build`, `revit_run` and `harness_test` always use the `hotreload.json` of the repo named by
-  `repo` in `mcp.json` (step 2). The bridge's `--repo` argument does not change that.
+- `harness_sessions`, `harness_status`, `revit_query`, `revit_eval`, `revit_preview`,
+  `revit_preview_clear`, the `revit_doc_*` tools and `harness_logs` need no `hotreload.json` in the repo
+  you are in, so they work from any repo with no extra setup.
+- `harness_build`, `revit_run`, `harness_test`, `harness_config` and `harness_reload_core` always use the
+  `hotreload.json` of the repo named by `repo` in `mcp.json` (step 2), not the repo you are in. The
+  bridge's `--repo` argument does not change that.
 - **Do not add the other repo to `allowedRepos` or point `repo` at it** just to connect. `allowedRepos`
   is checked only by the ribbon-started server against its own `repo`; the client bridge never checks
   it. Change `repo` only if you want build/run/test to use that repo's `hotreload.json`, and then the
@@ -195,10 +197,12 @@ What works from another repo:
 
 Other ways to wire it up:
 
-- One repo only: `rvtharness install-mcp --config-only --write-mcp-json [PATH]` writes the same portable
-  entry into that repo's `.mcp.json`. Run it from inside the RvtDevHarness repo.
-- `install-mcp --print-config` prints the `claude mcp add` command for this machine without writing
-  anything.
+- One repo only: run `rvtharness install-mcp --config-only --write-mcp-json` from that repo's root. It
+  writes the same portable entry into the `.mcp.json` there. From anywhere else, pass the full path of the
+  file (not the folder): `--write-mcp-json C:\path\to\repo\.mcp.json`.
+- `install-mcp --config-only --print-config` prints a `claude mcp add` command for this machine without
+  writing anything. That command has no `--scope user`, so it registers the bridge only for the project
+  you run it in. Without `--config-only`, `install-mcp` also redeploys the exe.
 
 ## Put `rvtharness` on PATH
 
@@ -229,7 +233,8 @@ How Windows finds a command, and why a PATH entry is the right tool here:
   inherits the old environment, so restart VS Code itself.
 - Agents need a PATH entry. Profile aliases and functions never reach them.
 - Run `install-shim` and `install-mcp` from inside the RvtDevHarness repo; they find their build output
-  there. Keep the CLI, shim and MCP server from the same build, or calls fail with exit code 10.
+  there. (`install-mcp --config-only` needs no build output, so it runs from any folder.)
+- Keep the CLI, shim and MCP server from the same build, or calls fail with exit code 10.
 
 ## Troubleshooting
 

@@ -637,9 +637,9 @@ design doc §20.
 - **Client wiring — Claude Code:** for every repo, register once at user scope:
   `claude mcp add --scope user rvtharness -- "%LOCALAPPDATA%\RvtDevHarness\mcp\RvtDevHarness.Mcp.exe" stdio`
   (expand the path; see `CONNECTIONS.md`). Otherwise the repo's checked-in `.mcp.json` (project scope,
-  stdio transport; overrides the user entry). Query/eval/preview/status/logs/config work from any repo;
-  build/run/test always use the `mcp.json` `repo`. Adding a repo to `allowedRepos` does not help a client
-  connect — the bridge never checks it. **Never call the harness HTTP port (51200…) directly**: it needs
+  stdio transport; overrides the user entry). Sessions/status/query/eval/preview/doc/logs work from any
+  repo; build/run/test/config/reload-core always use the `mcp.json` `repo`. Adding a repo to
+  `allowedRepos` does not help a client connect — the bridge never checks it. **Never call the harness HTTP port (51200…) directly**: it needs
   the session token as a Bearer, so a direct call is rejected, and that is expected. Use the tools or the
   CLI. A custom agent with an explicit `tools:` list needs the `mcp__rvtharness__<tool>` names added.
   If `rvtharness` is "not recognized", run `scripts\install-cli.ps1` in the harness repo and restart
