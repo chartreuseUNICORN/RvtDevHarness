@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Protocol;
 using NUnit.Framework;
+using RvtDevHarness.Cli;
 using RvtDevHarness.Mcp;
 
 namespace RvtDevHarness.Tests.Unit
@@ -22,18 +23,6 @@ namespace RvtDevHarness.Tests.Unit
 
         // ---- fakes -------------------------------------------------------------------------------
 
-        private sealed class FakeLocator : ISessionLocator
-        {
-            public SessionLocation Next { get; set; } = SessionLocation.NotActive("fake: nothing active");
-            public List<int?> Requests { get; } = new List<int?>();
-
-            public SessionLocation Locate(int? preferredPid)
-            {
-                Requests.Add(preferredPid);
-                return Next;
-            }
-        }
-
         private sealed class FakeUpstream : IUpstream
         {
             public int Port { get; set; }
@@ -42,6 +31,7 @@ namespace RvtDevHarness.Tests.Unit
             public string? LastToolName { get; private set; }
             public IReadOnlyDictionary<string, object?>? LastArgs { get; private set; }
             public Exception? ThrowOnCall { get; set; }
+            public Task? DisposeBlocker { get; set; }
             public List<string> ToolNames { get; } = new List<string> { "harness_status", "revit_query" };
 
             public Task<IList<Tool>> ListToolsAsync(CancellationToken cancellationToken)
@@ -94,7 +84,7 @@ namespace RvtDevHarness.Tests.Unit
             public ValueTask DisposeAsync()
             {
                 Disposed = true;
-                return default;
+                return DisposeBlocker == null ? default : new ValueTask(DisposeBlocker);
             }
         }
 
@@ -103,17 +93,17 @@ namespace RvtDevHarness.Tests.Unit
 
         private sealed class Harness
         {
-            public FakeLocator Locator { get; } = new FakeLocator();
+            public FakeSessionSource Sessions { get; } = new FakeSessionSource();
             public StaticCatalog Catalog { get; } = new StaticCatalog();
             public List<FakeUpstream> Connected { get; } = new List<FakeUpstream>();
             public List<int> ConnectPorts { get; } = new List<int>();
             public List<string> Log { get; } = new List<string>();
             public Exception? ThrowOnConnect { get; set; }
 
-            public BridgeCore Build(string? defaultRepo = Repo, int? preferredPid = null)
+            public BridgeCore Build(string? defaultRepo = Repo, int? pinnedPid = null)
             {
                 return new BridgeCore(
-                    Locator,
+                    Sessions,
                     (port, ct) =>
                     {
                         ConnectPorts.Add(port);
@@ -128,7 +118,7 @@ namespace RvtDevHarness.Tests.Unit
                     Catalog,
                     defaultRepo,
                     Log.Add,
-                    preferredPid);
+                    pinnedPid);
             }
         }
 
@@ -136,6 +126,12 @@ namespace RvtDevHarness.Tests.Unit
         {
             return string.Join("\n", result.Content.OfType<TextContentBlock>().Select(c => c.Text));
         }
+
+        private static JsonElement Structured(CallToolResult result, string key) =>
+            result.StructuredContent!.Value.GetProperty(key);
+
+        private static Dictionary<string, JsonElement> Args(string key, object value) =>
+            new Dictionary<string, JsonElement> { [key] = JsonSerializer.SerializeToElement(value) };
 
         // ---- not active --------------------------------------------------------------------------
 
@@ -170,7 +166,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WhenNoServerIsActive_IsAnErrorNamingTheRibbonButton()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.NotActive("Revit is closed");
+            harness.Sessions.Set(FakeSessionSource.Off(100));
             await using var bridge = harness.Build();
 
             var result = await bridge.CallToolAsync("harness_status", null);
@@ -178,7 +174,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(result.IsError, Is.True);
             Assert.That(TextOf(result), Does.Contain("not active"));
             Assert.That(TextOf(result), Does.Contain("MCP Server"));
-            Assert.That(TextOf(result), Does.Contain("Revit is closed"));
+            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("mcp-off"));
             Assert.That(harness.ConnectPorts, Is.Empty);
         }
 
@@ -201,7 +197,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task ListToolsAsync_WhenTheServerIsActive_ReturnsTheUpstreamTools()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var result = await bridge.ListToolsAsync();
@@ -214,7 +210,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task ListResourcesAsync_WhenTheServerIsActive_ReturnsTheUpstreamResources()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var result = await bridge.ListResourcesAsync();
@@ -226,7 +222,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task ReadResourceAsync_WhenTheServerIsActive_ReturnsTheUpstreamBody()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var result = await bridge.ReadResourceAsync("rvtharness://skill");
@@ -238,7 +234,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WithNoRepoArgument_InjectsTheBridgeDefaultRepo()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var result = await bridge.CallToolAsync("harness_status", new Dictionary<string, JsonElement>());
@@ -254,7 +250,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WithAnExplicitRepoArgument_OverwritesItWithTheBridgeDefault()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var args = new Dictionary<string, JsonElement>
@@ -269,10 +265,10 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task CallToolAsync_WithNoDefaultRepoConfigured_ForwardsArgumentsUnchanged()
+        public async Task CallToolAsync_WithNoDefaultRepoConfigured_AddsOnlyTheChosenSession()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build(defaultRepo: null);
 
             await bridge.CallToolAsync("revit_query", new Dictionary<string, JsonElement>
@@ -281,14 +277,14 @@ namespace RvtDevHarness.Tests.Unit
             });
 
             var upstream = harness.Connected.Single();
-            Assert.That(upstream.LastArgs!.Keys, Is.EqualTo(new[] { "snippet" }));
+            Assert.That(upstream.LastArgs!.Keys, Is.EquivalentTo(new[] { "snippet", "session", "pid" }));
         }
 
         [Test]
         public async Task CallToolAsync_WithNoDefaultRepoConfigured_StripsAnyClientSuppliedRepoArgument()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build(defaultRepo: null);
 
             await bridge.CallToolAsync("revit_query", new Dictionary<string, JsonElement>
@@ -298,14 +294,14 @@ namespace RvtDevHarness.Tests.Unit
             });
 
             var upstream = harness.Connected.Single();
-            Assert.That(upstream.LastArgs!.Keys, Is.EqualTo(new[] { "snippet" }));
+            Assert.That(upstream.LastArgs!.Keys, Is.EquivalentTo(new[] { "snippet", "session", "pid" }));
         }
 
         [Test]
         public async Task CallToolAsync_WithAnUnknownToolName_IsAnErrorAndIsNeverForwarded()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var result = await bridge.CallToolAsync("rm_rf_slash", new Dictionary<string, JsonElement>());
@@ -319,7 +315,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WithAToolOnlyTheUpstreamAdvertises_IsForwarded()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             // Establish the connection, then teach the fake upstream a tool the compiled-in catalog lacks.
@@ -338,7 +334,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WhenTheUpstreamThrows_IsAnErrorAndDropsTheConnection()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             await bridge.ListToolsAsync();
@@ -357,7 +353,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_AfterAnUpstreamFailure_ReconnectsOnTheNextCall()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             await bridge.ListToolsAsync();
@@ -375,11 +371,11 @@ namespace RvtDevHarness.Tests.Unit
         public async Task ListToolsAsync_WhenTheSessionMovesToANewPort_ReconnectsThere()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             await bridge.ListToolsAsync();
-            harness.Locator.Next = SessionLocation.Active(200, 7600);
+            harness.Sessions.Set(FakeSessionSource.On(200, 7600));
 
             await bridge.ListToolsAsync();
 
@@ -392,11 +388,11 @@ namespace RvtDevHarness.Tests.Unit
         public async Task ListToolsAsync_WhenTheSessionDisappears_DropsTheConnectionAndFallsBackToTheCatalog()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             await bridge.ListToolsAsync();
-            harness.Locator.Next = SessionLocation.NotActive("Revit exited");
+            harness.Sessions.Set();
 
             var result = await bridge.ListToolsAsync();
 
@@ -408,7 +404,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task ListToolsAsync_WhenAnActiveSessionStaysPut_ReusesTheOneConnection()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             await bridge.ListToolsAsync();
@@ -422,7 +418,7 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WhenConnectingThrows_IsAnErrorAndTheNextCallRetries()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             harness.ThrowOnConnect = new System.Net.Http.HttpRequestException("no listener");
             await using var bridge = harness.Build();
 
@@ -437,21 +433,10 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public async Task Locate_IsAskedForThePreferredPidTheBridgeWasBuiltWith()
-        {
-            var harness = new Harness();
-            await using var bridge = harness.Build(preferredPid: 4242);
-
-            await bridge.ListToolsAsync();
-
-            Assert.That(harness.Locator.Requests, Is.EqualTo(new int?[] { 4242 }));
-        }
-
-        [Test]
         public async Task DisposeAsync_WithALiveConnection_DisposesTheUpstream()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             var bridge = harness.Build();
 
             await bridge.ListToolsAsync();
@@ -464,13 +449,300 @@ namespace RvtDevHarness.Tests.Unit
         public async Task CallToolAsync_WithAnEmptyName_IsAnErrorWithoutConnecting()
         {
             var harness = new Harness();
-            harness.Locator.Next = SessionLocation.Active(100, 7500);
+            harness.Sessions.Set(FakeSessionSource.On(100, 7500));
             await using var bridge = harness.Build();
 
             var result = await bridge.CallToolAsync(string.Empty, null);
 
             Assert.That(result.IsError, Is.True);
             Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        // ---- several sessions ---------------------------------------------------------------------
+
+        private static readonly SessionEntry A = FakeSessionSource.On(100, 7500);
+        private static readonly SessionEntry B = FakeSessionSource.On(200, 7600, "2025");
+
+        [Test]
+        public async Task HarnessSessions_WithNoneOneOrSeveral_IsAnsweredWithoutConnecting()
+        {
+            var harness = new Harness();
+            await using var bridge = harness.Build();
+
+            foreach (var entries in new[] { new SessionEntry[0], new[] { A }, new[] { A, B } })
+            {
+                harness.Sessions.Set(entries);
+                var result = await bridge.CallToolAsync("harness_sessions", null);
+
+                Assert.That(result.IsError, Is.False);
+                Assert.That(Structured(result, "exitCode").GetInt32(), Is.Zero);
+                Assert.That(
+                    Structured(result, "sessions").EnumerateArray().Select(e => e.GetProperty("session").GetString()),
+                    Is.EqualTo(entries.Select(e => e.Id)));
+            }
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task HarnessSessions_HidesTheWindowTitleOfASessionWithMcpOff()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(FakeSessionSource.Off(100, title: "Secret.rvt"), FakeSessionSource.On(200, 7600, title: "Open.rvt"));
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("harness_sessions", null);
+
+            Assert.That(result.StructuredContent!.Value.GetRawText() + TextOf(result), Does.Not.Contain("Secret"));
+            Assert.That(TextOf(result), Does.Contain("Open.rvt"));
+        }
+
+        [Test]
+        public async Task CallToolAsync_SeveralSessionsAndNoneNamed_RefusesWithTheDirectoryAndRunsNothing()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A, B);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_query", Args("snippet", "1"));
+
+            Assert.That(result.IsError, Is.True);
+            Assert.That(Structured(result, "exitCode").GetInt32(), Is.EqualTo(7));
+            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("ambiguous-session"));
+            Assert.That(Structured(result, "sessions").GetArrayLength(), Is.EqualTo(2));
+            Assert.That(TextOf(result), Does.Contain(A.Id).And.Contain(B.Id));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_NamedSessionsInterleaved_EachReachItsOwnServerOverItsOwnConnection()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A, B);
+            await using var bridge = harness.Build();
+
+            await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
+            await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
+            await bridge.CallToolAsync("revit_query", Args("pid", 100));
+            await bridge.CallToolAsync("revit_query", Args("revitVersion", "2025"));
+
+            Assert.That(harness.ConnectPorts, Is.EqualTo(new[] { 7500, 7600 }));
+            Assert.That(harness.Connected.Select(u => u.CallToolInvocations), Is.EqualTo(new[] { 2, 2 }));
+            Assert.That(harness.Connected.Any(u => u.Disposed), Is.False);
+        }
+
+        [Test]
+        public async Task CallToolAsync_OneSessionFails_LeavesTheOtherConnectionAlone()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A, B);
+            await using var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
+            await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
+            harness.Connected[0].ThrowOnCall = new System.Net.Http.HttpRequestException("boom");
+
+            var failed = await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
+            var other = await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
+
+            Assert.That(Structured(failed, "errorCode").GetString(), Is.EqualTo("mcp-unreachable"));
+            Assert.That(other.IsError, Is.False);
+            Assert.That(harness.Connected.Select(u => u.Disposed), Is.EqualTo(new[] { true, false }));
+        }
+
+        [Test]
+        public async Task CallToolAsync_WhileOneSessionIsStillConnecting_AnotherSessionAnswers()
+        {
+            var hang = new TaskCompletionSource<IUpstream>();
+            var sessions = new FakeSessionSource();
+            sessions.Set(A, B);
+            await using var bridge = new BridgeCore(
+                sessions,
+                (port, ct) => port == 7500 ? hang.Task : Task.FromResult<IUpstream>(new FakeUpstream { Port = port }),
+                new StaticCatalog(), Repo, _ => { });
+
+            var stuck = bridge.CallToolAsync("revit_query", Args("session", A.Id!));
+            var other = await bridge.CallToolAsync("revit_query", Args("session", B.Id!)).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(other.IsError, Is.False);
+            Assert.That(stuck.IsCompleted, Is.False);
+            hang.SetResult(new FakeUpstream());
+            Assert.That((await stuck).IsError, Is.False);
+        }
+
+        [Test]
+        public async Task CallToolAsync_AfterAnotherSessionWasUsed_AWriteMustNameTheOneThatIsLeft()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_eval", Args("snippet", "x"));
+
+            harness.Sessions.Set(B);
+            var write = await bridge.CallToolAsync("revit_eval", Args("snippet", "x"));
+            var again = await bridge.CallToolAsync("revit_eval", Args("snippet", "x"));
+            var read = await bridge.CallToolAsync("revit_query", Args("snippet", "x"));
+            var named = await bridge.CallToolAsync("revit_eval", Args("session", B.Id!));
+
+            Assert.That(Structured(write, "errorCode").GetString(), Is.EqualTo("session-changed"));
+            Assert.That(Structured(again, "errorCode").GetString(), Is.EqualTo("session-changed"), "one refusal must not clear it");
+            Assert.That(read.IsError, Is.False);
+            Assert.That(named.IsError, Is.False);
+        }
+
+        [Test]
+        public async Task CallToolAsync_AStampThatCannotBeReadRightNow_DoesNotCutThatSessionsConnection()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A, B);
+            await using var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_query", Args("session", A.Id!));
+
+            harness.Sessions.Set(new SessionEntry(100, null, null, "the session file could not be read"), B);
+            await bridge.CallToolAsync("revit_query", Args("session", B.Id!));
+
+            Assert.That(harness.Connected[0].Disposed, Is.False);
+        }
+
+        [Test]
+        public async Task CallToolAsync_AToolThatDoesNotTouchRevit_NeedsNoSession()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A, B);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("harness_build", null);
+
+            Assert.That(result.IsError, Is.False);
+            Assert.That(harness.ConnectPorts, Is.EqualTo(new[] { 7500 }));
+        }
+
+        [TestCase("pid", "100")]
+        [TestCase("pid", 1.5)]
+        [TestCase("session", 5)]
+        [TestCase("revitVersion", 2024)]
+        public async Task CallToolAsync_ASelectorOfTheWrongType_IsRefusedNotIgnored(string key, object value)
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_query", Args(key, value));
+
+            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("bad-arguments"));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_ForwardsTheChosenSession_SoATakenOverPortIsRefused()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            await bridge.CallToolAsync("revit_query", Args("snippet", "1"));
+
+            var sent = harness.Connected.Single().LastArgs!;
+            Assert.That(((JsonElement)sent["session"]!).GetString(), Is.EqualTo(A.Id));
+            Assert.That(((JsonElement)sent["pid"]!).GetInt32(), Is.EqualTo(100));
+        }
+
+        [TestCase("Session")]
+        [TestCase("session_id")]
+        [TestCase("PID")]
+        [TestCase("revit_version")]
+        [TestCase("sesion")]
+        [TestCase("session ")]
+        [TestCase("mcpPort")]
+        [TestCase("target")]
+        public async Task CallToolAsync_AMisspelledSelector_IsRefusedNotDropped(string key)
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_eval", Args(key, "2024-1-dead"));
+
+            Assert.That(Structured(result, "errorCode").GetString(), Is.EqualTo("bad-arguments"));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_AMisspelledSelectorOnAToolOnlyTheServerKnows_IsRefusedToo()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_future_tool", Args("Session", "2024-1-dead"));
+
+            Assert.That(TextOf(result), Does.Contain("did you mean 'session'"));
+            Assert.That(harness.ConnectPorts, Is.Empty);
+        }
+
+        [Test]
+        public async Task CallToolAsync_ASessionThatClosesWhileConnecting_DoesNotKeepOrUseTheConnection()
+        {
+            var hang = new TaskCompletionSource<IUpstream>();
+            var late = new FakeUpstream();
+            var sessions = new FakeSessionSource();
+            sessions.Set(A);
+            await using var bridge = new BridgeCore(sessions, (port, ct) => hang.Task, new StaticCatalog(), Repo, _ => { });
+
+            var stuck = bridge.CallToolAsync("revit_eval", Args("session", A.Id!));
+            sessions.Set();
+            await bridge.CallToolAsync("harness_sessions", null);
+            hang.SetResult(late);
+
+            Assert.That((await stuck).IsError, Is.True);
+            Assert.That(late.CallToolInvocations, Is.Zero);
+            Assert.That(late.Disposed, Is.True);
+        }
+
+        [Test]
+        public async Task DisposeAsync_WhileConnecting_DisposesTheLateConnection()
+        {
+            var hang = new TaskCompletionSource<IUpstream>();
+            var late = new FakeUpstream();
+            var sessions = new FakeSessionSource();
+            sessions.Set(A);
+            var bridge = new BridgeCore(sessions, (port, ct) => hang.Task, new StaticCatalog(), Repo, _ => { });
+
+            var stuck = bridge.CallToolAsync("revit_eval", null);
+            await bridge.DisposeAsync();
+            hang.SetResult(late);
+
+            Assert.That((await stuck).IsError, Is.True);
+            Assert.That(late.CallToolInvocations, Is.Zero);
+            Assert.That(late.Disposed, Is.True);
+        }
+
+        [Test]
+        public async Task HarnessSessions_WhileADroppedConnectionHangsOnClose_StillAnswers()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            var bridge = harness.Build();
+            await bridge.CallToolAsync("revit_query", null);
+            harness.Connected[0].DisposeBlocker = new TaskCompletionSource().Task;
+
+            harness.Sessions.Set();
+            var result = await bridge.CallToolAsync("harness_sessions", null).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(result.IsError, Is.False);
+            Assert.That(harness.Connected[0].Disposed, Is.True);
+        }
+
+        [Test]
+        public async Task CallToolAsync_WhenTheServerRejectsTheToken_IsExit10NotNotActive()
+        {
+            var harness = new Harness();
+            harness.Sessions.Set(A);
+            harness.ThrowOnConnect = new System.Net.Http.HttpRequestException("nope", null, System.Net.HttpStatusCode.Unauthorized);
+            await using var bridge = harness.Build();
+
+            var result = await bridge.CallToolAsync("revit_query", null);
+
+            Assert.That(Structured(result, "exitCode").GetInt32(), Is.EqualTo(10));
+            Assert.That(TextOf(result), Does.Not.Contain("not active"));
         }
     }
 }

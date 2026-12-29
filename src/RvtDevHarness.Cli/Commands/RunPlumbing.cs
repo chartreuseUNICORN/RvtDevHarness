@@ -64,6 +64,14 @@ namespace RvtDevHarness.Cli.Commands
         {
             if (values.TryGetValue("--pipe", out var pipeOverride))
             {
+                if (values.ContainsKey("--session"))
+                {
+                    return new TargetResolution
+                    {
+                        ExitCode = ExitCodes.UsageOrConfig,
+                        Message = "--pipe and --session both choose the target. Pass only one.",
+                    };
+                }
                 return new TargetResolution { PipeName = pipeOverride };
             }
 
@@ -81,8 +89,9 @@ namespace RvtDevHarness.Cli.Commands
                 pidArg = pidValue;
             }
             values.TryGetValue("--revit-version", out var revitVersionArg);
+            values.TryGetValue("--session", out var sessionArg);
 
-            var discovery = new RevitDiscovery(env).Discover(pidArg, revitVersionArg);
+            var discovery = new RevitDiscovery(env).Discover(pidArg, revitVersionArg, sessionArg);
             if (discovery.ExitCode != ExitCodes.Ok || discovery.Session == null)
             {
                 return new TargetResolution

@@ -6,7 +6,7 @@ using RvtDevHarness.Protocol;
 namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
-    /// <c>rvtharness reload-core [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]</c> —
+    /// <c>rvtharness reload-core [--session ID] [--pid N] [--revit-version V] [--timeout S] [--json] [--pipe NAME]</c> —
     /// hot-swaps the harness CORE (<c>RvtDevHarness.Core.dll</c>) inside a live Revit without a restart:
     /// build the config's <c>core</c> entry, send <c>core-reload</c> over the PIPE (HTTP lives in the core's
     /// half of the world and may be down mid-swap), then gate on the same freshness canary
@@ -22,7 +22,7 @@ namespace RvtDevHarness.Cli.Commands
 
         public int Run(string[] args, CliEnvironment env)
         {
-            var valueOptions = new[] { "--pid", "--revit-version", "--timeout", "--pipe" };
+            var valueOptions = new[] { "--session", "--pid", "--revit-version", "--timeout", "--pipe" };
             var flagOptions = new[] { "--json" };
 
             if (!ArgParsing.TryParse(args, valueOptions, flagOptions, out var values, out var flags, out var error))

@@ -12,10 +12,18 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase("2024", "net48")]
         [TestCase("2025", "net8.0-windows")]
         [TestCase("2026", "net8.0-windows")]
-        [TestCase("2030", "net8.0-windows")]
+        [TestCase("2027", "net10.0-windows")]
+        [TestCase("2028", "net10.0-windows")]
+        [TestCase("2030", "net10.0-windows")]
         public void TfmFor_MapsYearToFramework(string version, string expected)
         {
             Assert.That(RevitVersionMap.TfmFor(version), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void ExpandTokens_Tfm_ForRevit2027_IsNet10()
+        {
+            Assert.That(RevitVersionMap.ExpandTokens("bin/{tfm}", "2027"), Is.EqualTo("bin/net10.0-windows"));
         }
 
         [TestCase("2024", "24")]

@@ -6,7 +6,6 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RvtDevHarness.Cli;
-using RvtDevHarness.Protocol;
 
 namespace RvtDevHarness.Mcp
 {
@@ -17,7 +16,7 @@ namespace RvtDevHarness.Mcp
     /// <para>
     /// stdout is the protocol channel, so every logging provider is cleared and the console provider is
     /// reconfigured to write to stderr at every level. Nothing in this file, in <see cref="BridgeCore"/> or
-    /// in <see cref="SessionLocator"/> writes to <see cref="Console.Out"/>.
+    /// in <see cref="SessionRouter"/> writes to <see cref="Console.Out"/>.
     /// </para>
     /// </summary>
     public static class StdioHost
@@ -27,7 +26,7 @@ namespace RvtDevHarness.Mcp
             " This connection is a bridge to a server that lives inside Revit: when Revit is closed or the " +
             "ribbon \"MCP Server\" button is off, the tools are still listed but every call returns an error " +
             "saying the RvtDevHarness MCP server is not active - ask the user to click that button rather " +
-            "than retrying.";
+            "than retrying. harness_sessions always works, whatever state Revit is in.";
 
         public static async Task<int> RunAsync(BridgeOptions o)
         {
@@ -37,13 +36,9 @@ namespace RvtDevHarness.Mcp
             }
 
             var catalog = new StaticCatalog();
-            var locator = new SessionLocator(
-                new ProcessLister(),
-                SessionStamp.TryLoad,
-                SessionStampFiles.ListPids);
 
             await using var bridge = new BridgeCore(
-                locator,
+                SessionDirectory.CreateDefault(),
                 McpClientUpstream.ConnectAsync,
                 catalog,
                 RepoPath.Normalize(o.Repo ?? Environment.CurrentDirectory),

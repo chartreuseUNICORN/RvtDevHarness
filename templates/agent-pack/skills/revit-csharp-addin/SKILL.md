@@ -1,6 +1,6 @@
 ---
 name: revit-csharp-addin
-description: Builds and structures C# Revit add-ins - csproj multi-targeting (net48 for Revit 2024, net8 for 2025+), `Debug R24`/`Debug R25` configurations, Nice3point reference-only API packages, .addin manifests, deployment with SkipAddinDeploy, assembly and dependency conflicts, AssemblyLoadContext on 2025+, version differences including 64-bit ElementId, and wiring a project to the RvtDevHarness hot-reload loop. Use when creating or editing a Revit add-in csproj or manifest, adding a NuGet dependency, building for a Revit year, or diagnosing MissingMethodException, FileLoadException, "Assembly version conflict", MSB3027, or an add-in that fails at Revit startup.
+description: Builds and structures C# Revit add-ins - csproj multi-targeting (net48 for Revit 2023/2024, net8 for 2025/2026, net10 for 2027), `Debug R23`..`Debug R27` configurations, Nice3point reference-only API packages, .addin manifests, deployment with SkipAddinDeploy, assembly and dependency conflicts, AssemblyLoadContext on 2025+, version differences including 32-bit ElementId on 2023 and 64-bit after, and wiring a project to the RvtDevHarness hot-reload loop. Use when creating or editing a Revit add-in csproj or manifest, adding a NuGet dependency, building for a Revit year, or diagnosing MissingMethodException, FileLoadException, "Assembly version conflict", MSB3027, or an add-in that fails at Revit startup.
 ---
 
 # Revit C# add-ins: build, load, multi-version
@@ -38,8 +38,10 @@ dotnet build src\MyAddin\MyAddin.csproj -c "Debug R25" -p:SkipAddinDeploy=true  
 
 ## Project rules (details: [references/project-setup.md](references/project-setup.md))
 
-- One csproj, configuration-driven: `Debug R24` -> `net48`, `Debug R25`/`Debug R26` ->
-  `net8.0-windows`, `PlatformTarget` x64, `EnableDynamicLoading=true` on net8.
+- One csproj, configuration-driven: `Debug R23`/`Debug R24` -> `net48`, `Debug R25`/`Debug R26` ->
+  `net8.0-windows`, `Debug R27` -> `net10.0-windows`, `PlatformTarget` x64,
+  `EnableDynamicLoading=true` on net8 and later. The plain `Debug`/`Release` configuration means
+  Revit 2024.
 - Reference Revit through `Nice3point.Revit.Api.RevitAPI` / `RevitAPIUI` (and `AdWindows` for ribbon
   chrome) with `ExcludeAssets=runtime`; nothing Revit ships may be copied into bin.
 - Pinning versus floating those packages is an open disagreement between recorded templates. Current

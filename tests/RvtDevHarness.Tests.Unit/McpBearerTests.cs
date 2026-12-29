@@ -615,7 +615,7 @@ namespace RvtDevHarness.Tests.Unit
 
             var tools = await client.ListToolsAsync();
 
-            Assert.That(tools.Count, Is.EqualTo(11));
+            Assert.That(tools.Count, Is.EqualTo(17));
         }
 
         [Test]
@@ -942,7 +942,7 @@ namespace RvtDevHarness.Tests.Unit
                 await using var upstream = await McpClientUpstream.ConnectAsync(_port, LiveRevit(FakeRevitPid), cts.Token);
                 var tools = await upstream.ListToolsAsync(cts.Token);
 
-                Assert.That(tools.Count, Is.EqualTo(11), "the bridge reached the real server directly, with the bearer");
+                Assert.That(tools.Count, Is.EqualTo(17), "the bridge reached the real server directly, with the bearer");
             }
             finally
             {

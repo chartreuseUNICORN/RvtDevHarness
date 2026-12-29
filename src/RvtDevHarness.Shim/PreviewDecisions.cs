@@ -82,7 +82,16 @@ namespace RvtDevHarness.Shim
                     return Result.Cancelled;
                 }
 
-                return Replay(uiApp, option, ref message);
+                var approval = StartupApprovalRail.Capture();
+                try
+                {
+                    return Replay(uiApp, option, ref message);
+                }
+                finally
+                {
+                    // Around the whole replay, so it also covers the impl's unload.
+                    StartupApprovalRail.RemoveIfChanged(approval, option.ClassName);
+                }
             }
             catch (Exception ex)
             {
@@ -446,7 +455,12 @@ namespace RvtDevHarness.Shim
             {
                 if (id != null)
                 {
+#if R23
+                    // Revit 2023's ElementId has no Value (64-bit arrives in 2024); IntegerValue is its 32-bit accessor.
+                    into.Add(id.IntegerValue);
+#else
                     into.Add(id.Value);
+#endif
                 }
             }
         }

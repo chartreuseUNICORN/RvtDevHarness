@@ -165,6 +165,19 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(refusalReturn.Index, Is.LessThan(refresh.Index));
         }
 
+        // ---- Startup Settings ----
+
+        [Test]
+        public void StartupSettings_GuardIsTheFirstThingInTheMethod_BeforeTheFormOpens()
+        {
+            var code = Code("EditStartupSettingsCommand.cs");
+            var sequence = ExecuteEntry + @"try\s*\{\s*"
+                + GuardBlock("StartupSettings", @"commandData\s*!=\s*null", EmptyMessageRefusal)
+                + @"\s*var\s+handler\s*=\s*HarnessEventHandlerState\.Handler;";
+
+            Assert.That(Regex.Matches(code, sequence).Count, Is.EqualTo(1));
+        }
+
         // ---- Accept (ribbon button and options bar share PreviewDecisions.Accept) ----
 
         [Test]
@@ -258,7 +271,7 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void TryAllow_IsCalledExactlyThreeTimes_InExactlyTheThreeGuardedFiles()
+        public void TryAllow_IsCalledExactlyOnce_InExactlyTheFourGuardedFiles()
         {
             var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
             foreach (var file in ShimCode.AllShimFiles())
@@ -278,6 +291,7 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(callers, Is.EqualTo(new SortedDictionary<string, int>(StringComparer.Ordinal)
             {
                 ["AllowSaveAndSyncCommand.cs"] = 1,
+                ["EditStartupSettingsCommand.cs"] = 1,
                 ["OpenTransactionGateCommand.cs"] = 1,
                 ["PreviewDecisions.cs"] = 1,
             }));
@@ -299,6 +313,7 @@ namespace RvtDevHarness.Tests.Unit
             {
                 "AllowSaveAndSyncCommand.cs",
                 "CommandInvoker.cs",
+                "EditStartupSettingsCommand.cs",
                 "HarnessEventHandler.cs",
                 "OpenTransactionGateCommand.cs",
                 "PreviewDecisions.cs",
@@ -367,7 +382,7 @@ namespace RvtDevHarness.Tests.Unit
         // Every IExternalCommand the shim ships. A new one must be added here (and so pass the pin below).
         private static readonly string[] ShimCommandFiles =
         {
-            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs",
+            "AcceptChangeCommand.cs", "AllowSaveAndSyncCommand.cs", "EditStartupSettingsCommand.cs",
             "NextOptionCommand.cs", "OpenTransactionGateCommand.cs", "PrevOptionCommand.cs",
             "ReRunLastCommand.cs", "RejectChangeCommand.cs", "ToggleMcpServerCommand.cs",
         };
@@ -571,6 +586,16 @@ namespace RvtDevHarness.Tests.Unit
         [TestCase(@"(?<!void\s+)\bIssueReplayPermit\b", "PreviewDecisions.cs=1")]
         [TestCase(@"(?<!void\s+)\bRestoreGateClosed\b", "RailSnapshot.cs=3")]
         [TestCase(@"\bSaveSyncGuardState\s*\.\s*Set\b", "RailSnapshot.cs=2;SaveSyncGuard.cs=2")]
+        // startup.json: the startup-only openers, each behind the one-shot StartupRailSeal. Only OnStartup applies
+        // them, and only OnStartup seals; the seal's two gated writes are the gate's and the guard flag's own.
+        [TestCase(@"\bTransactionGate\s*\.\s*OpenAtStartup\b", "ShimApp.cs=1")]
+        [TestCase(@"\bSaveSyncGuard\s*\.\s*AllowAtStartup\b", "ShimApp.cs=1")]
+        [TestCase(@"\bSaveSyncGuardState\s*\.\s*TryLiftAtStartup\b", "SaveSyncGuard.cs=1")]
+        [TestCase(@"\bStartupRailSeal\s*\.\s*Seal\b", "ShimApp.cs=1")]
+        // The approval record: one writer, reached by OK on the one form.
+        [TestCase(@"\bStartupApproval\s*\.\s*Store\b", "StartupSettingsForm.cs=1")]
+        [TestCase(@"\bStartupSettingsForm\s*\.\s*Save\b", "StartupSettingsWindow.cs=1")]
+        [TestCase(@"\bStartupRailSeal\s*\.\s*TryApplyBeforeSeal\b", "SaveSyncGuardState.cs=1;TransactionGate.cs=1")]
         public void RaisePrimitives_HaveExactlyTheExpectedCallers_ShimWide(string primitive, string expected)
         {
             var callers = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -642,6 +667,10 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(Regex.Matches(Code("TransactionGate.cs"), @"\bOpen\b").Count, Is.EqualTo(1), "TransactionGate.Open: the declaration, no self-call");
             Assert.That(Regex.Matches(Code("SaveSyncGuard.cs"), @"\bAllow\b").Count, Is.EqualTo(1), "SaveSyncGuard.Allow: the declaration, no self-call");
             Assert.That(Regex.Matches(Code("SaveSyncGuardState.cs"), @"\bSet\b").Count, Is.EqualTo(1), "SaveSyncGuardState.Set: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("TransactionGate.cs"), @"\bOpenAtStartup\b").Count, Is.EqualTo(1), "TransactionGate.OpenAtStartup: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("SaveSyncGuard.cs"), @"\bAllowAtStartup\b").Count, Is.EqualTo(1), "SaveSyncGuard.AllowAtStartup: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("SaveSyncGuardState.cs"), @"\bTryLiftAtStartup\b").Count, Is.EqualTo(1), "SaveSyncGuardState.TryLiftAtStartup: the declaration, no self-call");
+            Assert.That(Regex.Matches(Code("StartupRailSeal.cs"), @"\bSeal\s*\(").Count, Is.EqualTo(1), "StartupRailSeal.Seal: the declaration, no self-call");
         }
 
         // F1: `using static` would let a file call Open()/Allow()/Set() unqualified, so none of the qualified

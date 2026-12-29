@@ -263,7 +263,7 @@ namespace RvtDevHarness.Cli.Commands
         /// repo root is found by <see cref="FindSourceRepoRoot"/>, then — among the <c>src\RvtDevHarness.Shim\bin</c> subdirs
         /// that contain <see cref="ShimDllName"/> — only those matching <paramref name="revitVersion"/> are
         /// kept (the expected TFM segment plus either the "Debug R{rv}"/"Release R{rv}" segment, or, for
-        /// Revit ≤ 2024 only, the legacy plain "Debug"/"Release" + net48 layout), and the newest survivor wins.
+        /// Revit 2024 only (the csproj's fallback year), the legacy plain "Debug"/"Release" + net48 layout), and the newest survivor wins.
         /// This stops a mixed R24/R25 bin from deploying the wrong target framework's shim.
         /// </summary>
         private static string? ResolveSourceDir(
@@ -310,7 +310,7 @@ namespace RvtDevHarness.Cli.Commands
         /// <summary>
         /// Among the <paramref name="binRoot"/> subdirectories that contain <see cref="ShimDllName"/>, returns
         /// the newest one whose relative path matches <paramref name="revitVersion"/>'s expected TFM plus a
-        /// "Debug R{rv}"/"Release R{rv}" segment (or, for Revit ≤ 2024, the legacy "Debug"/"Release" + net48
+        /// "Debug R{rv}"/"Release R{rv}" segment (or, for Revit 2024 only (the csproj's fallback year), the legacy "Debug"/"Release" + net48
         /// layout). Returns null after setting <paramref name="detail"/> — with the exact rebuild command —
         /// when the version is not a 4-digit year or no directory survives the filter. Internal for testing.
         /// </summary>
@@ -328,7 +328,7 @@ namespace RvtDevHarness.Cli.Commands
                 detail = ex.Message + " Pass --source <dir> pointing at the shim's bin output.";
                 return null;
             }
-            var allowLegacyLayout = string.CompareOrdinal(revitVersion, "2024") <= 0;
+            var allowLegacyLayout = revitVersion == "2024";
             var buildHint = $"dotnet build src\\RvtDevHarness.Shim\\RvtDevHarness.Shim.csproj -c \"Debug R{shortRv}\"";
 
             var survivor = Directory
@@ -352,7 +352,7 @@ namespace RvtDevHarness.Cli.Commands
         /// <summary>
         /// True when <paramref name="candidateDir"/>'s path relative to <paramref name="binRoot"/> carries the
         /// expected TFM segment AND a matching configuration segment: "Debug R{rv}"/"Release R{rv}", or — only
-        /// when <paramref name="allowLegacyLayout"/> (Revit ≤ 2024) — the legacy plain "Debug"/"Release".
+        /// when <paramref name="allowLegacyLayout"/> (Revit 2024 only, the csproj's fallback year) — the legacy plain "Debug"/"Release".
         /// </summary>
         private static bool MatchesVersion(
             string binRoot, string candidateDir, string expectedTfm, string shortRv, bool allowLegacyLayout)

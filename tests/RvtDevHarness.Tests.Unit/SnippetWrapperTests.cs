@@ -150,6 +150,18 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
+        public void Preview_FailurePreprocessor_UsesIntegerValueOnR23AndValueElsewhere()
+        {
+            // Revit 2023's ElementId is 32-bit only (no .Value); the scratch project defines R23 for it.
+            // The non-R23 line must stay exactly as it was.
+            var code = Preview("DoWork();", "demo").Replace("\r\n", "\n");
+
+            const string r23 = "                    foreach (var id in m.GetFailingElementIds()) { ids.Add(id.IntegerValue.ToString()); }";
+            const string original = "                    foreach (var id in m.GetFailingElementIds()) { ids.Add(id.Value.ToString()); }";
+            Assert.That(code, Does.Contain("#if R23\n" + r23 + "\n#else\n" + original + "\n#endif\n"));
+        }
+
+        [Test]
         public void Preview_ReportsARevitRefusalWithTheFixedPrefix()
         {
             var code = Preview("DoWork();", "demo");

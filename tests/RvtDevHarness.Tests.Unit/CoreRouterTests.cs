@@ -239,11 +239,14 @@ namespace RvtDevHarness.Tests.Unit
         }
 
         [Test]
-        public void CoreOpNames_AreExactlyStatus_AndSatisfyTheNameRule()
+        public void CoreOpNames_AreExactlyStatusAndTheDocOps_AndSatisfyTheNameRule()
         {
             var router = new CoreRouter(new FakeHarnessKernel(), new CoreStatus());
 
-            Assert.That(router.CoreOpNames, Is.EquivalentTo(new[] { "status" }));
+            Assert.That(router.CoreOpNames, Is.EquivalentTo(new[]
+            {
+                "status", "doc.list", "doc.recent", "doc.open", "doc.switch", "doc.close",
+            }));
 
             foreach (var name in router.CoreOpNames)
             {
@@ -257,6 +260,83 @@ namespace RvtDevHarness.Tests.Unit
                     Assert.That(ok, Is.True, "char '" + c + "' in '" + name + "'");
                 }
             }
+        }
+
+        [Test]
+        public void CoreDocList_IsRoutedThroughDispatch_WithOnQueued()
+        {
+            var session = new DocFakeSession().Add("a", @"C:\m\a.rvt", active: true);
+            var kernel = new FakeHarnessKernel { UiApp = session, InvokeOnQueued = true };
+            var core = StartedCore(kernel);
+            var queued = 0;
+
+            var result = core.HandleRequest("core.doc.list", "{\"v\":2,\"op\":\"core.doc.list\",\"id\":\"d1\",\"timeoutMs\":60000}", () => queued++)
+                as CoreResultResponse;
+
+            Assert.That(result, Is.Not.Null);
+            Assert.That(result!.Ok, Is.True);
+            Assert.That(result.Op, Is.EqualTo("core.doc.list"));
+            var data = (System.Collections.Generic.Dictionary<string, object?>)JsonCodec.Parse(result.Data)!;
+            Assert.That(data["count"], Is.EqualTo(1L));
+            Assert.That(kernel.DispatchCalls, Is.EqualTo(1));
+            Assert.That(kernel.LastRequestId, Is.EqualTo("d1"));
+            Assert.That(kernel.LastTimeoutMs, Is.EqualTo(60000L));
+            Assert.That(queued, Is.EqualTo(1), "the router hands the transport's onQueued to the doc op");
+        }
+
+        [TestCase("core.doc.open", "{\"path\":\"C:\\\\m\\\\a.rvt\"}")]
+        [TestCase("core.doc.switch", "{\"title\":\"a\"}")]
+        [TestCase("core.doc.close", "{\"title\":\"a\"}")]
+        public void CoreDocMutatingOps_AreGateClosed_WhenTheKernelGateIsClosed(string op, string body)
+        {
+            // FakeHarnessKernel's gate is always closed.
+            var session = new DocFakeSession().Add("a", @"C:\m\a.rvt", active: true);
+            var kernel = new FakeHarnessKernel { UiApp = session };
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest(op, body, null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null);
+            Assert.That(error!.Code, Is.EqualTo(ErrorCodes.GateClosed));
+            Assert.That(session.Calls, Is.Empty);
+        }
+
+        [Test]
+        public void CoreDocRecent_DoesNotDispatch()
+        {
+            // Audit M5: a fake reader, so this routing test never reads the real user's Revit.ini.
+            var kernel = new FakeHarnessKernel();
+            var readerCalls = 0;
+            var router = new CoreRouter(kernel, new CoreStatus(), version =>
+            {
+                readerCalls++;
+                return new RvtDevHarness.Core.Docs.RecentFileSnapshot { RevitVersion = version };
+            });
+
+            var result = router.Route("core.doc.recent", "{}", null) as CoreResultResponse;
+
+            Assert.That(result, Is.Not.Null);
+            Assert.That(result!.Ok, Is.True);
+            Assert.That(result.Op, Is.EqualTo("core.doc.recent"));
+            Assert.That(readerCalls, Is.EqualTo(1), "the injected reader, not the real Revit.ini, answered");
+            Assert.That(kernel.DispatchCalls, Is.Zero);
+        }
+
+        [TestCase("core.doc")]
+        [TestCase("core.doc.")]
+        [TestCase("core.Doc.list")]
+        [TestCase("core.doc.LIST")]
+        [TestCase("core.doc.save")]
+        public void CoreDoc_UnregisteredShapes_AreUnknownOps(string op)
+        {
+            var kernel = new FakeHarnessKernel();
+            var core = StartedCore(kernel);
+
+            var error = core.HandleRequest(op, "{}", null) as ErrorResponse;
+
+            Assert.That(error, Is.Not.Null);
+            Assert.That(error!.Message, Is.EqualTo("unknown op '" + op + "'"));
+            Assert.That(kernel.DispatchCalls, Is.Zero);
         }
 
         [Test]

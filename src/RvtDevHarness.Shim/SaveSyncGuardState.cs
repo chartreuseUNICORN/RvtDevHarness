@@ -29,5 +29,17 @@ namespace RvtDevHarness.Shim
         {
             _active = active;
         }
+
+        /// <summary>
+        /// Lifts the guard at Revit start, ONLY while <see cref="StartupRailSeal"/> is unsealed (that is, only
+        /// inside <c>ShimApp.OnStartup</c>'s startup.json apply). Returns true when the flag was lowered and false
+        /// when the call was refused because the startup apply is already sealed, in which case nothing changes.
+        /// The one caller is <c>SaveSyncGuard.AllowAtStartup</c>, which owns the logging (source-pinned). It never
+        /// raises the guard either: re-arming stays the ribbon's and the tamper rail's job.
+        /// </summary>
+        internal static bool TryLiftAtStartup()
+        {
+            return StartupRailSeal.TryApplyBeforeSeal(() => _active = false);
+        }
     }
 }

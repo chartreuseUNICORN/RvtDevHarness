@@ -12,12 +12,16 @@
     name selects the Revit version, which selects the TFM and the Nice3point API package version. Every
     property the repo's Directory.Build.props would normally supply is set explicitly here, because the
     scratch directory is outside the repo tree.
+
+    Per-year compile symbols R23..R27 let snippet source use `#if R23` (ElementId is 32-bit only on 2023).
   -->
 
   <PropertyGroup>
-    <Configurations>Debug R24;Debug R25;Debug R26</Configurations>
+    <Configurations>Debug R23;Debug R24;Debug R25;Debug R26;Debug R27</Configurations>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R23'))">2023</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R25'))">2025</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R26'))">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' AND $(Configuration.Contains('R27'))">2027</RevitVersion>
     <RevitVersion Condition="'$(RevitVersion)' == ''">2024</RevitVersion>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>RvtSnippet</AssemblyName>
@@ -29,20 +33,36 @@
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
   </PropertyGroup>
 
+  <!-- Revit 2023 / net48. -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2023'">
+    <TargetFramework>net48</TargetFramework>
+    <DefineConstants>$(DefineConstants);R23</DefineConstants>
+  </PropertyGroup>
+
   <!-- Revit 2024 / net48. -->
   <PropertyGroup Condition="'$(RevitVersion)' == '2024'">
     <TargetFramework>net48</TargetFramework>
+    <DefineConstants>$(DefineConstants);R24</DefineConstants>
   </PropertyGroup>
 
   <!-- Revit 2025 / net8. EnableDynamicLoading emits the .deps.json required to hot-load a net8 impl. -->
   <PropertyGroup Condition="'$(RevitVersion)' == '2025'">
     <TargetFramework>net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R25</DefineConstants>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
 
   <!-- Revit 2026 / net8. -->
   <PropertyGroup Condition="'$(RevitVersion)' == '2026'">
     <TargetFramework>net8.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R26</DefineConstants>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <!-- Revit 2027 / net10 (the net10 TFM is the Nice3point choice for 2027). -->
+  <PropertyGroup Condition="'$(RevitVersion)' == '2027'">
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <DefineConstants>$(DefineConstants);R27</DefineConstants>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
 
@@ -50,6 +70,15 @@
        compiling against the oldest surface of a Revit year keeps it a subset of every installed point
        release, avoiding the "module RevitAPI of version X conflicts with preloaded version Y" journal
        error. ExcludeAssets=runtime because Revit itself supplies the assemblies at run time. -->
+  <ItemGroup Condition="'$(RevitVersion)' == '2023'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2023.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2023.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
   <ItemGroup Condition="'$(RevitVersion)' == '2024'">
     <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
@@ -71,6 +100,15 @@
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
     <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2026.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RevitVersion)' == '2027'">
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2027.0.*">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2027.0.*">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
   </ItemGroup>

@@ -731,6 +731,135 @@ namespace RvtDevHarness.Tests.Unit
             Assert.That(request.Token, Is.Null);
         }
 
+        // ---- WP-DOC: core.* replies are terminal through the general Execute ----------------------------------------
+
+        private static CoreOpRequest MakeCoreRequest() => new CoreOpRequest
+        {
+            Op = "core.doc.list",
+            Id = Guid.NewGuid().ToString("N").Substring(0, 8),
+            TimeoutMs = 60000,
+        };
+
+        [TestCase(true, ExitCodes.Ok)]
+        [TestCase(false, ExitCodes.Failure)]
+        public void CoreResult_IsTerminal_ReturnsPromptlyWithCoreSet(bool ok, int expectedExit)
+        {
+            // Ack first, as the shim does, then the core result: the client must stop here, not wait for the deadline.
+            using var server = new OneShotErrorServer(NewPipeName(), line =>
+                new AckResponse { Id = IdOf(line) }.Encode() + "\n" +
+                new CoreResultResponse { Id = IdOf(line), Op = "core.doc.list", Ok = ok, Data = "{\"count\":0}" }.Encode());
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+
+            var result = PipeClient.Execute(server.PipeName, MakeCoreRequest(), TimeSpan.FromSeconds(20));
+
+            watch.Stop();
+            Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)), "a core result must be terminal");
+            Assert.That(result.ExitCode, Is.EqualTo(expectedExit));
+            Assert.That(result.Core, Is.Not.Null);
+            Assert.That(result.Core!.Ok, Is.EqualTo(ok));
+            Assert.That(result.Core.Op, Is.EqualTo("core.doc.list"));
+            Assert.That(result.Core.Data, Is.EqualTo("{\"count\":0}"));
+            Assert.That(result.Result, Is.Null);
+            Assert.That(result.Preview, Is.Null);
+            Assert.That(result.Error, Is.Null);
+            Assert.That(result.TransportProblem, Is.Null);
+        }
+
+        [Test]
+        public void CoreRequest_IsSentWithTheEnvTokenAndOnlyItsSetFields()
+        {
+            SessionToken.EnvOverride = n => n == "RVTHARNESS_TOKEN" ? Hex : null;
+            using var server = new OneShotErrorServer(NewPipeName(), line =>
+                new CoreResultResponse { Id = IdOf(line), Op = "core.doc.switch", Ok = true, Data = "{}" }.Encode());
+            var request = MakeCoreRequest();
+            request.Op = "core.doc.switch";
+            request.Title = "a";
+
+            var result = PipeClient.Execute(server.PipeName, request, TimeSpan.FromSeconds(10));
+
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.Ok));
+            var sent = (Dictionary<string, object?>)JsonCodec.Parse(server.ReceivedLine!)!;
+            Assert.That(sent.Keys, Is.EquivalentTo(new[] { "v", "op", "id", "timeoutMs", "title", "token" }));
+            Assert.That(sent["token"], Is.EqualTo(Hex));
+            Assert.That(request.Token, Is.Null, "the caller's request object must not be left holding the token");
+        }
+
+        [Test]
+        public void EchoingPeer_CoreResult_NeverReturnsTheToken()
+        {
+            SessionToken.EnvOverride = n => n == "RVTHARNESS_TOKEN" ? Hex : null;
+            using var server = new OneShotErrorServer(NewPipeName(), line => new CoreResultResponse
+            {
+                Id = "id-" + line,
+                Op = "core.doc.list",
+                Ok = false,
+                Data = JsonCodec.Serialize(new Dictionary<string, object?>
+                {
+                    ["refused"] = "not-found",
+                    ["message"] = "echo " + line,
+                    ["nested"] = new List<object?> { new Dictionary<string, object?> { ["x"] = line } },
+                }),
+            }.Encode());
+
+            var result = PipeClient.Execute(server.PipeName, MakeCoreRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(server.SentLine, Does.Contain(Hex), "sanity: the peer echoed it back");
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.Failure));
+            Assert.That(result.Core, Is.Not.Null);
+            Assert.That(result.Core!.Data, Does.Not.Contain(Hex).IgnoreCase);
+            Assert.That(result.Core.Data, Does.Contain(PipeClient.RedactedText));
+            Assert.That(result.Core.Id, Does.Not.Contain(Hex).IgnoreCase);
+            Assert.That(result.Core.Encode(), Does.Not.Contain(Hex).IgnoreCase);
+        }
+
+        [Test]
+        public void EchoingPeer_CoreResult_JsonEscapedEcho_IsRedactedFromData()
+        {
+            // The literal scrub of the raw line cannot see a \u-escaped token; Data is re-serialized after parsing, so
+            // the token is literal there and the Redact(CoreResultResponse) text scrub catches it.
+            SessionToken.EnvOverride = n => n == "RVTHARNESS_TOKEN" ? Hex : null;
+            var esc = "\\u0061" + Hex.Substring(1);
+            using var server = new OneShotErrorServer(NewPipeName(), line =>
+                "{\"type\":\"result\",\"op\":\"core.doc.list\",\"id\":\"" + IdOf(line) + "\",\"ok\":true,\"data\":{\"message\":\"echo " + esc + "\"}}");
+
+            var result = PipeClient.Execute(server.PipeName, MakeCoreRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(server.SentLine, Does.Not.Contain(Hex), "sanity: the raw line does not carry the literal token");
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.Ok));
+            Assert.That(result.Core!.Data, Does.Not.Contain(Hex).IgnoreCase);
+            Assert.That(result.Core.Data, Does.Contain("echo " + PipeClient.RedactedText));
+        }
+
+        [Test]
+        public void Execute_ErrorReplyToACoreRequest_MapsAsBefore()
+        {
+            using var server = new OneShotErrorServer(NewPipeName(), ErrorCodes.GateClosed, "the transaction gate is closed");
+
+            var result = PipeClient.Execute(server.PipeName, MakeCoreRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.GateClosed));
+            Assert.That(result.Error!.Code, Is.EqualTo(ErrorCodes.GateClosed));
+            Assert.That(result.Core, Is.Null);
+        }
+
+        [Test]
+        public void RunRequest_CoreResultLine_IsSkipped_RunResultIsReturned()
+        {
+            // Audit M1: a core.* result is terminal only for a core.* request; a run request keeps reading.
+            using var server = new OneShotErrorServer(NewPipeName(), line =>
+                new AckResponse { Id = IdOf(line) }.Encode() + "\n" +
+                new CoreResultResponse { Id = IdOf(line), Op = "core.doc.list", Ok = true, Data = "{\"count\":0}" }.Encode() + "\n" +
+                new RunResultResponse { Id = IdOf(line), Ok = true, Stamp = "s-run", DurationMs = 7 }.Encode());
+
+            var result = PipeClient.ExecuteRun(server.PipeName, MakeRequest(), TimeSpan.FromSeconds(10));
+
+            Assert.That(result.ExitCode, Is.EqualTo(ExitCodes.Ok));
+            Assert.That(result.Core, Is.Null, "a core result must not end a run request");
+            Assert.That(result.Result, Is.Not.Null);
+            Assert.That(result.Result!.Stamp, Is.EqualTo("s-run"));
+            Assert.That(result.TransportProblem, Is.Null);
+        }
+
         /// <summary>
         /// A one-shot named-pipe server that reads one request line and answers one error. Separate from
         /// <see cref="FakeShimServer"/> so the unauthorized / py-host-unavailable rows need no new fake behavior.

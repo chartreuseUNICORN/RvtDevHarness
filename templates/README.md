@@ -165,7 +165,10 @@ are expanded by `RvtDevHarness.Protocol.RevitVersionMap` for the *effective* Rev
 | `{tfm}` | target framework moniker | `net48` | `net8.0-windows` |
 | `{configuration}` | the entry's **own** expanded `configuration` (only valid inside `assemblyPath`) | `Debug R24` | `Debug R25` |
 
-Supported year range: **2019–2099** (`≤2024` → `net48`, `≥2025` → `net8.0-windows`). An unknown
+`{tfm}` is `net10.0-windows` for 2027.
+
+Accepted year range: **2019–2099**; supported and tested: **2023–2027** (2027 build + unit tests
+only). TFM by year: `≤2024` → `net48`, `2025`-`2026` → `net8.0-windows`, `≥2027` → `net10.0-windows`. An unknown
 token, or a version that is not a 4-digit year, is left untouched so the CLI can report it rather
 than silently mis-resolving.
 
@@ -180,6 +183,8 @@ assemblyPath:   "path/to/YourAddin/bin/{configuration}/{tfm}/YourAddin.dll"
   `path/to/YourAddin/bin/Debug R24/net48/YourAddin.dll`
 - **Revit 2025** → `configuration` = `Debug R25`; `assemblyPath` =
   `path/to/YourAddin/bin/Debug R25/net8.0-windows/YourAddin.dll`
+- **Revit 2027** → `configuration` = `Debug R27`; `assemblyPath` =
+  `path/to/YourAddin/bin/Debug R27/net10.0-windows/YourAddin.dll`
 
 (Note `{configuration}` in `assemblyPath` expands to the **already-expanded** `configuration` value,
 so the two stay in lockstep — see the sample `hotreload.json` in this repo's root for a live
@@ -189,7 +194,7 @@ multi-command example.)
 
 Model your hot-loadable csproj on `samples\RvtDevHarness.SampleAddin\RvtDevHarness.SampleAddin.csproj`:
 
-- **Multi-Configuration**: `Debug R24` (net48) / `Debug R25`, `Debug R26` (net8.0-windows), derived
+- **Multi-Configuration**: `Debug R23`, `Debug R24` (net48) / `Debug R25`, `Debug R26` (net8.0-windows) / `Debug R27` (net10.0-windows), derived
   `RevitVersion` per Configuration.
 - **`EnableDynamicLoading=true`** on the net8 (2025+) variants — this makes the build emit the
   `.deps.json` the ALC's `AssemblyDependencyResolver` needs.
@@ -288,7 +293,7 @@ Anything that outlives `Execute` leaks (net48: for the session; .NET 8: pins the
 | **4** | shim stale (rebuilt/redeployed since Revit started → human restarts Revit) |
 | **5** | busy / `ExternalEvent` timeout (Revit likely parked on a modal dialog) |
 | **6** | stale impl load (freshness-canary mismatch) |
-| **7** | usage / config error, or ambiguous session (multiple sessions → pass `--pid`) |
+| **7** | usage / config error, or ambiguous session (multiple sessions → `rvtharness sessions`, then pass `--session`) |
 | **8** | transaction gate closed (a human must click the RvtDevHarness ribbon gate toggle; it reads 'Gate CLOSED' and one click opens it) |
 | **9** | core contract mismatch (reinstall the shim) |
 | **10** | unauthorized: session token missing or rejected - update the CLI and shim together |
@@ -304,9 +309,9 @@ Anything that outlives `Execute` leaks (net48: for the session; .NET 8: pins the
 | exit **4** | The deployed shim was rebuilt/redeployed since this Revit session started. | Human restarts Revit. (On net48 this is normally unreachable — `install-shim` refuses to redeploy while Revit runs and the files are locked anyway.) |
 | exit **5** | The pipe was busy, or the request timed out — usually Revit is parked on a **modal dialog** (including the very security dialog on a fresh shim). | Ask the human to clear the modal, then re-run. The next request runs clean once the modal closes. |
 | exit **6** | The loaded assembly's stamp does not match the just-built sidecar — the hot-reload did **not** take. | Rebuild; check that `HotReload.targets` is imported by the impl csproj and that `assemblyPath` resolves to the DLL you actually build. |
-| exit **7** | Bad usage / invalid `hotreload.json`, or **multiple** Revit sessions matched with no way to choose. | `rvtharness config --validate`; for ambiguous sessions pass `--pid N` (or `--revit-version V` when versions differ). |
+| exit **7** | Bad usage / invalid `hotreload.json`, or **multiple** Revit sessions matched with no way to choose. | `rvtharness config --validate`; for ambiguous sessions pass `--session <id>` from `rvtharness sessions` (or `--revit-version V` when versions differ). |
 | exit **10** | The shim rejected the session token: the CLI and the installed shim are different builds, or Revit was not restarted after `install-shim`. | Human: `rvtharness install-shim` with Revit closed, then restart Revit. Never print the token. |
-| Ambiguous session with 2024 **and** 2025 open | No-flag `run` refuses on purpose. | `rvtharness run hello --revit-version 2024` (or `--pid`) routes the same tokenized command to the chosen session. |
+| Ambiguous session with 2024 **and** 2025 open | No-flag `run` refuses on purpose. | `rvtharness run hello --revit-version 2024` (or `--session <id>`) routes the same tokenized command to the chosen session. |
 | `alcLeaks` in the payload > 0 (net8) | The just-unloaded collectible ALC was still alive when counted. | **Watch for growth, not the absolute value.** A steady `alcLeaks: 1` across many runs is healthy (a Debug JIT artifact — the count is taken while the handler's own frame still pins the context). A *climbing* number means hot-loaded code pinned its context — audit against the §10 checklist. |
 | In-Revit tests can't find repo-relative fixtures | The ricaun console runs the test assembly from a **shadow-copy** location outside your repo, so "walk up from the assembly dir to find the repo root" fails in-Revit. | Resolve repo-relative fixtures from a `[CallerFilePath]`-baked source path (valid because the test DLL is always built locally); keep the assembly-dir walk-up only as a fallback. |
 

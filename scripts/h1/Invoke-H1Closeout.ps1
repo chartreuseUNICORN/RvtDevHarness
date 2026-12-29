@@ -11,7 +11,7 @@
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment Build -RevitVersion 2024     # Revit may be closed
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment CoreFixture                  # D14, D10, arms D13
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment D13Check                     # after the mouse move
-        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment Auto                         # A10 A20 A23 C3 C7-A C8 C18 F1 F2 F4 F5 (+C5 on 2025)
+        .\scripts\h1\Invoke-H1Closeout.ps1 -Segment Auto                         # A10 A20 A23 C3 C7-A C8 C18 F1 F2 F4 F5 (+C5 on 2025+)
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment C7B                          # after the human opened the gate (gate toggle now reads Gate OPEN)
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment C18Check                     # after the gate toggle was clicked back to Gate CLOSED, then Ctrl+S
         .\scripts\h1\Invoke-H1Closeout.ps1 -Segment F3Prep                       # sets the F3 mark, previews f3-benign-preview.cs
@@ -107,8 +107,8 @@ if (-not $ver -and $Segment -eq 'Summary') {
     $found = @(Get-ChildItem -LiteralPath $ResultsDir -Filter 'closeout-*.ndjson' -ErrorAction SilentlyContinue)
     if ($found.Count -eq 1) { $ver = $found[0].BaseName.Substring('closeout-'.Length) }
 }
-if (-not $ver) { Exit-Precondition 'no Revit version: no live session, so pass -RevitVersion 2024 or 2025.' }
-if ($ver -notmatch '^20(24|25)$' -and $Segment -ne 'Summary') { Exit-Precondition "unsupported Revit version '$ver' (2024 or 2025)." }
+if (-not $ver) { Exit-Precondition 'no Revit version: no live session, so pass -RevitVersion 2023..2027.' }
+if ($ver -notmatch '^20(2[3-7])\z' -and $Segment -ne 'Summary') { Exit-Precondition "unsupported Revit version '$ver' (2023 to 2027)." }
 
 $resultsFile = Join-Path $ResultsDir "closeout-$ver.ndjson"
 $marksFile = Join-Path $ResultsDir "marks-$ver.json"
@@ -364,7 +364,7 @@ function Invoke-Build {
         @{ n = 'Impl'; p = "$fx\impl\H1Fixtures.Impl\H1Fixtures.Impl.csproj"; c = $cfg },
         @{ n = 'ReservedName'; p = "$fx\impl\H1Fixtures.ReservedName\H1Fixtures.ReservedName.csproj"; c = $cfg }
     )
-    if ($ver -eq '2025') { $targets += @{ n = 'ShimProbe'; p = "$fx\impl\H1Fixtures.ShimProbe\H1Fixtures.ShimProbe.csproj"; c = 'Debug R25' } }
+    if ([int]$ver -ge 2025) { $targets += @{ n = 'ShimProbe'; p = "$fx\impl\H1Fixtures.ShimProbe\H1Fixtures.ShimProbe.csproj"; c = $cfg } }
     $targets += @{ n = 'Core'; p = "$fx\core\H1Fixtures.Core\H1Fixtures.Core.csproj"; c = $cfg }
     $ev = @(); $bad = $false
     foreach ($t in $targets) {
@@ -435,11 +435,13 @@ function Invoke-C3 {
 }
 
 function Invoke-C5 {
-    $dst = Join-Path $fx 'impl\H1Fixtures.ShimProbe\bin\Debug R25\net8.0-windows'
-    $src = Join-Path $repo 'src\RvtDevHarness.Shim\bin\Debug R25\net8.0-windows\RvtDevHarness.Shim.dll'
+    $cfgName = "Debug R$($ver.Substring(2))"
+    $tfm = if ([int]$ver -ge 2027) { 'net10.0-windows' } else { 'net8.0-windows' }
+    $dst = Join-Path $fx "impl\H1Fixtures.ShimProbe\bin\$cfgName\$tfm"
+    $src = Join-Path $repo "src\RvtDevHarness.Shim\bin\$cfgName\$tfm\RvtDevHarness.Shim.dll"
     $copy = Join-Path $dst 'RvtDevHarness.Shim.dll'
     if (-not (Test-Path -LiteralPath $src) -or -not (Test-Path -LiteralPath $dst)) {
-        Add-Row 'C5' 'RECORD' @('not run: shim R25 build or ShimProbe R25 build is missing (run -Segment Build, build the shim for Debug R25).')
+        Add-Row 'C5' 'RECORD' @("not run: shim R$($ver.Substring(2)) build or ShimProbe R$($ver.Substring(2)) build is missing (run -Segment Build, build the shim for $cfgName).")
         return
     }
     try {
@@ -519,7 +521,7 @@ function Invoke-Auto {
     Invoke-A20
     Invoke-A23
     Invoke-C3
-    if ($ver -eq '2025') { Invoke-C5 }
+    if ([int]$ver -ge 2025) { Invoke-C5 }
     if (-not (Invoke-C7A)) {
         Write-Host 'CRITICAL: the gate is OPEN after C7-A. Click the gate toggle on the ribbon once now, so it reads Gate CLOSED. Remaining Auto rows were NOT run.'
         exit 1

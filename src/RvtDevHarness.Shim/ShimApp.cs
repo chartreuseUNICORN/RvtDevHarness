@@ -43,6 +43,12 @@ namespace RvtDevHarness.Shim
         // 0 until PythonBridge.MarkLive has been called; process-wide, never reset (WP-1.5a carry-forward C4).
         private static int _pythonBridgeMarked;
 
+        // startup.json mcpAutoStart: the ControlledApplication the ApplicationInitialized handler was subscribed on
+        // (null when it was not), so OnShutdown unsubscribes from the same instance; and a once-only latch, so the
+        // handler starts the server at most once even if Revit raised the event twice.
+        private Autodesk.Revit.ApplicationServices.ControlledApplication? _mcpAutoStartApp;
+        private int _mcpAutoStartFired;
+
         public Result OnStartup(UIControlledApplication application)
         {
             _pid = GetCurrentPid();
@@ -84,6 +90,50 @@ namespace RvtDevHarness.Shim
                 try { ShimLog.Error("Failed to attach the save/sync guard; the session is UNGUARDED.", ex); } catch { /* ignore */ }
             }
 
+            // The human's per-machine startup.json (%LOCALAPPDATA%\RvtDevHarness\startup.json) sets the INITIAL state
+            // of the gate, the guard and MCP auto-start. Applied HERE: after the guard is attached and BEFORE the
+            // ExternalEvent, the core autoload and either transport exist, so no request and no hot-loaded code can
+            // see a half-applied state, and every later RailSnapshot bracket captures the applied state as its
+            // baseline. The loader is fail-closed and all-or-nothing. The seal in the finally makes both startup
+            // openers refuse from here on, whatever happened above it.
+            var startupConfig = HarnessStartupConfig.Defaults(string.Empty);
+            var startupApproval = "Unknown";
+            try
+            {
+                // The gate and guard values count only when the human approved this exact file (StartupApproval);
+                // an unapproved one is logged here and named on the Startup Settings form.
+                var startupRoot = SafeLocalAppData();
+                var requestedStartup = HarnessStartupConfig.Load(startupRoot, SafeStartupConfigLog);
+                startupConfig = StartupApproval.Apply(requestedStartup, startupRoot, SafeStartupConfigLog);
+                startupApproval = !requestedStartup.RequiresApproval ? "NotNeeded" : startupConfig.RequiresApproval ? "Approved" : "Missing";
+
+                foreach (var line in startupConfig.DescribeNonDefault())
+                {
+                    SafeStartupConfigLog(line, null);
+                }
+
+                if (startupConfig.TransactionGateOpen)
+                {
+                    TransactionGate.OpenAtStartup(startupConfig.Source);
+                }
+
+                if (!startupConfig.SaveSyncGuardActive)
+                {
+                    SaveSyncGuard.AllowAtStartup(startupConfig.Source);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Unreachable in practice: Load, DescribeNonDefault, both openers and the sink never throw. If it
+                // happens anyway, the rails stay exactly as the openers that DID run left them (an accepted file's
+                // values, each already logged SECURITY) and the gates line below reports the live state.
+                try { ShimLog.Error("SECURITY: applying startup.json failed part-way; the live gate/guard state is in the 'Harness gates at startup' line.", ex); } catch { /* ignore */ }
+            }
+            finally
+            {
+                StartupRailSeal.Seal();
+            }
+
             try
             {
                 var revitVersion = SafeVersionNumber(application);
@@ -99,8 +149,9 @@ namespace RvtDevHarness.Shim
                     $"shimHash={shimHash}, canConstructCommandData={canConstruct}");
 
                 ShimLog.Info(
-                    $"Harness gates at startup: transactionGateOpen={TransactionGate.IsOpen}, saveSyncGuardActive={SaveSyncGuard.Active}. " +
-                    "Both are human-only: use the RvtDevHarness ribbon to change them.");
+                    $"Harness gates at startup: transactionGateOpen={TransactionGate.IsOpen}, saveSyncGuardActive={SaveSyncGuard.Active}, " +
+                    $"mcpAutoStart={startupConfig.McpAutoStart}, source={startupConfig.Source}, startupApproval={startupApproval}. " +
+                    "From here on both are human-only: use the RvtDevHarness ribbon to change them.");
 
                 // Startup order matters: the ONE handler + ExternalEvent, then the SECOND, kernel-private
                 // ExternalEvent that carries a human's options-bar click into API context (it is not a
@@ -276,7 +327,8 @@ namespace RvtDevHarness.Shim
                 }
 
                 // The MCP launcher, built (never started) here so the ribbon can report its state from the
-                // first paint. Nothing is spawned until a human clicks "MCP Server": this stage only reads
+                // first paint. Nothing is spawned until a human clicks "MCP Server" (or, when the human's startup.json
+                // sets mcpAutoStart, once Revit has initialized; subscribed just below): this stage only reads
                 // %LOCALAPPDATA%\RvtDevHarness\mcp.json and wires the seams. Its own try/catch — a missing
                 // or broken MCP install must not cost the session its transports.
                 try
@@ -291,6 +343,14 @@ namespace RvtDevHarness.Shim
                 {
                     McpServerState.Launcher = null;
                     ShimLog.Error("Failed to build the MCP launcher; the ribbon's MCP Server button will read N/A.", ex);
+                }
+
+                // startup.json's mcpAutoStart: subscribed ONCE here and fired once, after Revit has finished
+                // initializing, on the UI thread; it makes the same Start() call a ribbon click makes. Its own
+                // try/catch: a failure costs the auto-start only, and the ribbon button keeps working.
+                if (startupConfig.McpAutoStart)
+                {
+                    TrySubscribeMcpAutoStart(application);
                 }
 
                 // The pipe is current-user-ACL'd and token-gated (PipeServer). Fail closed: with no session
@@ -351,6 +411,10 @@ namespace RvtDevHarness.Shim
                 catch (Exception ex) { ShimLog.Error("Failed to attach the app-event relay source; the harness core will receive NO Revit application events.", ex); }
 
                 TryBuildRibbon(application);
+
+                // A switch whose INITIAL state startup.json made non-default says so on its tooltip, from the first
+                // paint (OnStartup has not returned yet). Null-tolerant: with no ribbon this does nothing.
+                RibbonState.ApplyStartupToolTips(startupConfig);
 
                 ShimLog.Info(
                     $"Shim startup summary: pid={_pid}, revit={revitVersion}, pipe={PipeNaming.ForPid(_pid)}, " +
@@ -465,6 +529,9 @@ namespace RvtDevHarness.Shim
                 ShimLog.Error("Failed to detach the save/sync guard.", ex);
             }
 
+            // The startup.json MCP auto-start subscription (a no-op when none was made), the way the guard detaches.
+            TryUnsubscribeMcpAutoStart();
+
             try
             {
                 _httpServer?.Stop();
@@ -493,6 +560,9 @@ namespace RvtDevHarness.Shim
             {
                 ShimLog.Error("Failed to stop the harness core.", ex);
             }
+
+            // After the transports and the core have stopped, so no new run can write the startup.json approval.
+            StartupApprovalRail.OnShutdown(SafeStartupConfigLog);
 
             // The MCP server is a child process, so it would outlive Revit if nobody killed it - and its
             // published port would then point at a server with no session behind it. Stopped here (after
@@ -815,6 +885,122 @@ namespace RvtDevHarness.Shim
             }
         }
 
+        /// <summary>
+        /// The sink for <see cref="HarnessStartupConfig.Load"/> and its <see cref="HarnessStartupConfig.DescribeNonDefault"/>
+        /// lines. Everything that reaches it is ERROR, WARN or SECURITY, and this logger has no WARN level (ShimLog's
+        /// three levels: WARN goes to Error, as KernelServices.Log does), so it always logs at Error. Never throws.
+        /// </summary>
+        private static void SafeStartupConfigLog(string message, Exception? ex)
+        {
+            try
+            {
+                ShimLog.Error(message, ex);
+            }
+            catch (Exception)
+            {
+                // ignore
+            }
+        }
+
+        /// <summary>
+        /// Subscribes <see cref="OnApplicationInitializedMcpAutoStart"/> to
+        /// <c>ControlledApplication.ApplicationInitialized</c>, once. Called from <c>OnStartup</c> only when
+        /// startup.json set <c>mcpAutoStart: true</c>. Never throws: a failure is logged and leaves the ribbon
+        /// button as the way to start the server.
+        /// </summary>
+        private void TrySubscribeMcpAutoStart(UIControlledApplication application)
+        {
+            try
+            {
+                if (_mcpAutoStartApp != null)
+                {
+                    return;
+                }
+
+                var controlled = application?.ControlledApplication;
+                if (controlled == null)
+                {
+                    ShimLog.Error("WARN: MCP server auto-start (startup.json) NOT scheduled: no ControlledApplication; use the ribbon's MCP Server button.");
+                    return;
+                }
+
+                controlled.ApplicationInitialized += OnApplicationInitializedMcpAutoStart;
+                _mcpAutoStartApp = controlled;
+                ShimLog.Info("MCP server auto-start (startup.json) scheduled for when Revit has initialized.");
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("WARN: MCP server auto-start (startup.json) NOT scheduled; use the ribbon's MCP Server button.", ex); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>
+        /// Runs once, on the Revit UI thread, after Revit (and every external application) has initialized: the
+        /// same <see cref="McpServerLauncher.Start"/> call the ribbon's MCP Server click makes, then a ribbon
+        /// refresh. <c>Start</c> waits up to <see cref="McpServerLauncher.HealthTimeoutMs"/> for <c>/healthz</c>,
+        /// exactly as a click does. Grants nothing the ribbon click would not: the child talks to this session over
+        /// the same token-gated loopback listeners, behind the same rails. Never throws into Revit; no dialogs.
+        /// </summary>
+        private void OnApplicationInitializedMcpAutoStart(object? sender, Autodesk.Revit.DB.Events.ApplicationInitializedEventArgs e)
+        {
+            if (System.Threading.Interlocked.Exchange(ref _mcpAutoStartFired, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var launcher = McpServerState.Launcher;
+                if (launcher == null)
+                {
+                    ShimLog.Error("WARN: MCP server auto-started by startup.json: FAILED, no launcher was built at startup (the ribbon reads N/A).");
+                }
+                else if (launcher.Start())
+                {
+                    ShimLog.Error("WARN: MCP server auto-started by startup.json: running on 127.0.0.1:" +
+                                  launcher.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) + " (no ribbon click).");
+                }
+                else
+                {
+                    ShimLog.Error("WARN: MCP server auto-started by startup.json: FAILED (status=" + launcher.Status +
+                                  "; see the launcher lines above). The ribbon's MCP Server button still works.");
+                }
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("WARN: MCP server auto-started by startup.json: FAILED with an exception. The ribbon's MCP Server button still works.", ex); } catch { /* ignore */ }
+            }
+
+            try
+            {
+                RibbonState.Refresh();
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("RibbonState.Refresh after the MCP auto-start failed; the MCP button may be stale.", ex); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>Removes the auto-start subscription if one was made. Never throws.</summary>
+        private void TryUnsubscribeMcpAutoStart()
+        {
+            try
+            {
+                var controlled = _mcpAutoStartApp;
+                if (controlled == null)
+                {
+                    return;
+                }
+
+                controlled.ApplicationInitialized -= OnApplicationInitializedMcpAutoStart;
+                _mcpAutoStartApp = null;
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("Failed to unsubscribe the MCP auto-start (ApplicationInitialized).", ex); } catch { /* ignore */ }
+            }
+        }
+
 #if !NET
         private static void SafeBinderLog(string message, Exception? ex)
         {
@@ -886,9 +1072,28 @@ namespace RvtDevHarness.Shim
                 RibbonState.HideFallbackPreviewButtons();
 
                 RibbonState.Refresh();
+
+                // LAST: every item added after AddSlideOut goes into the slide-out (the arrow at the bottom of the
+                // panel). Its own try/catch, so a failure costs only this button.
+                try
+                {
+                    panel.AddSlideOut();
+                    var startupSettingsButton = AddButton(
+                        panel, shimPath, "RvtDevHarnessStartupSettings", RibbonIndicator.EditStartupSettingsLabel,
+                        "RvtDevHarness.Shim.EditStartupSettingsCommand");
+                    if (startupSettingsButton != null)
+                    {
+                        startupSettingsButton.ToolTip = RibbonIndicator.EditStartupSettingsToolTip;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShimLog.Error("Failed to add the Startup Settings slide-out; the other buttons are unaffected.", ex);
+                }
+
                 ShimLog.Info(
                     "Ribbon panel 'RvtDevHarness' created: Re-run last, Gate (toggle), Save/Sync (toggle), MCP Server, " +
-                    "Accept Change, Reject Change, Prev Option, Next Option. The four preview buttons are a FALLBACK, " +
+                    "Accept Change, Reject Change, Prev Option, Next Option; Startup Settings in the slide-out. The four preview buttons are a FALLBACK, " +
                     "hidden by default: they show only while a change is pending and the preview options bar is not showing it.");
             }
             catch (Exception ex)
@@ -985,7 +1190,8 @@ namespace RvtDevHarness.Shim
     /// command can ask whether a request currently holds the single work-item slot. Same shape as
     /// <c>RibbonState</c>/<c>McpServerState</c>.
     ///
-    /// Deliberately read-only in spirit: the ribbon uses only <see cref="HarnessEventHandler.IsBusy"/>.
+    /// Deliberately read-only in spirit: the ribbon uses only <see cref="HarnessEventHandler.IsBusy"/>,
+    /// plus a claim and release of the slot around the modal Startup Settings form.
     /// Nothing here dispatches work — the ONE dispatch path stays <see cref="RequestDispatcher"/>, and a
     /// second way to raise the external event is exactly what design §6 forbids.
     /// </summary>

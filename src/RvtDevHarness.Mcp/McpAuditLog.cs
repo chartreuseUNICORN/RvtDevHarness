@@ -56,13 +56,13 @@ namespace RvtDevHarness.Mcp
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "RvtDevHarness", "audit"));
 
-        public void Record(string? toolName, string[] args, int exitCode, long durationMs)
+        public void Record(string? toolName, string[] args, int exitCode, long durationMs, string? session = null)
         {
             try
             {
                 Directory.CreateDirectory(_dir);
                 var path = Path.Combine(_dir, $"mcp-{DateTime.UtcNow:yyyyMMdd}.ndjson");
-                var line = BuildLine(toolName, args, exitCode, durationMs);
+                var line = BuildLine(toolName, args, exitCode, durationMs, session);
                 lock (_gate)
                 {
                     using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
@@ -84,7 +84,7 @@ namespace RvtDevHarness.Mcp
             }
         }
 
-        public static string BuildLine(string? toolName, string[] args, int exitCode, long durationMs)
+        public static string BuildLine(string? toolName, string[] args, int exitCode, long durationMs, string? session = null)
         {
             var fields = new Dictionary<string, object?>
             {
@@ -93,6 +93,7 @@ namespace RvtDevHarness.Mcp
                 ["redactedArgs"] = Redact(args),
                 ["argsHash"] = HashArgs(args),
                 ["runId"] = null,            // Phase 3 mints this; always null until then (WP-0.3 invariant)
+                ["session"] = session,       // the pinned server's own session; null when the verb targets none
                 ["exitCode"] = exitCode,
                 ["durationMs"] = durationMs,
             };
@@ -115,6 +116,7 @@ namespace RvtDevHarness.Mcp
             //   - the value immediately following "--label"            -> preview option label
             //   - the value immediately following "--transaction"      -> transaction name
             //   - the value immediately following "--using"            -> extra using namespaces
+            //   - the value immediately following "--session", unless it has the shape of a session id
             var result = (string[])args.Clone();
             if (result.Length > 1 && (result[0] == "query" || result[0] == "eval" || result[0] == "preview"))
             {
@@ -123,6 +125,10 @@ namespace RvtDevHarness.Mcp
             for (var i = 0; i < result.Length - 1; i++)
             {
                 if (result[i] == "-filter" || result[i] == "--label" || result[i] == "--transaction" || result[i] == "--using")
+                {
+                    result[i + 1] = Tag(result[i + 1]);
+                }
+                else if (result[i] == "--session" && !RvtDevHarness.Cli.SessionId.IsWellFormed(result[i + 1]))
                 {
                     result[i + 1] = Tag(result[i + 1]);
                 }

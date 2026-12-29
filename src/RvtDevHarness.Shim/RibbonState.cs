@@ -7,8 +7,8 @@ namespace RvtDevHarness.Shim
     /// <summary>
     /// Holds the state-bearing ribbon buttons created in <see cref="ShimApp"/> so the gate/guard/MCP
     /// commands can relabel them after a human flips a switch. This is the ONLY feedback channel the shim
-    /// has for those toggles - the harness never opens a dialog (design: no TaskDialog / MessageBox anywhere
-    /// in the shim), so the button text and icon are what tell the human the current state. The gate toggle,
+    /// has for those toggles - a toggle never opens a dialog (design: the shim's one dialog is the Startup
+    /// Settings form), so the button text and icon are what tell the human the current state. The gate toggle,
     /// the Save/Sync toggle and the MCP Server button carry an indicator icon: an EMPTY circle when closed/
     /// blocked/off (and for the MCP button's NOT INSTALLED and N/A states), a GREEN filled circle when
     /// open/allowed/running. The decision and the
@@ -76,6 +76,57 @@ namespace RvtDevHarness.Shim
             SetVisible(RejectButton, false);
             SetVisible(PrevButton, false);
             SetVisible(NextButton, false);
+        }
+
+        /// <summary>
+        /// Puts <see cref="RibbonIndicator.StartupToolTipSuffix"/> on the tooltip of each state-bearing button whose
+        /// switch startup.json set to a NON-default initial state (gate open, guard lifted, MCP auto-start). A
+        /// button whose switch started at its default is left untouched. Called once by <see cref="ShimApp"/>'s
+        /// OnStartup, right after the ribbon is built. Purely cosmetic; null-tolerant (a missing button or a null
+        /// <paramref name="startup"/> is skipped); never throws.
+        /// </summary>
+        internal static void ApplyStartupToolTips(HarnessStartupConfig? startup)
+        {
+            if (startup == null)
+            {
+                return;
+            }
+
+            var gateFromStartup = startup.TransactionGateOpen;
+            var guardFromStartup = !startup.SaveSyncGuardActive;
+            var mcpFromStartup = startup.McpAutoStart;
+
+            if (gateFromStartup)
+            {
+                SetToolTip(GateButton, RibbonIndicator.StartupToolTip(RibbonIndicator.GateToolTipBase, true));
+            }
+
+            if (guardFromStartup)
+            {
+                SetToolTip(SaveGuardButton, RibbonIndicator.StartupToolTip(RibbonIndicator.SaveGuardToolTipBase, true));
+            }
+
+            if (mcpFromStartup)
+            {
+                SetToolTip(McpButton, RibbonIndicator.StartupToolTip(RibbonIndicator.McpToolTipBase, true));
+            }
+        }
+
+        private static void SetToolTip(PushButton? button, string toolTip)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            try
+            {
+                button.ToolTip = toolTip;
+            }
+            catch (Exception ex)
+            {
+                try { ShimLog.Error("RibbonState: setting a ribbon tooltip failed; the shim log still records the startup.json state.", ex); } catch { /* ignore */ }
+            }
         }
 
         private static void RefreshGate()

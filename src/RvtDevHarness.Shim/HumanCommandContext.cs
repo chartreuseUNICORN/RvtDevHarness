@@ -6,7 +6,7 @@ namespace RvtDevHarness.Shim
 {
     /// <summary>
     /// The Revit-free decision behind the human-only ribbon commands that raise privilege (Open Gate, Allow
-    /// Save/Sync, Accept; design §8.1 E1, WP-1.10). A run can <c>PostCommand</c> one of them, and nothing in
+    /// Save/Sync, Accept, Startup Settings; design §8.1 E1, WP-1.10). A run can <c>PostCommand</c> one of them, and nothing in
     /// <c>ExternalCommandData</c> or the journal tells a post from a click, so this class decides from
     /// harness-side facts instead: when harness-run code last FINISHED, whether a harness request is queued,
     /// and whether real user input happened after that.

@@ -433,3 +433,61 @@ These are rules for code that does not exist yet, not shim work. Restate each on
 - **Build exit code first (1.14 N5).** A mutant or red run checks the build exit code before trusting the test result: a sibling's `testhost` lock (MSB3027/MSB3021) makes `dotnet test` run a stale binary. Retry the build once, then report.
 - **Final pin round (1.10c decision).** Source-text pins on a surface get a bounded number of rounds; what survives the last round is recorded as a residual (`docs\agent-loop-design.md` §12.3) with its compensating control (a deliberate kernel edit, a human `install-shim` and restart, and branch-end verifier plus PR review of the shim diff).
 
+
+---
+
+### Phase MV — multi-version support (Revit 2023/2026/2027; branch `feat/multi-version-support`)
+
+Status (2026-11-19): branch cut from `origin/main` (`5f64c11`); WP-MV.0 baseline recorded below. Plan: `~\.claude\plans\cozy-splashing-mccarthy.md`. Fact sheet: `research\RS-16-revit-versions-23-26-27.md`. Chain as Phases 0-2: researcher, project-manager, software-engineer, auditor. The user's standing OK covers committing each MV WP locally after its audit PASS (worklog in a separate commit); push and PR wait for the user. Phase 2 (`feat/pyrevit-bridge`) is not included, so the Python host is out of scope.
+
+**Context.** The harness builds and installs for Revit 2024 (net48) and 2025 (net8). Revit 2026 is half done (Shim, Core, Sample and snippet-compiler csproj already carry `Debug R26`, unverified). Target: 2023, 2026, 2027. R27 "supported" means it builds and the unit tests pass; live verification is deferred until Revit 2027 is installed. Revit 2023-2026 are installed locally; 2027 is not.
+
+**Key facts**
+
+| Year | TFM | Nice3point `<yr>.0.*` | Notes |
+|---|---|---|---|
+| 2023 | net48 | 2023.0.1 | `ElementId` 32-bit only (`ctor(int)`, `IntegerValue`; no `Value`, no `ctor(long)`). DirectContext3D, ExternalEvent, TransactionGroup, Idling, doc events present. No manifest-settings type. |
+| 2026 | net8.0-windows | 2026.0.4 | `IntegerValue` removed. Adds opt-in `<ManifestSettings>` (default stays the Revit context). |
+| 2027 | net10.0-windows | 2027.0.20 | Add-in folder moves to Program Files for all-users; per-user `%APPDATA%` folder behaviour UNVERIFIED. New manifest tags. BinaryFormatter always throws on .NET 9+. |
+
+Version-specific spots: inline per-year csproj blocks (Shim, Core, SampleAddin, four `tests\h1-fixtures` csproj, embedded template in `src\RvtDevHarness.Cli\Snippets\DotnetBuildSnippetCompiler.cs` plus its doc copy, which must stay identical); `Protocol\RevitVersionMap.cs:26` `TfmFor` (net8 for every year after 2024, wrong for 2027; CLI only, `ContractVersion` stays 3); `Core\ChangeSetCapture.cs:445` `new ElementId(long)` (does not compile on R23); `scripts\h1\Invoke-H1Closeout.ps1:111` accepts only `^20(24|25)$`; `samples\snippets\*.cs` use `ElementId.Value`; docs assume two versions. Analog followed: each project's existing inline per-year blocks (no shared props file); a drift guard catches disagreeing version lists. Out of scope: multi-version `Tests.Revit` (stays 2024), the pyRevit host, Revit 2019-2022.
+
+**Work packages.** Each WP leaves green: CLAUDE.md DoD, `scripts\build-matrix.ps1` (once MV.2 adds it), `scripts\run-unit-tests.ps1`. Max 2 engineers at once, disjoint file sets. Specs `wp\WP-MV.<n>.md`, audits `audits\`.
+
+| WP | Role | Scope | Files | Depends on |
+|---|---|---|---|---|
+| MV.0 | mech | Branch from origin/main; baseline builds + unit tests; this section | `execution-strategy.md` | - |
+| MV.1 | mech | `TfmFor`: net48 for <=2024, net8.0-windows for 2025-2026, net10.0-windows for >=2027; doc comments; unit cases 2023/2026/2027/2028; note every CLI caller assuming net8 after 2024 (`InstallShimCommand` bin-dir, `InstallMcpCommand`; Mcp stays net8). Proof: new tests red on old mapping then green | `RevitVersionMap.cs`, RevitVersionMap/EffectiveVersion tests, CLI callers as found | MV.0 |
+| MV.2 [sec-audited] | engineer + blocking audit | Shim and Core csproj: add `Debug R23`/`Debug R27` to Configurations and `RevitVersion` derivation, per-year PropertyGroups (2023 net48 `R23`; 2027 net10.0-windows `R27`, Core `EnableDynamicLoading`), Nice3point pins `2023.0.*`/`2027.0.*` with `ExcludeAssets=runtime` (shim also AdWindows). `ChangeSetCapture.Find`: `#if R23` branch (raw id outside int range -> `Note(...)` + null, else `new ElementId((int)raw)`); one `#if` per compile break, no behaviour change on 2024/2025 (stop and report otherwise). New `scripts\build-matrix.ps1` (analog `run-unit-tests.ps1`): Shim/Core/SampleAddin x R23-R27, `-p:SkipAddinDeploy=true`, asserts each Shim bin holds only the allow-list below, non-zero exit on failure. Proof: 10 builds green (SampleAddin from MV.3), unit suite green, auditor confirms no PackageReference copies into bin and `ContractVersion` unchanged | Shim csproj, Core csproj, `ChangeSetCapture.cs`, `scripts\build-matrix.ps1` | MV.1 |
+| MV.3 | mech (alongside MV.4) | R23/R27 blocks in snippet-compiler template + doc copy (identical), SampleAddin, four h1-fixture csproj; `DefineConstants` R23..R27 for snippets; fix `samples\snippets\*.cs` for every year (`#if R23` or `IntegerValue` on R23 only); drift guard unit test (Configuration lists of template, Shim, Core, SampleAddin and RevitVersionMap all list 2023..2027; else the check goes into `build-matrix.ps1`); extend `DotnetBuildSnippetCompilerTests` with R23/R27. Proof: unit suite green with red-first tests; matrix includes SampleAddin; samples build for R23 and R27 | `DotnetBuildSnippetCompiler.cs` + doc copy, SampleAddin csproj, `tests\h1-fixtures` csproj x4, `samples\snippets\*.cs`, tests | MV.2 |
+| MV.4 | researcher then mech (alongside MV.3) | RS-17: is per-user `%APPDATA%\Autodesk\Revit\Addins\2027` still loaded; is the `.addin` valid under 2026/2027 schemas; any BinaryFormatter use in shim/core/CLI; does `install-shim` pick the right TFM bin folder for 2023 (legacy layout allowed) and 2027. Implement what RS-17 requires or record "no change" with citations. Widen `Invoke-H1Closeout.ps1` and `Set-H1Session.ps1` year checks to 2023-2027; net8-only rows key on `year >= 2025`. Proof: unit tests for install-shim bin-folder choice for 2023/2026/2027; both scripts accept 2023 and 2027, reject 2022 | `research\RS-17-*.md`, `InstallShimCommand.cs` (if needed), `scripts\h1\*.ps1`, tests | MV.1 |
+| MV.5 | mech | Docs: CLAUDE.md DoD becomes "`scripts\build-matrix.ps1` green"; `.claude\skills\rvtharness\SKILL.md` (check frontmatter by hand); README.md, CONNECTIONS.md, `templates\README.md`, agent pack; design doc version table; new `hv-session.md` checklist and a design-doc live-verification log section. Proof: grep for "both shim TFMs" and "R24/R25" empty outside history; `rvtharness skill` parses | docs, SKILL.md, templates, `hv-session.md` | MV.2-MV.4 |
+
+Every WP gets an auditor pass (blocking for MV.2); final step is a `verifier` pass across the branch.
+
+**HV checkpoint (human; Revit closed for every install-shim; runs for R23 and R26, R27 deferred).**
+1. `rvtharness install-shim --revit-version 2023` (then 2026), start Revit: ribbon appears; `status` shows the version and core loaded.
+2. A `query` snippet runs with the gate closed; an `eval --transaction` is refused with exit 8, then succeeds after Open Gate.
+3. `reload-core` succeeds and the contract matches.
+4. `preview` of a wall: DirectContext3D overlay shows and the options bar attaches (exercises the AdWindows `DialogBarControl` name match on 2023 and 2026); Accept and Reject both work.
+5. Save is blocked until "Allow Save/Sync".
+6. R23 only: a preview on an element exercises the `ChangeSetCapture` R23 `ElementId` path; no `GetElement failed` notes in the log.
+
+#### Baseline (2026-11-19)
+
+Branch `feat/multi-version-support` at `5f64c113aca845fc6a3fc23b0045522f7f01f34f` (== `origin/main` after `git fetch`; the plan expected `76b221c`, main had advanced). All builds with `-p:SkipAddinDeploy=true`.
+
+| Build | Result |
+|---|---|
+| Shim `Debug R24` | Build succeeded. 0 Warning(s) 0 Error(s) |
+| Shim `Debug R25` | Build succeeded. 0 Warning(s) 0 Error(s) |
+| Core `Debug R24` | Build succeeded. 0 Warning(s) 0 Error(s) |
+| Core `Debug R25` | Build succeeded. 0 Warning(s) 0 Error(s) |
+| Shim `Debug R26` (informational) | Build succeeded. 0 Warning(s) 0 Error(s) |
+| Core `Debug R26` (informational) | Build succeeded. 0 Warning(s) 0 Error(s) |
+
+Unit suite (`scripts\run-unit-tests.ps1`): `Passed!  - Failed:     0, Passed:  2823, Skipped:     1, Total:  2824, Duration: 1 m 8 s - RvtDevHarness.Tests.Unit.dll (net8.0)`
+
+Shim bin allow-list for WP-MV.2 (zero-dependency rule; names only, pdb/deps/addin included):
+- `src\RvtDevHarness.Shim\bin\Debug R24\net48\`: `RvtDevHarness.Protocol.dll`, `RvtDevHarness.Protocol.pdb`, `RvtDevHarness.Shim.addin`, `RvtDevHarness.Shim.dll`, `RvtDevHarness.Shim.pdb`
+- `src\RvtDevHarness.Shim\bin\Debug R25\net8.0-windows\`: `RvtDevHarness.Protocol.dll`, `RvtDevHarness.Protocol.pdb`, `RvtDevHarness.Shim.addin`, `RvtDevHarness.Shim.deps.json`, `RvtDevHarness.Shim.dll`, `RvtDevHarness.Shim.pdb`

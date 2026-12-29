@@ -1,7 +1,7 @@
 # Revit agent pack
 
 Claude Code skills and agent profiles for a repo that develops Revit add-ins in C# (net48 for Revit
-2024, net8 for Revit 2025+) and/or pyRevit Python (IronPython 2.7, IronPython 3.4, CPython 3), and
+2023/2024, net8 for 2025/2026, net10 for 2027) and/or pyRevit Python (IronPython 2.7, IronPython 3.4, CPython 3), and
 drives a live, human-owned Revit through the RvtDevHarness MCP server or the `rvtharness` CLI.
 
 The pack is plain files. Nothing here installs itself: you copy what you want into the consumer repo.
@@ -49,7 +49,7 @@ pack.
 | `skills\revit-csharp-addin\SKILL.md` | Building and loading C# add-ins: net48 vs net8, build configurations, dependencies, manifests. |
 | `skills\revit-csharp-addin\references\project-setup.md` | The csproj, configurations, reference packages, manifests and deployment in detail. |
 | `skills\revit-csharp-addin\references\loading-and-dependencies.md` | Assembly loading and dependency conflicts on net48 and net8; reading the Revit journal. |
-| `skills\revit-csharp-addin\references\versions.md` | Revit 2024 versus 2025+ differences and the `#if` guidance. |
+| `skills\revit-csharp-addin\references\versions.md` | Revit 2023-2027 differences and the `#if` guidance. |
 | `skills\revit-csharp-addin\references\windows-dotnet-traps.md` | Non-Revit Windows and .NET traps: regex anchors, PowerShell, NUnit on net8, JSON escaping. |
 | `skills\revit-test\SKILL.md` | In-Revit tests (ricaun.RevitTest, NUnit): structure, running, dev logs, failure triage. |
 | `skills\pyrevit\SKILL.md` | pyRevit scripts and the pyRevit API, by engine. |

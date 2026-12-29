@@ -11,8 +11,8 @@ namespace RvtDevHarness.Mcp
     public sealed class BridgeOptions
     {
         /// <summary>
-        /// Revit process id to bridge to. Null means "discover the single active session"; supplying it is
-        /// how a human disambiguates when several Revit sessions are running an MCP server.
+        /// Revit process id to bridge to. Null (the normal case) lets each call name its session;
+        /// a value limits the whole bridge to that one Revit.
         /// </summary>
         public int? RevitPid { get; set; }
 

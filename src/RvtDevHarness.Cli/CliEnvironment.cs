@@ -222,6 +222,10 @@ namespace RvtDevHarness.Cli
         /// Defaults to the real process table; tests override it.</summary>
         public IProcessFinder ProcessFinder { get; set; } = new ProcessFinder();
 
+        /// <summary>Start time and window title of a Revit process, for the session directory. Defaults to the
+        /// real process table; tests override it.</summary>
+        public IRevitProcessInspector ProcessInspector { get; set; } = new RevitProcessInspector();
+
         public TextWriter Out { get; }
         public TextWriter Error { get; }
         public string WorkingDirectory { get; }

@@ -48,12 +48,17 @@ skill (`.claude\skills\rvtharness\SKILL.md`). Adoption for other repos: `templat
   Revit-shipped `AdWindows.dll` via the reference-only `Nice3point.Revit.Api.AdWindows` package
   (`ExcludeAssets=runtime`), which is not a runtime dependency and copies nothing into bin; still never
   a PackageReference that copies anything into bin. No dialogs (`TaskDialog`/
-  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out. It also
+  `MessageBox`) anywhere in shim code — a modal blocks the UI thread and every request times out. The one exception is
+  the human-opened `StartupSettingsWindow`, which holds the work-item slot so requests get `busy` at once. It also
   carries the MCP server's human-ribbon-only launcher (`McpLauncherConfig`, `McpServerLauncher`,
-  `ToggleMcpServerCommand`, `RibbonState`'s "MCP Server" button) — see `src\RvtDevHarness.Mcp` below.
+  `ToggleMcpServerCommand`, `RibbonState`'s "MCP Server" button) — see `src\RvtDevHarness.Mcp` below. Also
+  kernel: `HarnessStartupConfig` (reads the human's `startup.json`) and `StartupRailSeal` (startup-bound), and
+  `EditStartupSettingsCommand`/`StartupSettingsWindow`/`StartupSettingsForm` (the human-only "Startup Settings"
+  form, opened from the panel's slide-out; OK saves and approves), `StartupApproval` (the approval of one exact
+  `startup.json`).
 - `src\RvtDevHarness.Mcp` — net8 console, **no Revit references**. `RvtDevHarness.Mcp.exe serve` hosts a
-  loopback Streamable-HTTP MCP server (spawned only by the shim's ribbon "MCP Server" button, never by a
-  protocol path); `RvtDevHarness.Mcp.exe stdio` is an MCP server-over-stdio that is itself an MCP client
+  loopback Streamable-HTTP MCP server (spawned only by the shim's ribbon "MCP Server" button, or once at
+  Revit start by the human's startup.json `mcpAutoStart` (design §24), never by a protocol path); `RvtDevHarness.Mcp.exe stdio` is an MCP server-over-stdio that is itself an MCP client
   of that HTTP server, for Claude Code/Desktop to launch directly. Both verbs are a façade over the
   `rvtharness` CLI verbs (`HarnessTools`/`HarnessResources` → `CliToolRunner` → `ICommand`, in-process) —
   nothing MCP-shaped runs inside Revit itself, to avoid a `System.Text.Json`/`Microsoft.Extensions`
@@ -85,23 +90,36 @@ cycle, a core change needs `reload-core`.**
 
 ## Build / test conventions
 
-- Build per project with a Revit Configuration: `dotnet build <csproj> -c "Debug R24"` (net48) or
-  `-c "Debug R25"` (net8). The `.sln` has no `Debug R24` configuration — do not build the solution
+- Build per project with a Revit Configuration: `dotnet build <csproj> -c "Debug R24"`, where
+  `-c "Debug R23"`/`"Debug R24"` is net48, `"Debug R25"`/`"Debug R26"` is net8.0-windows and
+  `"Debug R27"` is net10.0-windows. The `.sln` has no `Debug R2x` configuration — do not build the solution
   with it. Always `-p:SkipAddinDeploy=true` for impl builds (the CLI does this for you). Core builds the
   same way: `dotnet build src\RvtDevHarness.Core\RvtDevHarness.Core.csproj -c "Debug R24"` /
-  `-c "Debug R25"`. MCP builds as an ordinary net8 console — one Configuration, no Revit version split:
+  `-c "Debug R27"`. MCP builds as an ordinary net8 console — one Configuration, no Revit version split:
   `dotnet build src\RvtDevHarness.Mcp\RvtDevHarness.Mcp.csproj -c Debug`. `rvtharness install-mcp` is
   Revit-open-safe (unlike `install-shim`, which needs Revit closed).
-- Definition of done for any change: both shim TFMs build clean, both Core TFMs build clean,
-  `scripts\run-unit-tests.ps1` green, `tests\RvtDevHarness.Tests.Revit` builds; behavior that needs live
-  Revit is listed explicitly for the human to verify (the design doc keeps a live-verification log —
-  extend it, don't skip it). The unit tests link-compile Revit-free Core sources (same pattern as the
+- Definition of done for any change: `pwsh -File scripts\build-matrix.ps1` green (Shim, Core and Sample
+  for R23-R27, plus the shim zero-dependency bin allow-list; Sample R23/R27 rows may print SKIPPED only if
+  the Sample csproj lacks them), `scripts\run-unit-tests.ps1` green, `tests\RvtDevHarness.Tests.Revit`
+  builds (it stays 2024-only); behavior that needs live Revit is listed explicitly for the human to
+  verify (the design doc keeps a live-verification log — extend it, don't skip it). The unit tests link-compile Revit-free Core sources (same pattern as the
   shim's `LoaderNet48`/`RailSnapshot`), so a Core-only change can still break the unit suite.
+- Supported Revit years: 2023, 2024 (net48), 2025, 2026 (net8.0-windows), 2027 (net10.0-windows). 2027 is
+  build + unit tests only until Revit 2027 is installed (live checks: `.claude\worklog\hv-session.md`);
+  2019-2022 are not supported. The plain `Debug`/`Release` configuration means Revit 2024.
+- Revit 2023 has a 32-bit ElementId: for any `ElementId.Value` or `long` constructor use an `#if R23`
+  branch (`IntegerValue` / `int` ctor) and leave the other years' lines unchanged.
 - Never commit unless asked. Never work on `main`; branch first.
 
 ## Safety rails the harness enforces (do not weaken)
 
-- **Transaction gate** (`TransactionGate`, shim): closed at every Revit start. A hot-loaded type that
+- **Transaction gate** (`TransactionGate`, shim): closed at every Revit start unless the human's `startup.json`
+  (`%LOCALAPPDATA%\RvtDevHarness\startup.json`) says otherwise; it is read once in `OnStartup`, and
+  `StartupRailSeal` then makes the startup openers refuse for the rest of the session. An open gate or a
+  lifted guard in that file counts only while the human's approval (`StartupApproval`, `startup.approved`, written by OK on the Startup Settings form)
+  matches the file's SHA-256; a harness run that writes the approval has it deleted when the run ends
+  (`StartupApprovalRail`). Accepted residual: a program running as the same Windows user, or run code that acts
+  after that check, can still forge the approval. Agents never create or edit either file. A hot-loaded type that
   is not marked `[RvtDevHarness.HarnessQuery]` is refused (`gate-closed`, exit 8) until a human opens
   it with the gate toggle ("Gate CLOSED"/"Gate OPEN") on the RvtDevHarness ribbon. The decision is made on the loaded TYPE in
   `CommandInvoker.Invoke`, never on the request's op string. There is no protocol path to open it.
@@ -111,7 +129,7 @@ cycle, a core change needs `reload-core`.**
   permissive; keeps a change toward less permissive (`RailSnapshot`, logged as SECURITY).
 - **Save/Sync guard** (`SaveSyncGuard`, shim): cancels `DocumentSaving`, `DocumentSavingAs`,
   `DocumentSynchronizingWithCentral` by default; only the human Save/Sync toggle (ribbon) lifts
-  it for the session. The CLI's preflight (`SnippetPreflight`) refuses, before anything is built:
+  it for the session, or the human's `startup.json` starts it lifted (same one-time read and seal). The CLI's preflight (`SnippetPreflight`) refuses, before anything is built:
   for both verbs `.Save(`, `.SaveAs(`, `SynchronizeWithCentral`; for `query` additionally
   `Transaction`, `SubTransaction`, `TransactionGroup`, `.Delete(` and reflection (`GetMethod(`,
   `Invoke(`, `dynamic`). Preflight is defense-in-depth; the shim-side rails are the real controls.
@@ -167,7 +185,8 @@ Gate/guard/preflight code and anything touching `SaveSyncGuard`, `TransactionGat
 `HarnessPreviewDetection`, `AcceptChangeCommand`, `PreviewDecisions`, `PreviewDecisionEvent`,
 `PreviewOptionsBar`, `PreviewStaleness`, `SessionSecret`, `RailTamper`, `PythonBridge`,
 `PythonHostRegistry`, `PySandbox`, `PySandboxDecision`, `AppEventRelay`, `AppEventRevitSource`,
-`HttpRouting`, `PipeServer` or `McpClientUpstream` goes to `security-executor`. Mechanical
+`HttpRouting`, `PipeServer`, `McpClientUpstream`, `SessionRouter`, `SessionPin`, `HarnessStartupConfig`,
+`StartupRailSeal`, `StartupApproval`, `StartupSettingsForm`, `StartupSettingsWindow` or `EditStartupSettingsCommand` goes to `security-executor`. Mechanical
 work (templates, docs, tests that follow an existing pattern) goes to `mech-executor`/`task-rabbit`.
 Consult the `revit-api` skill before writing any `Autodesk.Revit.*` call; verify member names in its
 reference files, never from memory.

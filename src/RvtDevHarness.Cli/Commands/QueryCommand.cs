@@ -3,7 +3,7 @@ using RvtDevHarness.Cli.Snippets;
 namespace RvtDevHarness.Cli.Commands
 {
     /// <summary>
-    /// <c>rvtharness query "&lt;expression or statements&gt;" [--file P] [--using NS,...] [--pid N]
+    /// <c>rvtharness query "&lt;expression or statements&gt;" [--file P] [--using NS,...] [--session ID] [--pid N]
     /// [--revit-version V] [--timeout S] [--port N] [--json]</c> — compiles a read-only snippet, sends it
     /// to the shim over HTTP, and prints the serialized result. The generated type carries
     /// <c>[RvtDevHarness.HarnessQuery]</c>, so it is exempt from the human-controlled transaction gate.

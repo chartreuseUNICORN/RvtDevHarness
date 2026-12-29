@@ -353,7 +353,12 @@ namespace RvtDevHarness.Shim
                 {
                     // ElementId.Value is the 64-bit accessor available on both 2024 and 2025
                     // (IntegerValue is obsolete on 2025).
+#if R23
+                    // Revit 2023's ElementId has no Value (64-bit arrives in 2024); IntegerValue is its 32-bit accessor.
+                    into.Add(id.IntegerValue);
+#else
                     into.Add(id.Value);
+#endif
                 }
             }
         }

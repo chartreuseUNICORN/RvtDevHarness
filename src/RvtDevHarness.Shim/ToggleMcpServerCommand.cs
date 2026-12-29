@@ -9,8 +9,9 @@ namespace RvtDevHarness.Shim
     /// <summary>
     /// Ribbon command that starts or stops the out-of-process MCP server. Manifest-loaded into the
     /// never-reloaded shim, exactly like the gate and save/sync-guard toggles, so this click is the ONLY
-    /// way the server is ever spawned — nothing reachable over the pipe or HTTP, and no hot-loaded core,
-    /// can reach <see cref="McpServerLauncher"/>.
+    /// way the server is spawned at runtime (the one other caller is the human's startup.json
+    /// <c>mcpAutoStart</c>, applied once when Revit has initialized, in <c>ShimApp</c>) — nothing reachable
+    /// over the pipe or HTTP, and no hot-loaded core, can reach <see cref="McpServerLauncher"/>.
     ///
     /// Starting the server grants no new authority: the child is a separate process that talks to this
     /// session through the same loopback listeners as the CLI, so the transaction gate, the save/sync
